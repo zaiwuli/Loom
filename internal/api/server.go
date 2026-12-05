@@ -133,6 +133,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/rules", s.handleGetRules)
 	s.mux.HandleFunc("PUT /api/v1/rules", s.handlePutRules)
 	s.mux.HandleFunc("POST /api/v1/rules/preview", s.handlePreviewRule)
+	s.mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
+	s.mux.HandleFunc("POST /api/v1/tasks/magnet", s.handleSubmitMagnets)
+	s.mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.handleCancelTask)
+	s.mux.HandleFunc("POST /api/v1/tasks/{id}/resume", s.handleResumeTask)
 
 	fileServer := http.FileServer(http.FS(s.distFS))
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
