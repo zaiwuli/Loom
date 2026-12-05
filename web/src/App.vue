@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { api } from './api/client'
 import FolderPickerModal from './components/FolderPickerModal.vue'
+import DualTreePreview from './components/DualTreePreview.vue'
 
 const TAB_TITLES = { tasks: '任务中心', workbench: '整理工作台', plugins: '插件中心', logs: '运行日志' }
 const CATEGORY_LABELS = { storage: '存储与连接', ingest: '采集与解压', archive: '整理与归档', notify: '通知与接入' }
@@ -49,6 +50,20 @@ const wbScanName = ref('')
 const wbOutputCid = ref('')
 const wbOutputName = ref('')
 const wbItems = ref([])
+const wbOriginalSnapshot = ref([])
+const dualTreeRef = ref(null)
+const wbCanaryMode = ref(true)
+const wbCanaryPausedCount = ref(0)
+const gitPlanCfg = ref({ repo: 'zaiwuli/loom-plans', branch: 'main', plans_dir: 'plans', token: '', has_token: false })
+const gitPlanFiles = ref([])
+const gitModalOpen = ref(false)
+const gitLoading = ref(false)
+const gitPulling = ref(false)
+let wbUidSeq = 1
+function tagWbItems(list) {
+  return (list || []).map((it) => ({ ...it, _uid: it._uid || `wb_${wbUidSeq++}` }))
+}
+const exportBusy = ref(false)
 const wbErrors = ref([])
 const wbScanning = ref(false)
 const wbExecuting = ref(false)
@@ -109,7 +124,8 @@ async function loadAll(includeLogs = true) {
     api('/api/v1/settings/p115'),
     api('/api/v1/settings/ocr'),
     api('/api/v1/settings/unpack'),
-    api('/api/v1/tasks')
+    api('/api/v1/tasks'),
+    api('/api/v1/settings/gitplan')
   ]
   if (includeLogs) reqs.push(api('/api/v1/logs'))
 
@@ -135,7 +151,8 @@ async function loadAll(includeLogs = true) {
     passwordLines.value = (unpackForm.value.passwords || []).join('\n')
   }
   if (results[6].status === 'fulfilled') tasks.value = results[6].value.items || []
-  if (includeLogs && results[7]?.status === 'fulfilled') logs.value = results[7].value.items || []
+  if (results[7]?.status === 'fulfilled') gitPlanCfg.value = { ...results[7].value, token: '' }
+  if (includeLogs && results[8]?.status === 'fulfilled') logs.value = results[8].value.items || []
 
   if (failed.length) {
     loadError.value = failed[0].reason?.message || '部分数据加载失败，请点击重试'
@@ -332,7 +349,9 @@ async function scanWorkbench() {
   wbErrors.value = []
   try {
     const res = await api('/api/v1/workbench/scan', { method: 'POST', body: { cid: wbScanCid.value }, timeoutMs: 60000 })
-    wbItems.value = res.items || []
+    wbItems.value = tagWbItems(res.items)
+    wbOriginalSnapshot.value = JSON.parse(JSON.stringify(wbItems.value))
+    wbCanaryPausedCount.value = 0
     showToast(`扫描完成，共 ${wbItems.value.length} 项`)
   } catch (e) { showToast(e.message) }
   finally { wbScanning.value = false }
@@ -342,8 +361,127 @@ function setAllWbSelected(flag) {
   for (const it of wbItems.value) it.selected = flag
 }
 
-async function executeWorkbench() {
+function resetWorkbenchPlan() {
+  wbItems.value = JSON.parse(JSON.stringify(wbOriginalSnapshot.value || []))
+  showToast('已重置为初始整理方案')
+}
+
+function downloadTextFile(filename, content) {
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+async function export115Tree() {
+  if (exportBusy.value) return
+  exportBusy.value = true
+  try {
+    const res = await api('/api/v1/plans/export-115', {
+      method: 'POST',
+      body: { cid: wbScanCid.value || p115Form.value.cloud_root_cid || '0', max_depth: 3 },
+      timeoutMs: 60000
+    })
+    downloadTextFile(res.filename || 'loom.loom.tree', res.encoded)
+    showToast(`已导出编码目录树（共 ${res.count} 项）`)
+  } catch (e) { showToast(e.message) }
+  finally { exportBusy.value = false }
+}
+
+async function onUploadTxtEncode(ev) {
+  const file = ev.target.files?.[0]
+  ev.target.value = ''
+  if (!file) return
+  try {
+    const buf = await file.arrayBuffer()
+    const bytes = new Uint8Array(buf)
+    let encoding = 'utf-8'
+    if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) encoding = 'utf-16le'
+    else if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) encoding = 'utf-16be'
+    const text = new TextDecoder(encoding).decode(buf)
+    const res = await api('/api/v1/plans/encode-txt', {
+      method: 'POST',
+      body: { text, root_cid: wbScanCid.value || '' }
+    })
+    downloadTextFile(res.filename || 'tree.loom.tree', res.encoded)
+    showToast(`外部目录树已转码导出（共 ${res.count} 项）`)
+  } catch (e) { showToast(e.message) }
+}
+
+async function onUploadPlanFile(ev) {
+  const file = ev.target.files?.[0]
+  ev.target.value = ''
+  if (!file) return
+  try {
+    const payload = await file.text()
+    const res = await api('/api/v1/plans/import', {
+      method: 'POST',
+      body: { payload, root_cid: wbScanCid.value || '' },
+      timeoutMs: 45000
+    })
+    wbItems.value = tagWbItems(res.items)
+    wbOriginalSnapshot.value = JSON.parse(JSON.stringify(wbItems.value))
+    if (res.source_cid) { wbScanCid.value = res.source_cid; wbScanName.value = '' }
+    wbErrors.value = []
+    wbCanaryPausedCount.value = 0
+    showToast(`已导入执行方案（共 ${wbItems.value.length} 项）`)
+  } catch (e) { showToast(e.message) }
+}
+
+async function openGitPlanModal() {
+  gitModalOpen.value = true
+  await loadGitPlanList()
+}
+
+async function saveGitPlanCfg() {
+  try {
+    const res = await api('/api/v1/settings/gitplan', { method: 'PUT', body: gitPlanCfg.value })
+    if (res.config) gitPlanCfg.value = { ...res.config, token: '' }
+    else gitPlanCfg.value.token = ''
+    showToast('Git 仓库配置已保存')
+    await loadGitPlanList()
+  } catch (e) { showToast(e.message) }
+}
+
+async function loadGitPlanList() {
+  gitLoading.value = true
+  try {
+    const res = await api('/api/v1/plans/git-list')
+    gitPlanFiles.value = res.files || []
+  } catch (e) {
+    gitPlanFiles.value = []
+    showToast(e.message)
+  } finally { gitLoading.value = false }
+}
+
+async function pullGitPlan(filePath) {
+  gitPulling.value = true
+  try {
+    const res = await api('/api/v1/plans/git-pull', {
+      method: 'POST',
+      body: { path: filePath, root_cid: wbScanCid.value || '' },
+      timeoutMs: 45000
+    })
+    wbItems.value = tagWbItems(res.items)
+    wbOriginalSnapshot.value = JSON.parse(JSON.stringify(wbItems.value))
+    if (res.source_cid) { wbScanCid.value = res.source_cid; wbScanName.value = '' }
+    wbErrors.value = []
+    wbCanaryPausedCount.value = 0
+    gitModalOpen.value = false
+    showToast(`已从 Git 拉取方案（共 ${wbItems.value.length} 项）`)
+  } catch (e) { showToast(e.message) }
+  finally { gitPulling.value = false }
+}
+
+async function executeWorkbench(runCanary = wbCanaryMode.value) {
   confirmExecOpen.value = false
+  if ((dualTreeRef.value?.collisionCount || 0) > 0) {
+    showToast('存在目标重名冲突，请先修正标红项')
+    return
+  }
   const selected = wbItems.value.filter((x) => x.selected)
   if (!selected.length || wbExecuting.value) return
   wbExecuting.value = true
@@ -351,12 +489,31 @@ async function executeWorkbench() {
   try {
     const res = await api('/api/v1/workbench/execute', {
       method: 'POST',
-      body: { source_cid: wbScanCid.value || p115Form.value.cloud_root_cid || '0', output_cid: wbOutputCid.value, items: selected },
-      timeoutMs: 90000
+      body: {
+        source_cid: wbScanCid.value || p115Form.value.cloud_root_cid || '0',
+        output_cid: wbOutputCid.value,
+        canary: !!runCanary,
+        items: selected
+      },
+      timeoutMs: 120000
     })
     wbErrors.value = res.errors || []
-    showToast(`归档完成：成功 ${res.succeeded}，失败 ${res.failed}`)
-    await scanWorkbench()
+    const doneSet = new Set(res.done_ids || [])
+    if (res.canary_paused) {
+      wbItems.value = wbItems.value.filter((it) => !doneSet.has(it.fid))
+      wbOriginalSnapshot.value = wbOriginalSnapshot.value.filter((it) => !doneSet.has(it.fid))
+      wbCanaryPausedCount.value = wbItems.value.filter((x) => x.selected).length
+      showToast(`第 1 批试跑完成（成功 ${res.succeeded} / 失败 ${res.failed}），核对后可继续执行余下 ${wbCanaryPausedCount.value} 项`)
+    } else if (res.failed > 0) {
+      wbItems.value = wbItems.value.filter((it) => !doneSet.has(it.fid))
+      wbOriginalSnapshot.value = wbOriginalSnapshot.value.filter((it) => !doneSet.has(it.fid))
+      wbCanaryPausedCount.value = 0
+      showToast(`归档部分完成：成功 ${res.succeeded}，失败 ${res.failed}（已保留失败项以便重试）`)
+    } else {
+      wbCanaryPausedCount.value = 0
+      showToast(`归档完成：成功 ${res.succeeded}，失败 ${res.failed}`)
+      await scanWorkbench()
+    }
   } catch (e) {
     wbErrors.value = [e.message]
     showToast(e.message)
@@ -469,6 +626,7 @@ function onVisibilityChange() {
 function onKeydown(e) {
   if (e.key === 'Escape') {
     if (pwdModalItem.value) { pwdModalItem.value = null; return }
+    if (gitModalOpen.value) { gitModalOpen.value = false; return }
     if (confirmExecOpen.value) { confirmExecOpen.value = false; return }
     if (activePlugin.value && !pickerOpen.value) closePlugin()
   }
@@ -861,7 +1019,18 @@ onUnmounted(() => {
               </div>
             </div>
             <div class="flex items-center justify-between gap-2 flex-wrap">
-              <span class="text-xs text-slate-500">支持原盘/图集/写真套包原子保护与 UTF-8 200 字节安全命名</span>
+              <div class="flex items-center gap-1.5 flex-wrap text-xs">
+                <button :disabled="exportBusy" class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50" @click="export115Tree">{{ exportBusy ? '导出中...' : '导出加密树' }}</button>
+                <label class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center cursor-pointer">
+                  转码外部 .txt
+                  <input type="file" accept=".txt" class="hidden" @change="onUploadTxtEncode" />
+                </label>
+                <label class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center cursor-pointer">
+                  导入执行文件
+                  <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadPlanFile" />
+                </label>
+                <button class="h-9 px-3 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-300 font-semibold hover:bg-indigo-50 dark:hover:bg-indigo-950/40" @click="openGitPlanModal">从 Git 拉取</button>
+              </div>
               <div class="flex gap-2">
                 <button :disabled="wbScanning" class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50" @click="scanWorkbench">
                   {{ wbScanning ? '扫描中...' : '扫描预览' }}
@@ -884,35 +1053,16 @@ onUnmounted(() => {
             </ul>
           </div>
 
-          <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-            <div class="px-4 sm:px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
-              <span class="text-sm font-bold">预览方案 ({{ selectedWbCount }} / {{ wbItems.length }})</span>
-              <div v-if="wbItems.length" class="flex gap-2 text-xs">
-                <button class="text-accent dark:text-blue-400 font-semibold hover:underline" @click="setAllWbSelected(true)">全选</button>
-                <button class="text-slate-500 font-semibold hover:underline" @click="setAllWbSelected(false)">清空勾选</button>
-              </div>
-            </div>
-            <div v-if="!wbItems.length" class="p-10 text-center text-sm text-slate-400">选择 115 目录后点击「扫描预览」生成安全归档方案</div>
-            <div v-else class="divide-y divide-slate-100 dark:divide-slate-800">
-              <div v-for="(it, idx) in wbItems" :key="(it.fid || it.cid || idx)" class="px-4 sm:px-5 py-3.5 flex items-start gap-3">
-                <input type="checkbox" v-model="it.selected" class="mt-1.5 w-4 h-4 accent-blue-600 shrink-0" />
-                <div class="flex-1 min-w-0 space-y-1.5">
-                  <div class="flex items-center gap-1.5 flex-wrap">
-                    <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">{{ BUNDLE_LABELS[it.bundle_kind] || it.bundle_kind }}</span>
-                    <span v-if="it.atomic" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">原子保护</span>
-                    <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">{{ it.category }}</span>
-                    <span v-if="it.target_subdir" class="text-[11px] text-slate-400">→ {{ it.target_subdir }}</span>
-                  </div>
-                  <div class="text-xs text-slate-500 break-all">原名：{{ it.original_name }}</div>
-                  <input v-model="it.proposed_name" class="w-full h-10 px-2.5 rounded-lg text-base md:text-xs font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                  <div class="flex items-center justify-between gap-2 text-xs text-slate-500">
-                    <span class="break-all min-w-0">{{ it.reason }}</span>
-                    <button v-if="it.extract_route === 'cloud_115' && it.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300 font-semibold hover:bg-indigo-100 disabled:opacity-50" @click="triggerCloudExtract(it)">{{ extractingPickcode === it.pickcode ? '解压中...' : '云端解压' }}</button>
-                  </div>
-                </div>
-              </div>
-            </div>
+          <!-- Canary Resume Banner -->
+          <div v-if="wbCanaryPausedCount > 0" class="rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-4 flex items-center justify-between gap-3 flex-wrap text-xs text-emerald-800 dark:text-emerald-200">
+            <span>金丝雀第 1 批已完成，请检查 115 目录效果；确认无误后点击放行剩余 <strong>{{ wbCanaryPausedCount }}</strong> 项。</span>
+            <button :disabled="wbExecuting" class="h-9 px-4 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50" @click="executeWorkbench(false)">确认放行余下批次</button>
           </div>
+
+          <div v-if="!wbItems.length" class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center text-sm text-slate-400">
+            选择 115 目录后点击「扫描预览」，或通过「导入执行文件 / 从 Git 拉取」载入 AI 整理方案，即可在左右双栏树中对照与微调。
+          </div>
+          <DualTreePreview v-else ref="dualTreeRef" :items="wbItems" :bundle-labels="BUNDLE_LABELS" :extracting-pickcode="extractingPickcode" @reset="resetWorkbenchPlan" @extract="triggerCloudExtract" @select-all="setAllWbSelected" />
         </template>
       </main>
     </div>
@@ -937,11 +1087,15 @@ onUnmounted(() => {
       <div class="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-2xl">
         <h3 class="font-bold text-base">确认执行安全归档？</h3>
         <p class="text-sm text-slate-500 leading-relaxed">
-          即将对已勾选的 <strong>{{ selectedWbCount }}</strong> 项在 115 网盘执行重命名与归档移动（目标成品库：{{ wbOutputName || wbOutputCid || rules?.default_output_root_cid || '原地重命名' }}）。
+          即将对已勾选的 <strong>{{ selectedWbCount }}</strong> 项在 115 网盘执行分批归档（每批 ≤ 50 项，批间停顿防风控，目标成品库：{{ wbOutputName || wbOutputCid || rules?.default_output_root_cid || '原地重命名' }}）。
         </p>
+        <label v-if="selectedWbCount > 50" class="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+          <input type="checkbox" v-model="wbCanaryMode" class="w-4 h-4 accent-blue-600" />
+          <span>金丝雀试跑：先执行第 1 批（前 50 项）确认无误再放行剩余</span>
+        </label>
         <div class="flex justify-end gap-2">
           <button class="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-semibold" @click="confirmExecOpen = false">取消</button>
-          <button class="h-9 px-4 rounded-lg bg-accent text-white text-sm font-semibold hover:bg-accent-hover" @click="executeWorkbench">确认执行</button>
+          <button class="h-9 px-4 rounded-lg bg-accent text-white text-sm font-semibold hover:bg-accent-hover" @click="executeWorkbench(wbCanaryMode)">确认执行</button>
         </div>
       </div>
     </div>
@@ -955,6 +1109,33 @@ onUnmounted(() => {
         <div class="flex justify-end gap-2">
           <button class="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-semibold" @click="pwdModalItem = null">取消</button>
           <button class="h-9 px-4 rounded-lg bg-accent text-white text-sm font-semibold hover:bg-accent-hover" @click="triggerCloudExtract(pwdModalItem, pwdModalInput)">重试云解压</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Git Plan Pull Modal -->
+    <div v-if="gitModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-sm p-4" @click.self="gitModalOpen = false">
+      <div class="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-base">从 Git 仓库一键拉取执行方案</h3>
+          <button class="text-xs text-slate-400 hover:text-slate-600" @click="gitModalOpen = false">关闭</button>
+        </div>
+        <div class="space-y-2.5">
+          <input v-model="gitPlanCfg.repo" placeholder="仓库名，如 zaiwuli/loom-plans" class="w-full h-10 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+          <div class="flex gap-2">
+            <input v-model="gitPlanCfg.branch" placeholder="分支 (main)" class="w-28 h-10 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+            <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录 (plans)" class="flex-1 min-w-0 h-10 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+            <button :disabled="gitLoading" class="shrink-0 h-10 px-3 rounded-lg bg-accent text-white text-xs font-semibold disabled:opacity-50" @click="saveGitPlanCfg">保存并刷新</button>
+          </div>
+          <input v-model="gitPlanCfg.token" type="password" placeholder="私有库只读 Token（公开库留空，加密存储）" class="w-full h-10 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+        </div>
+        <div class="border-t border-slate-200 dark:border-slate-800 pt-3 max-h-60 overflow-y-auto space-y-1.5">
+          <div v-if="gitLoading" class="py-6 text-center text-xs text-slate-400">正在读取仓库方案列表...</div>
+          <div v-else-if="!gitPlanFiles.length" class="py-6 text-center text-xs text-slate-400">暂无 .loom.plan 或 .json 执行文件</div>
+          <div v-for="f in gitPlanFiles" :key="f.path" class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800">
+            <span class="text-xs font-mono truncate">{{ f.name }}</span>
+            <button :disabled="gitPulling" class="shrink-0 px-2.5 py-1 rounded-lg bg-accent text-white text-xs font-semibold disabled:opacity-50" @click="pullGitPlan(f.path)">{{ gitPulling ? '拉取中...' : '拉取预览' }}</button>
+          </div>
         </div>
       </div>
     </div>
