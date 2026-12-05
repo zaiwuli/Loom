@@ -22,6 +22,15 @@ const magnetText = ref('')
 const magnetTargetCid = ref('')
 const submittingMagnet = ref(false)
 const busyTaskIds = ref({})
+const unpackForm = ref({ split_photo_set: false, keep_original_archive: true, passwords: [] })
+const passwordLines = ref('')
+const stripPrefixLines = ref('')
+const wbScanCid = ref('')
+const wbOutputCid = ref('')
+const wbItems = ref([])
+const wbScanning = ref(false)
+const wbExecuting = ref(false)
+const extractingPickcode = ref('')
 let taskReqSeq = 0
 let taskRefreshTimer = null
 const toastMsg = ref('')
@@ -50,15 +59,19 @@ async function loadAll(includeLogs = true) {
       api('/api/v1/rules'),
       api('/api/v1/settings/p115'),
       api('/api/v1/settings/ocr'),
+      api('/api/v1/settings/unpack'),
       api('/api/v1/tasks')
     ]
     if (includeLogs) reqs.push(api('/api/v1/logs'))
-    const [h, p, r, p115, ocr, t, l] = await Promise.all(reqs)
+    const [h, p, r, p115, ocr, u, t, l] = await Promise.all(reqs)
     health.value = h
     plugins.value = p.plugins || []
     rules.value = r.rules
     p115Form.value = { cookie: '', cloud_root_cid: p115.cloud_root_cid || '', scan_depth: p115.scan_depth || 3 }
     ocrForm.value = { enabled: !!ocr.enabled, endpoint: ocr.endpoint || 'http://loom-ocr:8080' }
+    unpackForm.value = { split_photo_set: !!u.split_photo_set, keep_original_archive: u.keep_original_archive !== false, passwords: u.passwords || [] }
+    passwordLines.value = (unpackForm.value.passwords || []).join('\n')
+    stripPrefixLines.value = (r.rules?.strip_prefixes || []).join('\n')
     tasks.value = t.items || []
     if (includeLogs && l) logs.value = l.items || []
     syncPluginFromHash()
@@ -124,8 +137,71 @@ async function pingOCR() {
   }
 }
 
+async function saveUnpack() {
+  try {
+    const pwds = passwordLines.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean)
+    const body = { ...unpackForm.value, passwords: pwds }
+    const res = await api('/api/v1/settings/unpack', { method: 'PUT', body })
+    unpackForm.value = res.unpack || body
+    passwordLines.value = (unpackForm.value.passwords || []).join('\n')
+    showToast('解压与密码本配置已保存')
+  } catch (e) { showToast(e.message) }
+}
+
+async function scanWorkbench() {
+  if (wbScanning.value) return
+  wbScanning.value = true
+  try {
+    const res = await api('/api/v1/workbench/scan', { method: 'POST', body: { cid: wbScanCid.value } })
+    wbItems.value = res.items || []
+    showToast(`扫描完成，共 ${wbItems.value.length} 项`)
+  } catch (e) { showToast(e.message) }
+  finally { wbScanning.value = false }
+}
+
+async function executeWorkbench() {
+  const selected = wbItems.value.filter(x => x.selected)
+  if (!selected.length || wbExecuting.value) return
+  wbExecuting.value = true
+  try {
+    const res = await api('/api/v1/workbench/execute', {
+      method: 'POST',
+      body: { source_cid: wbScanCid.value || p115Form.value.cloud_root_cid || '0', output_cid: wbOutputCid.value, items: selected }
+    })
+    showToast(`归档完成：成功 ${res.succeeded}，失败 ${res.failed}`)
+    await scanWorkbench()
+  } catch (e) { showToast(e.message) }
+  finally { wbExecuting.value = false }
+}
+
+async function triggerCloudExtract(item, pwd = '') {
+  if (!item.pickcode) { showToast('缺少文件提取码'); return }
+  if (extractingPickcode.value) return
+  extractingPickcode.value = item.pickcode
+  try {
+    await api('/api/v1/extract/cloud', {
+      method: 'POST',
+      body: { pickcode: item.pickcode, output_cid: wbOutputCid.value || item.source_cid || '0', password: pwd }
+    })
+    showToast(`已提交 115 云端解压：${item.original_name}`)
+  } catch (e) {
+    if (String(e.message || '').includes('密码') && !pwd) {
+      extractingPickcode.value = ''
+      const manual = window.prompt(`「${item.original_name}」需要解压密码，请输入：`)
+      if (manual && manual.trim()) return triggerCloudExtract(item, manual.trim())
+      return
+    }
+    showToast(e.message)
+  } finally {
+    extractingPickcode.value = ''
+  }
+}
+
 async function saveRules() {
   try {
+    if (activePlugin.value?.id === 'naming' && rules.value) {
+      rules.value.strip_prefixes = stripPrefixLines.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean)
+    }
     const res = await api('/api/v1/rules', { method: 'PUT', body: rules.value })
     rules.value = res.rules
     showToast('规则配置已保存')
@@ -323,7 +399,8 @@ onUnmounted(() => {
             <div class="flex items-center gap-2.5">
               <button v-if="activePlugin.id === 'cloud115'" class="h-9 px-4 rounded-lg bg-accent text-white text-sm font-semibold hover:bg-accent-hover" @click="saveP115">保存连接</button>
               <button v-else-if="activePlugin.id === 'ocr'" class="h-9 px-4 rounded-lg bg-accent text-white text-sm font-semibold hover:bg-accent-hover" @click="saveOCR">保存配置</button>
-              <button v-else-if="rules && ['storage','regex_rules'].includes(activePlugin.id)"
+              <button v-else-if="['unpack','passwords'].includes(activePlugin.id)" class="h-9 px-4 rounded-lg bg-accent text-white text-sm font-semibold hover:bg-accent-hover" @click="saveUnpack">保存策略</button>
+              <button v-else-if="rules && ['storage','regex_rules','naming','categories'].includes(activePlugin.id)"
                       class="h-9 px-4 rounded-lg bg-accent text-white text-sm font-semibold hover:bg-accent-hover" @click="saveRules">保存规则</button>
             </div>
           </div>
@@ -404,6 +481,42 @@ onUnmounted(() => {
                 <button class="h-9 px-3 rounded-lg text-xs font-semibold text-rose-600 border border-rose-200 hover:bg-rose-50" @click="rules.clean_options.regex_rules.splice(idx, 1)">删除</button>
               </div>
               <input v-model="rx.pattern" placeholder="Go 正则表达式" class="w-full h-9 px-3 rounded-lg font-mono text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+            </div>
+          </div>
+
+          <!-- Unpack & PhotoSet Policy Plugin -->
+          <div v-else-if="activePlugin.id === 'unpack'" class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+            <label class="flex items-center gap-2.5 text-sm font-semibold cursor-pointer">
+              <input type="checkbox" v-model="unpackForm.keep_original_archive" class="w-4 h-4 accent-blue-600" />
+              <span>解压后保留原始压缩包（关闭则归档成功后自动清理原包）</span>
+            </label>
+            <label class="flex items-center gap-2.5 text-sm font-semibold cursor-pointer">
+              <input type="checkbox" v-model="unpackForm.split_photo_set" class="w-4 h-4 accent-blue-600" />
+              <span>拆分写真套包中的图片与视频（默认关闭：整包原子归档保留上下文）</span>
+            </label>
+          </div>
+
+          <!-- Password Book Plugin -->
+          <div v-else-if="activePlugin.id === 'passwords'" class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3">
+            <label class="block text-sm font-semibold">解压密码候选库（每行一个）</label>
+            <textarea v-model="passwordLines" rows="6" placeholder="每行填写一个常用解压密码，云端解压最多试前 3 个，超过自动转本地 7zzs" class="w-full p-3 rounded-xl font-mono text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"></textarea>
+          </div>
+
+          <!-- Naming Clean Dictionary Plugin -->
+          <div v-else-if="activePlugin.id === 'naming' && rules" class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+            <label class="block text-sm font-semibold">冗余前缀/水印清理词库（每行一个）</label>
+            <textarea v-model="stripPrefixLines" rows="6" placeholder="每行一个要移除的前缀词或站点标签" class="w-full p-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"></textarea>
+          </div>
+
+          <!-- Categories Plugin -->
+          <div v-else-if="activePlugin.id === 'categories' && rules" class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3">
+            <div v-for="(cat, idx) in rules.categories" :key="cat.id || idx" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+              <div class="flex items-center gap-2 flex-wrap">
+                <input type="checkbox" v-model="cat.enabled" />
+                <input v-model="cat.name" placeholder="分类名称" class="w-36 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-semibold" />
+                <input v-model="cat.target_path" placeholder="目标子目录路径（如 电影/4K）" class="flex-1 min-w-[160px] h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm" />
+              </div>
+              <input :value="(cat.keywords || []).join(', ')" @change="cat.keywords = $event.target.value.split(/[,，]/).map(x => x.trim()).filter(Boolean)" placeholder="命中关键词（逗号分隔）" class="w-full h-9 px-3 rounded-lg text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
             </div>
           </div>
 
@@ -513,12 +626,55 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <!-- Workbench -->
+        <!-- Interactive Organizer Workbench -->
         <template v-else>
-          <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center space-y-3">
-            <h2 class="font-bold text-base">整理工作台</h2>
-            <p class="text-sm text-slate-500">原盘原子保护、写真套包分类与 200 字节安全命名引擎已就绪，下一步将接入在线扫描预览与批量执行。</p>
-            <button class="h-9 px-4 rounded-xl bg-accent text-white text-sm font-semibold hover:bg-accent-hover" @click="tab = 'tasks'">前往任务中心 →</button>
+          <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3.5">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div class="flex gap-2">
+                <input v-model="wbScanCid" placeholder="待整理源目录 CID（留空用 115 根目录）" class="flex-1 h-9 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                <button class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="openPicker(f => wbScanCid = f.cid)">选源目录</button>
+              </div>
+              <div class="flex gap-2">
+                <input v-model="wbOutputCid" placeholder="目标成品库 CID（留空用默认成品库或原地重命名）" class="flex-1 h-9 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                <button class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="openPicker(f => wbOutputCid = f.cid)">选成品库</button>
+              </div>
+            </div>
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <span class="text-xs text-slate-500">支持原盘/图集/写真套包原子保护与 UTF-8 200 字节安全命名</span>
+              <div class="flex gap-2">
+                <button :disabled="wbScanning" class="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50" @click="scanWorkbench">
+                  {{ wbScanning ? '扫描中...' : '扫描预览' }}
+                </button>
+                <button :disabled="wbExecuting || !wbItems.some(x => x.selected)" class="h-9 px-4 rounded-xl bg-accent text-white text-sm font-semibold hover:bg-accent-hover disabled:opacity-50" @click="executeWorkbench">
+                  {{ wbExecuting ? '执行中...' : '执行安全归档' }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div class="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-sm font-bold">
+              <span>预览方案 ({{ wbItems.filter(x => x.selected).length }} / {{ wbItems.length }})</span>
+            </div>
+            <div v-if="!wbItems.length" class="p-10 text-center text-sm text-slate-400">选择 115 目录后点击「扫描预览」生成安全归档方案</div>
+            <div v-else class="divide-y divide-slate-100 dark:divide-slate-800">
+              <div v-for="(it, idx) in wbItems" :key="(it.fid || it.cid || idx)" class="px-5 py-3.5 flex items-start gap-3">
+                <input type="checkbox" v-model="it.selected" class="mt-1.5 w-4 h-4 accent-blue-600" />
+                <div class="flex-1 min-w-0 space-y-1.5">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">{{ it.bundle_kind }}</span>
+                    <span v-if="it.atomic" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">原子保护</span>
+                    <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">{{ it.category }}</span>
+                    <span class="text-xs text-slate-400 truncate">{{ it.original_name }}</span>
+                  </div>
+                  <input v-model="it.proposed_name" class="w-full h-8 px-2.5 rounded-lg text-xs font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                  <div class="flex items-center justify-between gap-2 text-xs text-slate-500">
+                    <span class="truncate">{{ it.reason }}</span>
+                    <button v-if="it.extract_route === 'cloud_115' && it.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300 font-semibold hover:bg-indigo-100 disabled:opacity-50" @click="triggerCloudExtract(it)">{{ extractingPickcode === it.pickcode ? '解压中...' : '云端解压' }}</button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </template>
       </main>

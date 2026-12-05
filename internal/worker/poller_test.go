@@ -1,0 +1,82 @@
+package worker
+
+import (
+	"context"
+	"testing"
+
+	"github.com/zaiwuli/Loom/internal/events"
+	"github.com/zaiwuli/Loom/internal/p115"
+)
+
+type memTaskStore struct {
+	tasks []TaskItem
+	logs  []string
+}
+
+func (m *memTaskStore) ListActiveOfflineTasks(ctx context.Context) ([]TaskItem, error) {
+	out := make([]TaskItem, 0)
+	for _, t := range m.tasks {
+		if t.Status == "running" && t.Stage == "offline_poll" && t.Identity != "" {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+func (m *memTaskStore) TransitionTaskStatus(ctx context.Context, id int64, allowedFrom []string, status, stage, detail string) (bool, error) {
+	for i := range m.tasks {
+		if m.tasks[i].ID != id {
+			continue
+		}
+		for _, a := range allowedFrom {
+			if m.tasks[i].Status == a {
+				m.tasks[i].Status = status
+				m.tasks[i].Stage = stage
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (m *memTaskStore) AppendLog(ctx context.Context, topic, level, msg string) {
+	m.logs = append(m.logs, msg)
+}
+
+type fakeOfflineClient struct {
+	calls int
+	snap  []p115.OfflineTask
+}
+
+func (f *fakeOfflineClient) OfflineSnapshot(ctx context.Context) ([]p115.OfflineTask, error) {
+	f.calls++
+	return f.snap, nil
+}
+
+func TestPollerSkipsWhenNoActiveTasks(t *testing.T) {
+	st := &memTaskStore{tasks: []TaskItem{{ID: 1, Status: "done", Stage: "done", Identity: "abc"}}}
+	fc := &fakeOfflineClient{}
+	p := NewPoller(st, events.NewBus(), nil, func() OfflineClient { return fc }, 0)
+	if n := p.PollOnce(context.Background()); n != 0 || fc.calls != 0 {
+		t.Fatalf("expected 0 updates and 0 API calls when idle, got updates=%d calls=%d", n, fc.calls)
+	}
+}
+
+func TestPollerTransitionsSuccessAndFailed(t *testing.T) {
+	st := &memTaskStore{tasks: []TaskItem{
+		{ID: 1, Title: "Movie A", Status: "running", Stage: "offline_poll", Identity: "AAA111"},
+		{ID: 2, Title: "Dead Link", Status: "running", Stage: "offline_poll", Identity: "bbb222"},
+	}}
+	fc := &fakeOfflineClient{snap: []p115.OfflineTask{
+		{InfoHash: "aaa111", Name: "Movie.A.mkv", Status: "success"},
+		{InfoHash: "BBB222", Name: "Dead.mkv", Status: "failed"},
+	}}
+	p := NewPoller(st, events.NewBus(), nil, func() OfflineClient { return fc }, 0)
+	n := p.PollOnce(context.Background())
+	if n != 2 {
+		t.Fatalf("expected 2 updates, got %d", n)
+	}
+	if st.tasks[0].Status != "done" || st.tasks[1].Status != "failed" {
+		t.Fatalf("unexpected task statuses: %+v", st.tasks)
+	}
+}
