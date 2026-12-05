@@ -75,6 +75,20 @@ func (s *Store) migrate() error {
 			message TEXT NOT NULL,
 			created_at INTEGER NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS tasks (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			kind TEXT NOT NULL,
+			source_uri TEXT NOT NULL,
+			identity TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'queued',
+			stage TEXT NOT NULL DEFAULT 'offline_submit',
+			detail TEXT NOT NULL DEFAULT '',
+			target_cid TEXT NOT NULL DEFAULT '0',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_active_identity ON tasks(identity) WHERE identity != '' AND status NOT IN ('canceled', 'failed');`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {

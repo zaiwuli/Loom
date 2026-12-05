@@ -17,6 +17,13 @@ const ocrPingStatus = ref('')
 const previewInput = ref('')
 const previewOutput = ref('')
 const logs = ref([])
+const tasks = ref([])
+const magnetText = ref('')
+const magnetTargetCid = ref('')
+const submittingMagnet = ref(false)
+const busyTaskIds = ref({})
+let taskReqSeq = 0
+let taskRefreshTimer = null
 const toastMsg = ref('')
 const pickerOpen = ref(false)
 const pickerTarget = ref(null)
@@ -42,15 +49,17 @@ async function loadAll(includeLogs = true) {
       api('/api/v1/plugins'),
       api('/api/v1/rules'),
       api('/api/v1/settings/p115'),
-      api('/api/v1/settings/ocr')
+      api('/api/v1/settings/ocr'),
+      api('/api/v1/tasks')
     ]
     if (includeLogs) reqs.push(api('/api/v1/logs'))
-    const [h, p, r, p115, ocr, l] = await Promise.all(reqs)
+    const [h, p, r, p115, ocr, t, l] = await Promise.all(reqs)
     health.value = h
     plugins.value = p.plugins || []
     rules.value = r.rules
     p115Form.value = { cookie: '', cloud_root_cid: p115.cloud_root_cid || '', scan_depth: p115.scan_depth || 3 }
     ocrForm.value = { enabled: !!ocr.enabled, endpoint: ocr.endpoint || 'http://loom-ocr:8080' }
+    tasks.value = t.items || []
     if (includeLogs && l) logs.value = l.items || []
     syncPluginFromHash()
   } catch (e) {
@@ -123,6 +132,70 @@ async function saveRules() {
   } catch (e) { showToast(e.message) }
 }
 
+async function refreshTasks() {
+  const seq = ++taskReqSeq
+  try {
+    const res = await api('/api/v1/tasks')
+    if (seq === taskReqSeq) tasks.value = res.items || []
+  } catch {}
+}
+
+function scheduleRefreshTasks() {
+  if (taskRefreshTimer) clearTimeout(taskRefreshTimer)
+  taskRefreshTimer = setTimeout(() => {
+    taskRefreshTimer = null
+    refreshTasks()
+  }, 200)
+}
+
+async function submitMagnets() {
+  if (!magnetText.value.trim() || submittingMagnet.value) return
+  submittingMagnet.value = true
+  try {
+    const res = await api('/api/v1/tasks/magnet', {
+      method: 'POST',
+      body: { text: magnetText.value, target_cid: magnetTargetCid.value }
+    })
+    magnetText.value = ''
+    showToast(`已导入 ${res.created} 条（提交 115：${res.submitted}，去重跳过：${res.skipped}）`)
+    await refreshTasks()
+  } catch (e) {
+    showToast(e.message)
+  } finally {
+    submittingMagnet.value = false
+  }
+}
+
+async function resumeTask(id) {
+  if (busyTaskIds.value[id]) return
+  busyTaskIds.value = { ...busyTaskIds.value, [id]: true }
+  try {
+    await api(`/api/v1/tasks/${id}/resume`, { method: 'POST' })
+    showToast(`任务 #${id} 已续跑提交`)
+    await refreshTasks()
+  } catch (e) { showToast(e.message) }
+  finally {
+    const next = { ...busyTaskIds.value }
+    delete next[id]
+    busyTaskIds.value = next
+  }
+}
+
+async function cancelTask(id) {
+  if (busyTaskIds.value[id]) return
+  busyTaskIds.value = { ...busyTaskIds.value, [id]: true }
+  try {
+    await api(`/api/v1/tasks/${id}/cancel`, { method: 'POST' })
+    showToast(`任务 #${id} 已取消`)
+    await refreshTasks()
+  } catch (e) { showToast(e.message) }
+  finally {
+    const next = { ...busyTaskIds.value }
+    delete next[id]
+    busyTaskIds.value = next
+  }
+}
+
 async function runRulePreview() {
   if (!previewInput.value.trim()) {
     previewOutput.value = ''
@@ -171,6 +244,7 @@ onMounted(() => {
   sse.onmessage = (ev) => {
     try {
       const data = JSON.parse(ev.data)
+      if (data.type === 'task_updated') scheduleRefreshTasks()
       if (data.message) {
         logs.value.unshift({
           id: `sse-${Date.now()}-${localLogSeq++}`,
@@ -186,6 +260,7 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('popstate', onPopstate)
+  if (taskRefreshTimer) clearTimeout(taskRefreshTimer)
   if (sse) sse.close()
 })
 </script>
@@ -388,12 +463,62 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <!-- Tasks / Workbench -->
+        <!-- Task Center -->
+        <template v-else-if="tab === 'tasks'">
+          <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3.5">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <h2 class="font-bold text-sm">导入磁链 / 下载链接（自动按 InfoHash 去重）</h2>
+              <div class="flex items-center gap-2">
+                <input v-model="magnetTargetCid" placeholder="目标目录 CID（留空用默认根目录）" class="w-56 h-8 px-3 rounded-lg text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                <button class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="openPicker(f => magnetTargetCid = f.cid)">选目录</button>
+              </div>
+            </div>
+            <textarea v-model="magnetText" rows="3" placeholder="粘贴一条或多条 magnet:? / ed2k:// / http(s):// 链接（支持整段文本自动提取）" class="w-full p-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 outline-none focus:border-accent"></textarea>
+            <div class="flex items-center justify-between">
+              <span class="text-xs text-slate-400">支持批量粘贴，重复磁链自动跳过</span>
+              <button :disabled="submittingMagnet || !magnetText.trim()" class="h-9 px-4 rounded-xl bg-accent text-white text-sm font-semibold hover:bg-accent-hover disabled:opacity-50" @click="submitMagnets">
+                {{ submittingMagnet ? '提交中...' : '提交离线任务' }}
+              </button>
+            </div>
+          </div>
+
+          <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <span class="font-bold text-sm">任务队列 ({{ tasks.length }})</span>
+              <button class="text-xs font-semibold text-accent hover:underline" @click="refreshTasks">刷新</button>
+            </div>
+            <div v-if="!tasks.length" class="p-10 text-center text-sm text-slate-400">暂无任务，在上方粘贴磁链即可开始</div>
+            <div v-else class="divide-y divide-slate-100 dark:divide-slate-800">
+              <div v-for="t in tasks" :key="t.id" class="px-5 py-3.5 flex items-center justify-between gap-3 flex-wrap">
+                <div class="min-w-0 flex-1 space-y-1">
+                  <div class="flex items-center gap-2">
+                    <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold"
+                          :class="{
+                            'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300': t.status === 'running' || t.status === 'queued',
+                            'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300': t.status === 'paused',
+                            'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300': t.status === 'done',
+                            'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300': t.status === 'failed',
+                            'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400': t.status === 'canceled'
+                          }">{{ t.status }}</span>
+                    <span class="font-semibold text-sm truncate">{{ t.title }}</span>
+                  </div>
+                  <div class="text-xs text-slate-500 truncate">{{ t.detail }}</div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <button v-if="t.status === 'paused' || t.status === 'failed'" :disabled="!!busyTaskIds[t.id]" class="h-8 px-3 rounded-lg bg-accent text-white text-xs font-semibold hover:bg-accent-hover disabled:opacity-50" @click="resumeTask(t.id)">续跑</button>
+                  <button v-if="t.status !== 'canceled' && t.status !== 'done'" :disabled="!!busyTaskIds[t.id]" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50" @click="cancelTask(t.id)">取消</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- Workbench -->
         <template v-else>
           <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center space-y-3">
-            <h2 class="font-bold text-base">{{ tab === 'tasks' ? '任务中心' : '整理工作台' }}</h2>
-            <p class="text-sm text-slate-500">Loom 单二进制单端口架构已就绪，请先在「插件中心」配置 115 网盘连接与整理规则。</p>
-            <button class="h-9 px-4 rounded-xl bg-accent text-white text-sm font-semibold hover:bg-accent-hover" @click="tab = 'plugins'">前往插件中心 →</button>
+            <h2 class="font-bold text-base">整理工作台</h2>
+            <p class="text-sm text-slate-500">原盘原子保护、写真套包分类与 200 字节安全命名引擎已就绪，下一步将接入在线扫描预览与批量执行。</p>
+            <button class="h-9 px-4 rounded-xl bg-accent text-white text-sm font-semibold hover:bg-accent-hover" @click="tab = 'tasks'">前往任务中心 →</button>
           </div>
         </template>
       </main>
