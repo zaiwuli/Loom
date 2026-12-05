@@ -1,0 +1,27 @@
+services:
+  loom:
+    image: ghcr.io/zaiwuli/loom:latest
+    container_name: loom
+    restart: unless-stopped
+    ports:
+      - "5656:5656"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Asia/Shanghai
+      # 如已启动 loom-ocr，可在页面配置或直接通过环境变量指定默认地址：
+      # - LOOM_OCR_URL=http://loom-ocr:8080
+
+  # 可选独立 OCR 容器：默认不启动，需要时运行 `docker compose --profile ocr up -d`
+  loom-ocr:
+    image: ghcr.io/zaiwuli/loom-ocr:latest
+    container_name: loom-ocr
+    profiles: ["ocr"]
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
