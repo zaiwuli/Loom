@@ -46,16 +46,20 @@ type Server struct {
 	store     *storage.Store
 	bus       *events.Bus
 	gateway   *p115.Gateway
+	gov       *p115.Governor
 	distFS    fs.FS
 	startedAt time.Time
+	bgCtx     context.Context
 
-	mu        sync.RWMutex
-	client    *p115.Client
-	p115      P115Config
-	ocrCfg    OCRConfig
-	ocrClient *ocr.Client
-	cloudExtractMu sync.Mutex
-	mux            *http.ServeMux
+	mu               sync.RWMutex
+	client           *p115.Client
+	p115             P115Config
+	cookieDecryptErr bool
+	ocrCfg           OCRConfig
+	ocrClient        *ocr.Client
+	cloudExtractMu   sync.Mutex
+	workbenchExecMu  sync.Mutex
+	mux              *http.ServeMux
 }
 
 func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.FS) *Server {
@@ -64,6 +68,8 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 		store:     st,
 		bus:       bus,
 		gateway:   p115.NewGateway(350 * time.Millisecond),
+		gov:       p115.NewGovernor(0, 0),
+		bgCtx:     context.Background(),
 		distFS:    distFS,
 		startedAt: time.Now(),
 		mux:       http.NewServeMux(),
@@ -98,6 +104,7 @@ func (a pollerStoreAdapter) AppendLog(ctx context.Context, topic, level, msg str
 }
 
 func (s *Server) StartBackground(ctx context.Context) {
+	s.bgCtx = ctx
 	poller := worker.NewPoller(pollerStoreAdapter{store: s.store}, s.bus, s.gateway, func() worker.OfflineClient {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
@@ -113,12 +120,15 @@ func (s *Server) reloadP115(ctx context.Context) {
 	var pc P115Config
 	if ok, err := s.store.GetJSON(ctx, "p115_config", &pc); err == nil && ok {
 		plainCookie := ""
+		decryptFailed := false
 		if pc.CookieSealed != "" {
 			if dec, err := s.store.OpenString(pc.CookieSealed); err == nil {
 				plainCookie = strings.TrimSpace(dec)
+			} else {
+				decryptFailed = true
+				s.store.AppendLog(ctx, "system", "error", "115 Cookie 解密失败（请检查 secret.key 或重新保存 Cookie）")
 			}
 		} else if strings.TrimSpace(pc.Cookie) != "" {
-			// Legacy plaintext fallback
 			plainCookie = strings.TrimSpace(pc.Cookie)
 		}
 		pc.Cookie = ""
@@ -126,8 +136,10 @@ func (s *Server) reloadP115(ctx context.Context) {
 
 		s.mu.Lock()
 		s.p115 = pc
+		s.cookieDecryptErr = decryptFailed
 		if plainCookie != "" {
-			if c, err := p115.NewClient(plainCookie, nil); err == nil {
+			if c, err := p115.NewClient(plainCookie, s.gov); err == nil {
+				c.SetOnCooldown(s.gateway.TriggerCooldown)
 				s.client = c
 			} else {
 				s.client = nil
@@ -234,6 +246,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	connected := s.client != nil
 	rootCID := s.p115.CloudRootCID
 	ocrEnabled := s.ocrClient != nil
+	decryptErr := s.cookieDecryptErr
 	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
@@ -243,7 +256,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"memory_mb":      fmt.Sprintf("%.1f", float64(m.Alloc)/(1024*1024)),
 		"p115_connected": connected,
 		"cloud_root_cid": rootCID,
-		"ocr_enabled":    ocrEnabled,
+		"ocr_enabled":          ocrEnabled,
+		"cookie_decrypt_error": decryptErr,
 	})
 }
 
@@ -280,6 +294,8 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.bgCtx.Done():
+			return
 		case raw, open := <-ch:
 			if !open {
 				return
@@ -296,12 +312,14 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetP115(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	pc := s.p115
+	decryptErr := s.cookieDecryptErr
 	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"has_cookie":     pc.HasCookie,
 		"connected":      pc.HasCookie,
 		"cloud_root_cid": pc.CloudRootCID,
-		"scan_depth":     pc.ScanDepth,
+		"scan_depth":           pc.ScanDepth,
+		"cookie_decrypt_error": decryptErr,
 	})
 }
 

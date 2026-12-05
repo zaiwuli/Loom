@@ -53,6 +53,10 @@ func (f *fakeOfflineClient) OfflineSnapshot(ctx context.Context) ([]p115.Offline
 	return f.snap, nil
 }
 
+func (f *fakeOfflineClient) ExtractStatus(ctx context.Context, remoteID string) (string, error) {
+	return "success", nil
+}
+
 func TestPollerSkipsWhenNoActiveTasks(t *testing.T) {
 	st := &memTaskStore{tasks: []TaskItem{{ID: 1, Status: "done", Stage: "done", Identity: "abc"}}}
 	fc := &fakeOfflineClient{}

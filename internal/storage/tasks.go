@@ -135,7 +135,7 @@ func (s *Store) ListTasks(ctx context.Context, limit int) ([]Task, error) {
 func (s *Store) ListActiveOfflineTasks(ctx context.Context) ([]Task, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, kind, source_uri, identity, title, status, stage, detail, target_cid, created_at, updated_at
-		 FROM tasks WHERE status = 'running' AND stage = 'offline_poll' AND identity != '' ORDER BY id ASC`,
+		 FROM tasks WHERE status = 'running' AND stage IN ('offline_poll', 'extract_poll') AND identity != '' ORDER BY id ASC`,
 	)
 	if err != nil {
 		return nil, err

@@ -13,6 +13,7 @@ import (
 	"github.com/zaiwuli/Loom/internal/events"
 	"github.com/zaiwuli/Loom/internal/extract"
 	"github.com/zaiwuli/Loom/internal/p115"
+	"github.com/zaiwuli/Loom/internal/storage"
 )
 
 const maxFolderPeeks = 30
@@ -21,6 +22,7 @@ type UnpackConfig struct {
 	SplitPhotoSet       bool     `json:"split_photo_set"`
 	KeepOriginalArchive bool     `json:"keep_original_archive"`
 	Passwords           []string `json:"passwords"`
+	PasswordsSealed     string   `json:"passwords_sealed,omitempty"`
 }
 
 type WorkbenchPlanItem struct {
@@ -44,6 +46,15 @@ type WorkbenchPlanItem struct {
 func (s *Server) loadUnpackConfig(ctx context.Context) UnpackConfig {
 	cfg := UnpackConfig{KeepOriginalArchive: true, Passwords: []string{}}
 	_, _ = s.store.GetJSON(ctx, "unpack_config", &cfg)
+	if cfg.PasswordsSealed != "" {
+		if raw, err := s.store.OpenString(cfg.PasswordsSealed); err == nil {
+			var list []string
+			if json.Unmarshal([]byte(raw), &list) == nil {
+				cfg.Passwords = list
+			}
+		}
+	}
+	cfg.PasswordsSealed = ""
 	if cfg.Passwords == nil {
 		cfg.Passwords = []string{}
 	}
@@ -70,7 +81,18 @@ func (s *Server) handlePutUnpack(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req.Passwords = cleaned
-	if err := s.store.SetJSON(r.Context(), "unpack_config", req); err != nil {
+	rawPwds, _ := json.Marshal(cleaned)
+	sealedPwds, sealErr := s.store.SealString(string(rawPwds))
+	if sealErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": sealErr.Error()})
+		return
+	}
+	persisted := UnpackConfig{
+		SplitPhotoSet:       req.SplitPhotoSet,
+		KeepOriginalArchive: req.KeepOriginalArchive,
+		PasswordsSealed:     sealedPwds,
+	}
+	if err := s.store.SetJSON(r.Context(), "unpack_config", persisted); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -254,6 +276,12 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if !s.workbenchExecMu.TryLock() {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "当前已有归档任务在执行中，请等待完成后再提交"})
+		return
+	}
+	defer s.workbenchExecMu.Unlock()
+
 	rulesCfg, _ := s.store.LoadRules(r.Context())
 	outputRoot := strings.TrimSpace(req.OutputCID)
 	if outputRoot == "" {
@@ -330,6 +358,11 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 				failed++
 				continue
 			}
+			if destCID == itemID {
+				failed++
+				errs = append(errs, it.OriginalName+": 目标目录不能是文件夹自身")
+				continue
+			}
 			if destCID != srcCID {
 				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
 					failed++
@@ -346,6 +379,9 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 		succeeded++
 	}
 
+	for _, e := range errs {
+		s.store.AppendLog(r.Context(), "workbench", "error", e)
+	}
 	msg := fmt.Sprintf("整理执行完成：成功 %d 项，失败 %d 项", succeeded, failed)
 	s.store.AppendLog(r.Context(), "workbench", "info", msg)
 	s.bus.Publish(events.Event{Type: "workbench_done", Topic: "workbench", Message: msg})
@@ -470,7 +506,17 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	_, _ = s.store.CreateTask(r.Context(), storage.Task{
+		Kind:      "extract",
+		SourceURI: req.Pickcode,
+		Identity:  extractID,
+		Title:     fmt.Sprintf("云端解压（%s）", req.Pickcode),
+		Status:    "running",
+		Stage:     "extract_poll",
+		Detail:    "115 云端解压进行中，后台将自动同步完成状态",
+		TargetCID: req.OutputCID,
+	})
 	s.store.AppendLog(r.Context(), "extract", "info", fmt.Sprintf("已提交 115 云端解压任务（extract_id=%s）", extractID))
-	s.bus.Publish(events.Event{Type: "extract_started", Topic: "extract", Message: "已提交 115 云端解压任务"})
+	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交 115 云端解压任务，后台自动追踪进度"})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "extract_id": extractID})
 }

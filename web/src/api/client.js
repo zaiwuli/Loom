@@ -1,10 +1,28 @@
-export async function api(path, options = {}) {
-  const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {})
-  const body = options.body !== undefined && typeof options.body !== 'string'
-    ? JSON.stringify(options.body)
-    : options.body
-  const resp = await fetch(path, { method: options.method || 'GET', headers, body })
-  const data = await resp.json().catch(() => ({}))
-  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`)
-  return data
+export async function api(path, opts = {}) {
+  const controller = new AbortController()
+  const timeoutMs = opts.timeoutMs || 25000
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(path, {
+      method: opts.method || 'GET',
+      headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: controller.signal
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      throw new Error(data.error || `请求失败（HTTP ${res.status}）`)
+    }
+    return data
+  } catch (e) {
+    if (e?.name === 'AbortError') {
+      throw new Error('请求超时，请稍后重试或检查 NAS 网络状态')
+    }
+    if (e instanceof TypeError) {
+      throw new Error('无法连接 Loom 服务，请检查网络或容器运行状态')
+    }
+    throw e
+  } finally {
+    clearTimeout(timer)
+  }
 }
