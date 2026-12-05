@@ -1,0 +1,23 @@
+{
+  "name": "Loom",
+  "short_name": "Loom",
+  "description": "面向 NAS 的轻量级 115 云端下载、解压与媒体整理控制台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0F172A",
+  "theme_color": "#244A82",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -346,7 +346,7 @@ onUnmounted(() => {
     <!-- Unified Single-App Sidebar (Desktop) -->
     <aside class="hidden md:flex flex-col w-60 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 gap-5 sticky top-0 h-screen">
       <div class="flex items-center gap-3 px-2">
-        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-accent to-blue-400 text-white font-extrabold flex items-center justify-center shadow-md">L</div>
+        <img src="/icon-192.png" alt="Loom" class="w-9 h-9 rounded-xl shadow-md object-cover shrink-0" />
         <div>
           <div class="font-bold text-base leading-tight">Loom</div>
           <div class="text-xs text-slate-400">{{ health.version }}</div>
