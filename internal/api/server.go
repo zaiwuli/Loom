@@ -189,6 +189,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/workbench/scan", s.handleWorkbenchScan)
 	s.mux.HandleFunc("POST /api/v1/workbench/execute", s.handleWorkbenchExecute)
 	s.mux.HandleFunc("POST /api/v1/extract/cloud", s.handleCloudExtract)
+	s.mux.HandleFunc("GET /api/v1/settings/gitplan", s.handleGetGitPlan)
+	s.mux.HandleFunc("PUT /api/v1/settings/gitplan", s.handlePutGitPlan)
+	s.mux.HandleFunc("POST /api/v1/plans/encode-txt", s.handleEncodeTxtTree)
+	s.mux.HandleFunc("POST /api/v1/plans/export-115", s.handleExport115Tree)
+	s.mux.HandleFunc("POST /api/v1/plans/import", s.handleImportPlan)
+	s.mux.HandleFunc("GET /api/v1/plans/git-list", s.handleGitPlanList)
+	s.mux.HandleFunc("POST /api/v1/plans/git-pull", s.handleGitPlanPull)
 
 	fileServer := http.FileServer(http.FS(s.distFS))
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
