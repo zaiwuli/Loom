@@ -1,0 +1,48 @@
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/zaiwuli/Loom/internal/api"
+	"github.com/zaiwuli/Loom/internal/config"
+	"github.com/zaiwuli/Loom/internal/events"
+	"github.com/zaiwuli/Loom/internal/storage"
+	"github.com/zaiwuli/Loom/web"
+)
+
+func main() {
+	cfg := config.Load()
+	st, err := storage.Open(cfg.DBPath)
+	if err != nil {
+		log.Fatalf("open sqlite db: %v", err)
+	}
+	defer st.Close()
+
+	bus := events.NewBus()
+	srv := api.NewServer(cfg, st, bus, web.DistFS())
+	httpSrv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("Loom %s listening on %s (single binary, data=%s)", cfg.Version, cfg.ListenAddr, cfg.DataDir)
+		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("listen: %v", err)
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(ctx)
+}
