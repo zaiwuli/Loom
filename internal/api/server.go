@@ -20,6 +20,7 @@ import (
 	"github.com/zaiwuli/Loom/internal/p115"
 	"github.com/zaiwuli/Loom/internal/plugins"
 	"github.com/zaiwuli/Loom/internal/storage"
+	"github.com/zaiwuli/Loom/internal/worker"
 )
 
 type P115Config struct {
@@ -53,7 +54,8 @@ type Server struct {
 	p115      P115Config
 	ocrCfg    OCRConfig
 	ocrClient *ocr.Client
-	mux       *http.ServeMux
+	cloudExtractMu sync.Mutex
+	mux            *http.ServeMux
 }
 
 func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.FS) *Server {
@@ -73,6 +75,39 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 }
 
 func (s *Server) Handler() http.Handler { return s.mux }
+
+// StartBackground launches Loom's background 115 offline poller until ctx is canceled.
+type pollerStoreAdapter struct{ store *storage.Store }
+
+func (a pollerStoreAdapter) ListActiveOfflineTasks(ctx context.Context) ([]worker.TaskItem, error) {
+	rows, err := a.store.ListActiveOfflineTasks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]worker.TaskItem, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, worker.TaskItem{ID: r.ID, Title: r.Title, Status: r.Status, Stage: r.Stage, Identity: r.Identity})
+	}
+	return out, nil
+}
+func (a pollerStoreAdapter) TransitionTaskStatus(ctx context.Context, id int64, allowedFrom []string, status, stage, detail string) (bool, error) {
+	return a.store.TransitionTaskStatus(ctx, id, allowedFrom, status, stage, detail)
+}
+func (a pollerStoreAdapter) AppendLog(ctx context.Context, topic, level, msg string) {
+	a.store.AppendLog(ctx, topic, level, msg)
+}
+
+func (s *Server) StartBackground(ctx context.Context) {
+	poller := worker.NewPoller(pollerStoreAdapter{store: s.store}, s.bus, s.gateway, func() worker.OfflineClient {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if s.client == nil {
+			return nil
+		}
+		return s.client
+	}, 20*time.Second)
+	poller.Start(ctx)
+}
 
 func (s *Server) reloadP115(ctx context.Context) {
 	var pc P115Config
@@ -137,6 +172,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/tasks/magnet", s.handleSubmitMagnets)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.handleCancelTask)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/resume", s.handleResumeTask)
+	s.mux.HandleFunc("GET /api/v1/settings/unpack", s.handleGetUnpack)
+	s.mux.HandleFunc("PUT /api/v1/settings/unpack", s.handlePutUnpack)
+	s.mux.HandleFunc("POST /api/v1/workbench/scan", s.handleWorkbenchScan)
+	s.mux.HandleFunc("POST /api/v1/workbench/execute", s.handleWorkbenchExecute)
+	s.mux.HandleFunc("POST /api/v1/extract/cloud", s.handleCloudExtract)
 
 	fileServer := http.FileServer(http.FS(s.distFS))
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -391,8 +431,8 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, f := range page.Files {
-			if f.IsDir && f.CID != "" {
-				folders = append(folders, folderItem{CID: f.CID, Name: f.Name})
+			if f.IsDir && f.FID != "" {
+				folders = append(folders, folderItem{CID: f.FID, Name: f.Name})
 			}
 		}
 		if page.NextOffset == nil || *page.NextOffset <= offset {
