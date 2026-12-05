@@ -29,7 +29,7 @@ WORKDIR /app
 COPY --from=go-builder /out/loom /usr/local/bin/loom
 ENV LOOM_LISTEN=:5656 \
     LOOM_DATA_DIR=/data \
-    GOMEMLIMIT=48MiB \
+    GOMEMLIMIT=128MiB \
     GOGC=50
 VOLUME ["/data"]
 EXPOSE 5656

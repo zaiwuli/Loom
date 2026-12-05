@@ -217,6 +217,7 @@ type Client struct {
 	userAgent  string
 	httpClient *http.Client
 	gov        *Governor
+	onCooldown  func(time.Duration)
 
 	// Overridable base URLs for deterministic contract tests.
 	webAPIBase  string
@@ -270,6 +271,10 @@ func NewClient(cookie string, gov *Governor) (*Client, error) {
 		dirCache:    make(map[string]cachedFilePage),
 		pathCache:   make(map[string]cachedPath),
 	}, nil
+}
+
+func (c *Client) SetOnCooldown(fn func(time.Duration)) {
+	c.onCooldown = fn
 }
 
 func (c *Client) InvalidateDirCache(cids ...string) {
@@ -348,6 +353,21 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 	defer resp.Body.Close()
 	respCookies := resp.Cookies()
 
+	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusForbidden {
+		c.gov.Failure("AUTH_OR_CHALLENGE_REQUIRED", time.Now())
+		if c.onCooldown != nil {
+			c.onCooldown(30 * time.Minute)
+		}
+		return nil, nil, &AdapterError{Code: "AUTH_OR_CHALLENGE_REQUIRED", RemoteCode: strconv.Itoa(resp.StatusCode)}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		c.gov.Failure("REMOTE_RATE_LIMIT", time.Now())
+		if c.onCooldown != nil {
+			c.onCooldown(5 * time.Minute)
+		}
+		return nil, nil, &AdapterError{Code: "REMOTE_RATE_LIMIT", RemoteCode: "429"}
+	}
+
 	limited := io.LimitReader(resp.Body, 4*1024*1024)
 	raw, err := io.ReadAll(limited)
 	if err != nil {
@@ -370,6 +390,9 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 		switch code {
 		case "99", "401", "911":
 			c.gov.Failure("AUTH_OR_CHALLENGE_REQUIRED", time.Now())
+			if c.onCooldown != nil {
+				c.onCooldown(30 * time.Minute)
+			}
 			return nil, nil, &AdapterError{Code: "AUTH_OR_CHALLENGE_REQUIRED", RemoteCode: code, Step: msg}
 		case "990009":
 			// 115 returns 990009 when a previous async move/delete is still in progress ("操作尚未执行完成，请稍后再试").
@@ -377,6 +400,9 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 			return nil, nil, &AdapterError{Code: "REMOTE_BUSY", RemoteCode: code, Step: msg}
 		case "429", "10001":
 			c.gov.Failure("REMOTE_RATE_LIMIT", time.Now())
+			if c.onCooldown != nil {
+				c.onCooldown(5 * time.Minute)
+			}
 			return nil, nil, &AdapterError{Code: "REMOTE_RATE_LIMIT", RemoteCode: code, Step: msg}
 		default:
 			return nil, nil, &AdapterError{Code: "REMOTE_REJECTED", RemoteCode: code, Step: msg}
