@@ -13,6 +13,7 @@ import (
 	"github.com/zaiwuli/Loom/internal/events"
 	"github.com/zaiwuli/Loom/internal/extract"
 	"github.com/zaiwuli/Loom/internal/p115"
+	"github.com/zaiwuli/Loom/internal/plan"
 	"github.com/zaiwuli/Loom/internal/storage"
 )
 
@@ -30,6 +31,7 @@ type WorkbenchPlanItem struct {
 	CID          string             `json:"cid"`
 	SourceCID    string             `json:"source_cid"`
 	IsDir        bool               `json:"is_dir"`
+	OriginalPath string             `json:"original_path,omitempty"`
 	OriginalName string             `json:"original_name"`
 	ProposedName string             `json:"proposed_name"`
 	Size         int64              `json:"size"`
@@ -197,6 +199,7 @@ func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
 			CID:          f.FID,
 			SourceCID:    scanCID,
 			IsDir:        f.IsDir,
+			OriginalPath: f.Name,
 			OriginalName: f.Name,
 			ProposedName: cleanName,
 			Size:         f.Size,
@@ -257,13 +260,37 @@ func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func callWithBusyRetry(ctx context.Context, fn func() error) error {
+	backoffs := []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second}
+	var err error
+	for attempt := 0; attempt <= len(backoffs); attempt++ {
+		err = fn()
+		if err == nil {
+			return nil
+		}
+		if !strings.Contains(err.Error(), "REMOTE_BUSY") && !strings.Contains(err.Error(), "990009") {
+			return err
+		}
+		if attempt == len(backoffs) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoffs[attempt]):
+		}
+	}
+	return err
+}
+
 func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		SourceCID string              `json:"source_cid"`
 		OutputCID string              `json:"output_cid"`
+		Canary    bool                `json:"canary"`
 		Items     []WorkbenchPlanItem `json:"items"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024*1024)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
@@ -275,7 +302,6 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
 		return
 	}
-
 	if !s.workbenchExecMu.TryLock() {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "当前已有归档任务在执行中，请等待完成后再提交"})
 		return
@@ -288,108 +314,274 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 		outputRoot = strings.TrimSpace(rulesCfg.DefaultOutputRootCID)
 	}
 
-	succeeded := 0
-	failed := 0
-	var errs []string
-	folderCache := make(map[string]string)
-
+	selected := make([]WorkbenchPlanItem, 0, len(req.Items))
+	seenTarget := make(map[string]bool, len(req.Items))
 	for _, it := range req.Items {
 		if !it.Selected {
 			continue
 		}
-		// Both files and directories use FID as their own 115 identifier.
+		cleanSub, err := plan.SanitizeRelPath(it.TargetSubdir)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": it.OriginalName + ": " + err.Error()})
+			return
+		}
+		it.TargetSubdir = cleanSub
+		newName := archive.SafeTruncateFilename(strings.TrimSpace(it.ProposedName), archive.DefaultMaxFilenameBytes)
+		if newName == "" {
+			newName = it.OriginalName
+		}
+		if err := plan.ValidateBasename(newName); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": it.OriginalName + ": " + err.Error()})
+			return
+		}
+		it.ProposedName = newName
+		baseKey := outputRoot
+		if baseKey == "" {
+			baseKey = strings.TrimSpace(req.SourceCID)
+		}
+		if baseKey == "" {
+			baseKey = strings.TrimSpace(it.SourceCID)
+		}
+		key := strings.ToLower(baseKey + "/" + cleanSub + "::" + newName)
+		if seenTarget[key] {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("目标目录存在重名冲突：%s/%s", cleanSub, newName)})
+			return
+		}
+		seenTarget[key] = true
+		selected = append(selected, it)
+	}
+
+	if len(selected) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "succeeded": 0, "failed": 0})
+		return
+	}
+
+	const batchLimit = 50
+	canaryPaused := false
+	remainingCount := 0
+	toRun := selected
+	if req.Canary && len(selected) > batchLimit {
+		toRun = selected[:batchLimit]
+		canaryPaused = true
+		remainingCount = len(selected) - batchLimit
+	}
+
+	succeeded := 0
+	failed := 0
+	var errs []string
+	var doneIDs []string
+	folderCache := make(map[string]string)
+
+	// Step 1: Resolve destination folder CIDs (supporting TargetSubdir even when outputRoot is empty) & group moves.
+	type moveGroupKey struct{ srcCID, destCID string }
+	moveGroups := make(map[moveGroupKey][]WorkbenchPlanItem)
+	renameOnly := make([]WorkbenchPlanItem, 0)
+
+	for _, it := range toRun {
+		if r.Context().Err() != nil {
+			break
+		}
 		itemID := strings.TrimSpace(it.FID)
 		if itemID == "" {
 			failed++
 			errs = append(errs, it.OriginalName+": 缺少文件/目录 ID")
 			continue
 		}
-
-		srcCID := it.SourceCID
+		srcCID := strings.TrimSpace(it.SourceCID)
 		if srcCID == "" {
-			srcCID = req.SourceCID
+			srcCID = strings.TrimSpace(req.SourceCID)
 		}
-
-		// Step 1: Rename if proposed name differs.
-		newName := archive.SafeTruncateFilename(strings.TrimSpace(it.ProposedName), archive.DefaultMaxFilenameBytes)
-		if newName != "" && newName != it.OriginalName {
-			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-				failed++
-				errs = append(errs, it.OriginalName+": "+err.Error())
-				continue
-			}
-			if err := client.BatchRename(r.Context(), srcCID, map[string]string{itemID: newName}); err != nil {
-				failed++
-				errs = append(errs, it.OriginalName+" 重命名失败: "+err.Error())
-				continue
-			}
+		baseCID := outputRoot
+		if baseCID == "" {
+			baseCID = strings.TrimSpace(req.SourceCID)
 		}
-
-		// Step 2: Move to output root / category subfolder if configured.
-		if outputRoot != "" {
-			destCID := outputRoot
-			if sub := strings.Trim(it.TargetSubdir, "/"); sub != "" {
-				for _, seg := range strings.Split(sub, "/") {
-					seg = strings.TrimSpace(seg)
-					if seg == "" {
-						continue
-					}
-					cacheKey := destCID + "/" + seg
-					if cached, ok := folderCache[cacheKey]; ok {
-						destCID = cached
-						continue
-					}
+		if baseCID == "" {
+			baseCID = srcCID
+		}
+		destCID := baseCID
+		if sub := strings.Trim(it.TargetSubdir, "/"); sub != "" && destCID != "" {
+			for _, seg := range strings.Split(sub, "/") {
+				seg = strings.TrimSpace(seg)
+				if seg == "" {
+					continue
+				}
+				ck := destCID + "/" + seg
+				if cached, ok := folderCache[ck]; ok {
+					destCID = cached
+					continue
+				}
+				var nextCID string
+				err := callWithBusyRetry(r.Context(), func() error {
 					if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-						errs = append(errs, it.OriginalName+": "+err.Error())
-						destCID = ""
-						break
+						return err
 					}
-					nextCID, err := client.EnsureFolder(r.Context(), destCID, seg)
-					if err != nil {
-						errs = append(errs, it.OriginalName+" 创建目标目录失败: "+err.Error())
-						destCID = ""
-						break
-					}
-					folderCache[cacheKey] = nextCID
-					destCID = nextCID
+					var e error
+					nextCID, e = client.EnsureFolder(r.Context(), destCID, seg)
+					return e
+				})
+				if err != nil {
+					errs = append(errs, it.OriginalName+" 创建目录失败: "+err.Error())
+					destCID = ""
+					break
+				}
+				folderCache[ck] = nextCID
+				destCID = nextCID
+			}
+		}
+		if destCID == "" {
+			failed++
+			continue
+		}
+		if destCID == itemID {
+			failed++
+			errs = append(errs, it.OriginalName+": 目标目录不能是文件夹自身")
+			continue
+		}
+		if destCID != srcCID {
+			k := moveGroupKey{srcCID: srcCID, destCID: destCID}
+			moveGroups[k] = append(moveGroups[k], it)
+		} else {
+			renameOnly = append(renameOnly, it)
+		}
+	}
+
+	// Step 2: Execute grouped BatchMove (<= 50/batch, 1.5s pacing; client already retries 990009), then BatchRename.
+	batchIdx := 0
+moveLoop:
+	for key, group := range moveGroups {
+		for start := 0; start < len(group); start += batchLimit {
+			end := start + batchLimit
+			if end > len(group) {
+				end = len(group)
+			}
+			chunk := group[start:end]
+			if batchIdx > 0 {
+				select {
+				case <-r.Context().Done():
+					errs = append(errs, "执行已取消")
+					break moveLoop
+				case <-time.After(1500 * time.Millisecond):
 				}
 			}
-			if destCID == "" {
-				failed++
+			batchIdx++
+			fids := make([]string, 0, len(chunk))
+			renames := make(map[string]string)
+			for _, it := range chunk {
+				fids = append(fids, it.FID)
+				if it.ProposedName != "" && it.ProposedName != it.OriginalName {
+					renames[it.FID] = it.ProposedName
+				}
+			}
+			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+				failed += len(chunk)
+				errs = append(errs, fmt.Sprintf("批量移动 %d 项被限流暂停：%v", len(chunk), err))
 				continue
 			}
-			if destCID == itemID {
-				failed++
-				errs = append(errs, it.OriginalName+": 目标目录不能是文件夹自身")
+			if err := client.BatchMove(r.Context(), key.srcCID, fids, key.destCID); err != nil {
+				failed += len(chunk)
+				errs = append(errs, fmt.Sprintf("批量移动 %d 项失败：%v", len(chunk), err))
 				continue
 			}
-			if destCID != srcCID {
+			if len(renames) > 0 {
 				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-					failed++
-					errs = append(errs, it.OriginalName+": "+err.Error())
+					failed += len(renames)
+					succeeded += len(chunk) - len(renames)
+					errs = append(errs, fmt.Sprintf("移动后批量重命名 %d 项被限流：%v", len(renames), err))
+					for _, fid := range fids {
+						if _, needRename := renames[fid]; !needRename {
+							doneIDs = append(doneIDs, fid)
+						}
+					}
 					continue
 				}
-				if err := client.BatchMove(r.Context(), srcCID, []string{itemID}, destCID); err != nil {
-					failed++
-					errs = append(errs, it.OriginalName+" 移动失败: "+err.Error())
+				if err := client.BatchRename(r.Context(), key.destCID, renames); err != nil {
+					failed += len(renames)
+					succeeded += len(chunk) - len(renames)
+					errs = append(errs, fmt.Sprintf("已移动但批量重命名 %d 项失败：%v", len(renames), err))
+					for _, fid := range fids {
+						if _, needRename := renames[fid]; !needRename {
+							doneIDs = append(doneIDs, fid)
+						}
+					}
 					continue
+				}
+			}
+			succeeded += len(chunk)
+			doneIDs = append(doneIDs, fids...)
+		}
+	}
+
+	// Step 3: In-place renames grouped by srcCID in <= 50/batch chunks.
+	if r.Context().Err() == nil && len(renameOnly) > 0 {
+		bySrc := make(map[string][]WorkbenchPlanItem)
+		for _, it := range renameOnly {
+			if it.ProposedName == "" || it.ProposedName == it.OriginalName {
+				succeeded++
+				doneIDs = append(doneIDs, it.FID)
+				continue
+			}
+			src := it.SourceCID
+			if src == "" {
+				src = req.SourceCID
+			}
+			bySrc[src] = append(bySrc[src], it)
+		}
+	renameLoop:
+		for src, list := range bySrc {
+			for start := 0; start < len(list); start += batchLimit {
+				end := start + batchLimit
+				if end > len(list) {
+					end = len(list)
+				}
+				chunk := list[start:end]
+				if batchIdx > 0 {
+					select {
+					case <-r.Context().Done():
+						errs = append(errs, "执行已取消")
+						break renameLoop
+					case <-time.After(1500 * time.Millisecond):
+					}
+				}
+				batchIdx++
+				rmap := make(map[string]string, len(chunk))
+				for _, it := range chunk {
+					rmap[it.FID] = it.ProposedName
+				}
+				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+					failed += len(chunk)
+					errs = append(errs, fmt.Sprintf("原地批量重命名 %d 项被限流：%v", len(chunk), err))
+					continue
+				}
+				if err := client.BatchRename(r.Context(), src, rmap); err != nil {
+					failed += len(chunk)
+					errs = append(errs, fmt.Sprintf("原地批量重命名 %d 项失败：%v", len(chunk), err))
+				} else {
+					succeeded += len(chunk)
+					for fid := range rmap {
+						doneIDs = append(doneIDs, fid)
+					}
 				}
 			}
 		}
-		succeeded++
 	}
 
 	for _, e := range errs {
 		s.store.AppendLog(r.Context(), "workbench", "error", e)
 	}
-	msg := fmt.Sprintf("整理执行完成：成功 %d 项，失败 %d 项", succeeded, failed)
+	msg := fmt.Sprintf("分批归档完成：成功 %d 项，失败 %d 项", succeeded, failed)
+	if canaryPaused {
+		msg = fmt.Sprintf("金丝雀第 1 批完成（成功 %d / 失败 %d），余下 %d 项等待确认放行", succeeded, failed, remainingCount)
+	}
 	s.store.AppendLog(r.Context(), "workbench", "info", msg)
 	s.bus.Publish(events.Event{Type: "workbench_done", Topic: "workbench", Message: msg})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        failed == 0,
-		"succeeded": succeeded,
-		"failed":    failed,
-		"errors":    errs,
+		"ok":              failed == 0,
+		"succeeded":       succeeded,
+		"failed":          failed,
+		"canary_paused":   canaryPaused,
+		"remaining_count": remainingCount,
+		"done_ids":        doneIDs,
+		"errors":          errs,
 	})
 }
 

@@ -1,0 +1,484 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/zaiwuli/Loom/internal/archive"
+	"github.com/zaiwuli/Loom/internal/events"
+	"github.com/zaiwuli/Loom/internal/p115"
+	"github.com/zaiwuli/Loom/internal/plan"
+)
+
+type GitPlanConfig struct {
+	Repo        string `json:"repo"`      // e.g. zaiwuli/loom-plans
+	Branch      string `json:"branch"`    // default main
+	PlansDir    string `json:"plans_dir"` // default plans
+	Token       string `json:"token,omitempty"`
+	TokenSealed string `json:"token_sealed,omitempty"`
+	HasToken    bool   `json:"has_token"`
+}
+
+func (s *Server) loadGitPlanConfig(ctx context.Context) (GitPlanConfig, string) {
+	cfg := GitPlanConfig{Repo: "zaiwuli/loom-plans", Branch: "main", PlansDir: "plans"}
+	_, _ = s.store.GetJSON(ctx, "git_plan_config", &cfg)
+	if strings.TrimSpace(cfg.Branch) == "" {
+		cfg.Branch = "main"
+	}
+	if strings.TrimSpace(cfg.PlansDir) == "" {
+		cfg.PlansDir = "plans"
+	}
+	plainToken := ""
+	if cfg.TokenSealed != "" {
+		if dec, err := s.store.OpenString(cfg.TokenSealed); err == nil {
+			plainToken = strings.TrimSpace(dec)
+		}
+	}
+	cfg.HasToken = plainToken != ""
+	cfg.Token = ""
+	cfg.TokenSealed = ""
+	return cfg, plainToken
+}
+
+func (s *Server) handleGetGitPlan(w http.ResponseWriter, r *http.Request) {
+	cfg, _ := s.loadGitPlanConfig(r.Context())
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handlePutGitPlan(w http.ResponseWriter, r *http.Request) {
+	var req GitPlanConfig
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	cur, oldToken := s.loadGitPlanConfig(r.Context())
+	cur.Repo = strings.Trim(strings.TrimSpace(req.Repo), "/")
+	if b := strings.TrimSpace(req.Branch); b != "" {
+		cur.Branch = b
+	}
+	if d := strings.Trim(strings.TrimSpace(req.PlansDir), "/"); d != "" {
+		cur.PlansDir = d
+	}
+	tokenToSave := oldToken
+	if t := strings.TrimSpace(req.Token); t != "" {
+		tokenToSave = t
+	}
+	if tokenToSave != "" {
+		sealed, err := s.store.SealString(tokenToSave)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		cur.TokenSealed = sealed
+		cur.HasToken = true
+	}
+	if err := s.store.SetJSON(r.Context(), "git_plan_config", cur); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	cur.TokenSealed = ""
+	s.store.AppendLog(r.Context(), "workbench", "info", "已保存 Git 整理方案仓库配置："+cur.Repo)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": cur})
+}
+
+func (s *Server) handleEncodeTxtTree(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text    string `json:"text"`
+		RootCID string `json:"root_cid"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	nodes := plan.Parse115TextTree(req.Text)
+	if len(nodes) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未解析到有效的目录树内容"})
+		return
+	}
+	encoded, err := plan.Encode(plan.TreeExport{
+		Version: 1,
+		RootCID: strings.TrimSpace(req.RootCID),
+		Source:  "external_txt",
+		Nodes:   nodes,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"count":    len(nodes),
+		"filename": fmt.Sprintf("tree_%s.loom.tree", time.Now().Format("20060102_150405")),
+		"encoded":  encoded,
+	})
+}
+
+func (s *Server) walk115Tree(ctx context.Context, client *p115.Client, rootCID string, maxDepth int) ([]plan.TreeNode, map[string]string, map[string]string, error) {
+	type walkItem struct {
+		cid    string
+		prefix string
+		depth  int
+	}
+	queue := []walkItem{{cid: rootCID, prefix: "", depth: 0}}
+	nodes := make([]plan.TreeNode, 0, 256)
+	pathToParent := make(map[string]string, 256)
+	fidToParent := make(map[string]string, 256)
+	const maxFolders = 60
+	const maxNodes = 4000
+	visited := 0
+
+	for len(queue) > 0 && visited < maxFolders && len(nodes) < maxNodes {
+		if ctx.Err() != nil {
+			return nodes, pathToParent, fidToParent, ctx.Err()
+		}
+		cur := queue[0]
+		queue = queue[1:]
+		visited++
+
+		offset := 0
+		for pageNum := 0; pageNum < 3 && len(nodes) < maxNodes; pageNum++ {
+			if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
+				return nodes, pathToParent, fidToParent, err
+			}
+			page, err := client.Files(ctx, cur.cid, offset)
+			if err != nil {
+				return nodes, pathToParent, fidToParent, err
+			}
+			for _, f := range page.Files {
+				rel := f.Name
+				if cur.prefix != "" {
+					rel = cur.prefix + "/" + f.Name
+				}
+				nodes = append(nodes, plan.TreeNode{
+					FID:   f.FID,
+					Path:  rel,
+					IsDir: f.IsDir,
+					Size:  f.Size,
+				})
+				pathToParent[rel] = cur.cid
+				if f.FID != "" {
+					fidToParent[f.FID] = cur.cid
+				}
+				if f.IsDir && f.FID != "" && cur.depth+1 < maxDepth {
+					queue = append(queue, walkItem{cid: f.FID, prefix: rel, depth: cur.depth + 1})
+				}
+				if len(nodes) >= maxNodes {
+					break
+				}
+			}
+			if page.NextOffset == nil || *page.NextOffset <= offset {
+				break
+			}
+			offset = *page.NextOffset
+		}
+	}
+	return nodes, pathToParent, fidToParent, nil
+}
+
+func (s *Server) handleExport115Tree(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CID      string `json:"cid"`
+		MaxDepth int    `json:"max_depth"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	s.mu.RLock()
+	client := s.client
+	rootCID := s.p115.CloudRootCID
+	s.mu.RUnlock()
+	if client == nil {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
+		return
+	}
+
+	cid := strings.TrimSpace(req.CID)
+	if cid == "" {
+		cid = strings.TrimSpace(rootCID)
+	}
+	if cid == "" {
+		cid = "0"
+	}
+	maxDepth := req.MaxDepth
+	if maxDepth <= 0 || maxDepth > 5 {
+		maxDepth = 3
+	}
+
+	nodes, _, _, err := s.walk115Tree(r.Context(), client, cid, maxDepth)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	encoded, err := plan.Encode(plan.TreeExport{
+		Version: 1,
+		RootCID: cid,
+		Source:  "loom_115",
+		Nodes:   nodes,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导出编码目录树（CID %s，共 %d 项）", cid, len(nodes)))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"root_cid": cid,
+		"count":    len(nodes),
+		"filename": fmt.Sprintf("loom_%s_%s.loom.tree", cid, time.Now().Format("20060102_150405")),
+		"encoded":  encoded,
+	})
+}
+
+func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDocument, chosenRootCID string) ([]WorkbenchPlanItem, string, error) {
+	rootCID := strings.TrimSpace(chosenRootCID)
+	if rootCID == "" {
+		rootCID = strings.TrimSpace(doc.RootCID)
+	}
+	if rootCID == "" {
+		s.mu.RLock()
+		rootCID = strings.TrimSpace(s.p115.CloudRootCID)
+		s.mu.RUnlock()
+	}
+	if rootCID == "" {
+		rootCID = "0"
+	}
+
+	// Walk chosen rootCID (BFS) to bind exact relPath -> FID/parentCID and FID -> real parentCID (no fuzzy basename match!).
+	pathToFID := make(map[string]string)
+	pathToParent := make(map[string]string)
+	fidToParent := make(map[string]string)
+	s.mu.RLock()
+	client := s.client
+	s.mu.RUnlock()
+	if client != nil {
+		nodes, p2p, f2p, _ := s.walk115Tree(ctx, client, rootCID, 4)
+		for _, n := range nodes {
+			pathToFID[n.Path] = n.FID
+		}
+		pathToParent = p2p
+		fidToParent = f2p
+	}
+
+	out := make([]WorkbenchPlanItem, 0, len(doc.Items))
+	for _, it := range doc.Items {
+		if len(out) >= 2000 {
+			break
+		}
+		targetDir, err := plan.SanitizeRelPath(it.TargetDir)
+		if err != nil {
+			return nil, rootCID, err
+		}
+		origPath := strings.Trim(strings.ReplaceAll(strings.TrimSpace(it.OriginalPath), "\\", "/"), "/")
+		origName := path.Base(origPath)
+		if origName == "." || origName == "/" {
+			origName = origPath
+		}
+		targetName := strings.TrimSpace(it.TargetName)
+		if targetName == "" {
+			targetName = origName
+		}
+		targetName = archive.SafeTruncateFilename(targetName, archive.DefaultMaxFilenameBytes)
+		if err := plan.ValidateBasename(targetName); err != nil {
+			return nil, rootCID, err
+		}
+
+		fid := strings.TrimSpace(it.FID)
+		srcCID := rootCID
+		if fid == "" {
+			if matched, ok := pathToFID[origPath]; ok && matched != "" {
+				fid = matched
+				if p, hasP := pathToParent[origPath]; hasP && p != "" {
+					srcCID = p
+				}
+			}
+		} else if p, hasP := fidToParent[fid]; hasP && p != "" {
+			srcCID = p
+		}
+
+		kind := archive.BundleSingleVideo
+		if it.IsDir {
+			kind = archive.BundleMixed
+		}
+		selected := it.Action != "skip"
+		reason := it.Reason
+		if fid == "" && selected {
+			reason = "未在选定目录树中精确匹配到该路径的 FID（请确认选择的 115 根目录是否一致）"
+			selected = false
+		}
+
+		out = append(out, WorkbenchPlanItem{
+			FID:          fid,
+			CID:          fid,
+			SourceCID:    srcCID,
+			IsDir:        it.IsDir,
+			OriginalPath: origPath,
+			OriginalName: origName,
+			ProposedName: targetName,
+			BundleKind:   kind,
+			Atomic:       it.IsDir,
+			Category:     "AI 方案",
+			TargetSubdir: targetDir,
+			Reason:       reason,
+			Selected:     selected,
+		})
+	}
+	return out, rootCID, nil
+}
+
+func (s *Server) handleImportPlan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Payload string `json:"payload"`
+		RootCID string `json:"root_cid"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	var doc plan.PlanDocument
+	if err := plan.Decode(req.Payload, &doc); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解码执行方案失败：" + err.Error()})
+		return
+	}
+	items, rootCID, err := s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导入执行方案（共 %d 项，根目录 CID %s）", len(items), rootCID))
+	s.bus.Publish(events.Event{Type: "plan_imported", Topic: "workbench", Message: fmt.Sprintf("已导入 %d 项整理方案", len(items))})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"source_cid": rootCID,
+		"summary":    doc.Summary,
+		"items":      items,
+	})
+}
+
+func escapeGitHubPath(rel string) string {
+	parts := strings.Split(strings.Trim(rel, "/"), "/")
+	for i, seg := range parts {
+		parts[i] = url.PathEscape(seg)
+	}
+	return strings.Join(parts, "/")
+}
+
+func (s *Server) githubAPIRequest(ctx context.Context, apiURL, token, accept string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if accept == "" {
+		accept = "application/vnd.github+json"
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("User-Agent", "Loom-NAS-Client/1.0")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	hc := &http.Client{Timeout: 25 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GitHub API HTTP %d", resp.StatusCode)
+	}
+	return body, nil
+}
+
+func (s *Server) handleGitPlanList(w http.ResponseWriter, r *http.Request) {
+	cfg, token := s.loadGitPlanConfig(r.Context())
+	if cfg.Repo == "" || !strings.Contains(cfg.Repo, "/") {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 Git 方案仓库（如 zaiwuli/loom-plans）"})
+		return
+	}
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/contents/%s?ref=%s", cfg.Repo, escapeGitHubPath(cfg.PlansDir), url.QueryEscape(cfg.Branch))
+	raw, err := s.githubAPIRequest(r.Context(), apiURL, token, "application/vnd.github+json")
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "读取 Git 仓库方案列表失败：" + err.Error()})
+		return
+	}
+	var entries []struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+		Size int64  `json:"size"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "解析 Git 仓库目录失败"})
+		return
+	}
+	files := make([]map[string]any, 0, len(entries))
+	for _, e := range entries {
+		if e.Type != "file" {
+			continue
+		}
+		lower := strings.ToLower(e.Name)
+		if strings.HasSuffix(lower, ".loom.plan") || strings.HasSuffix(lower, ".json") {
+			files = append(files, map[string]any{"name": e.Name, "path": e.Path, "size": e.Size})
+		}
+	}
+	sort.Slice(files, func(i, j int) bool {
+		return files[i]["name"].(string) > files[j]["name"].(string)
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "repo": cfg.Repo, "branch": cfg.Branch, "files": files})
+}
+
+func (s *Server) handleGitPlanPull(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path    string `json:"path"`
+		RootCID string `json:"root_cid"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	relPath, err := plan.SanitizeRelPath(req.Path)
+	if err != nil || relPath == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的仓库文件路径"})
+		return
+	}
+	cfg, token := s.loadGitPlanConfig(r.Context())
+	if cfg.Repo == "" {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 Git 方案仓库"})
+		return
+	}
+	// Use raw media type so files > 1MB work cleanly without base64 truncation.
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/contents/%s?ref=%s", cfg.Repo, escapeGitHubPath(relPath), url.QueryEscape(cfg.Branch))
+	raw, err := s.githubAPIRequest(r.Context(), apiURL, token, "application/vnd.github.raw+json")
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "拉取 Git 方案失败：" + err.Error()})
+		return
+	}
+	var doc plan.PlanDocument
+	if err := plan.Decode(string(raw), &doc); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解码执行方案失败：" + err.Error()})
+		return
+	}
+	items, rootCID, err := s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已从 Git 拉取方案 %s（共 %d 项）", relPath, len(items)))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"source_cid": rootCID,
+		"summary":    doc.Summary,
+		"items":      items,
+	})
+}
