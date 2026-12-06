@@ -176,3 +176,8 @@ func (s *Store) ListLogs(ctx context.Context, limit int) ([]LogEntry, error) {
 	}
 	return out, nil
 }
+
+func (s *Store) ClearLogs(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM event_logs`)
+	return err
+}
