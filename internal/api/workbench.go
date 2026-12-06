@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -285,10 +286,11 @@ func callWithBusyRetry(ctx context.Context, fn func() error) error {
 
 func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		SourceCID string              `json:"source_cid"`
-		OutputCID string              `json:"output_cid"`
-		Canary    bool                `json:"canary"`
-		Items     []WorkbenchPlanItem `json:"items"`
+		SourceCID   string              `json:"source_cid"`
+		OutputCID   string              `json:"output_cid"`
+		Canary      bool                `json:"canary"`
+		CanaryLimit int                 `json:"canary_limit"`
+		Items       []WorkbenchPlanItem `json:"items"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -357,20 +359,61 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 	}
 
 	const batchLimit = 50
+	canaryLimit := req.CanaryLimit
+	if canaryLimit <= 0 || canaryLimit > batchLimit {
+		canaryLimit = batchLimit
+	}
 	canaryPaused := false
 	remainingCount := 0
 	toRun := selected
-	if req.Canary && len(selected) > batchLimit {
-		toRun = selected[:batchLimit]
+	if req.Canary && len(selected) > canaryLimit {
+		toRun = selected[:canaryLimit]
 		canaryPaused = true
-		remainingCount = len(selected) - batchLimit
+		remainingCount = len(selected) - canaryLimit
 	}
 
 	succeeded := 0
 	failed := 0
 	var errs []string
 	var doneIDs []string
+	var failedIDs []string
+	movedCIDUpdates := make(map[string]string)
+	var rollbackItems []plan.PlanItem
 	folderCache := make(map[string]string)
+
+	sampleNames := func(chunk []WorkbenchPlanItem) string {
+		names := make([]string, 0, 3)
+		for i := 0; i < len(chunk) && i < 3; i++ {
+			names = append(names, chunk[i].OriginalName)
+		}
+		if len(chunk) > 3 {
+			return strings.Join(names, "、") + " 等"
+		}
+		return strings.Join(names, "、")
+	}
+	appendRollback := func(it WorkbenchPlanItem, newParentCID string) {
+		origRelDir := ""
+		if op := strings.Trim(strings.ReplaceAll(strings.TrimSpace(it.OriginalPath), "\\", "/"), "/"); op != "" {
+			d := path.Dir(op)
+			if d != "." && d != "/" {
+				origRelDir = d
+			}
+		}
+		curPath := it.ProposedName
+		if it.TargetSubdir != "" {
+			curPath = it.TargetSubdir + "/" + it.ProposedName
+		}
+		rollbackItems = append(rollbackItems, plan.PlanItem{
+			FID:          it.FID,
+			ParentCID:    newParentCID,
+			IsDir:        it.IsDir,
+			OriginalPath: curPath,
+			TargetDir:    origRelDir,
+			TargetName:   it.OriginalName,
+			Action:       "move",
+			Reason:       "回滚自上次归档操作",
+		})
+	}
 
 	// Step 1: Resolve destination folder CIDs (supporting TargetSubdir even when outputRoot is empty) & group moves.
 	type moveGroupKey struct{ srcCID, destCID string }
@@ -430,10 +473,12 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 		}
 		if destCID == "" {
 			failed++
+			failedIDs = append(failedIDs, itemID)
 			continue
 		}
 		if destCID == itemID {
 			failed++
+			failedIDs = append(failedIDs, itemID)
 			errs = append(errs, it.OriginalName+": 目标目录不能是文件夹自身")
 			continue
 		}
@@ -474,33 +519,33 @@ moveLoop:
 			}
 			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
 				failed += len(chunk)
-				errs = append(errs, fmt.Sprintf("批量移动 %d 项被限流暂停：%v", len(chunk), err))
+				failedIDs = append(failedIDs, fids...)
+				errs = append(errs, fmt.Sprintf("批量移动 %d 项（%s）被限流暂停：%v", len(chunk), sampleNames(chunk), err))
 				continue
 			}
 			if err := client.BatchMove(r.Context(), key.srcCID, fids, key.destCID); err != nil {
 				failed += len(chunk)
-				errs = append(errs, fmt.Sprintf("批量移动 %d 项失败：%v", len(chunk), err))
+				failedIDs = append(failedIDs, fids...)
+				errs = append(errs, fmt.Sprintf("批量移动 %d 项（%s）失败：%v", len(chunk), sampleNames(chunk), err))
 				continue
 			}
 			if len(renames) > 0 {
-				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-					failed += len(renames)
-					succeeded += len(chunk) - len(renames)
-					errs = append(errs, fmt.Sprintf("移动后批量重命名 %d 项被限流：%v", len(renames), err))
-					for _, fid := range fids {
-						if _, needRename := renames[fid]; !needRename {
-							doneIDs = append(doneIDs, fid)
-						}
-					}
-					continue
+				renameErr := s.gateway.Acquire(r.Context(), p115.P1ActiveTask)
+				if renameErr == nil {
+					renameErr = client.BatchRename(r.Context(), key.destCID, renames)
 				}
-				if err := client.BatchRename(r.Context(), key.destCID, renames); err != nil {
+				if renameErr != nil {
 					failed += len(renames)
 					succeeded += len(chunk) - len(renames)
-					errs = append(errs, fmt.Sprintf("已移动但批量重命名 %d 项失败：%v", len(renames), err))
-					for _, fid := range fids {
-						if _, needRename := renames[fid]; !needRename {
-							doneIDs = append(doneIDs, fid)
+					errs = append(errs, fmt.Sprintf("已移动到新目录但批量重命名 %d 项（%s）失败：%v", len(renames), sampleNames(chunk), renameErr))
+					for _, it := range chunk {
+						if _, needRename := renames[it.FID]; !needRename {
+							doneIDs = append(doneIDs, it.FID)
+							appendRollback(it, key.destCID)
+						} else {
+							// File is already in key.destCID; return updated source_cid so retry runs in-place rename.
+							movedCIDUpdates[it.FID] = key.destCID
+							failedIDs = append(failedIDs, it.FID)
 						}
 					}
 					continue
@@ -508,6 +553,9 @@ moveLoop:
 			}
 			succeeded += len(chunk)
 			doneIDs = append(doneIDs, fids...)
+			for _, it := range chunk {
+				appendRollback(it, key.destCID)
+			}
 		}
 	}
 
@@ -549,16 +597,23 @@ moveLoop:
 				}
 				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
 					failed += len(chunk)
-					errs = append(errs, fmt.Sprintf("原地批量重命名 %d 项被限流：%v", len(chunk), err))
+					for _, it := range chunk {
+						failedIDs = append(failedIDs, it.FID)
+					}
+					errs = append(errs, fmt.Sprintf("原地批量重命名 %d 项（%s）被限流：%v", len(chunk), sampleNames(chunk), err))
 					continue
 				}
 				if err := client.BatchRename(r.Context(), src, rmap); err != nil {
 					failed += len(chunk)
-					errs = append(errs, fmt.Sprintf("原地批量重命名 %d 项失败：%v", len(chunk), err))
+					for _, it := range chunk {
+						failedIDs = append(failedIDs, it.FID)
+					}
+					errs = append(errs, fmt.Sprintf("原地批量重命名 %d 项（%s）失败：%v", len(chunk), sampleNames(chunk), err))
 				} else {
 					succeeded += len(chunk)
-					for fid := range rmap {
-						doneIDs = append(doneIDs, fid)
+					for _, it := range chunk {
+						doneIDs = append(doneIDs, it.FID)
+						appendRollback(it, src)
 					}
 				}
 			}
@@ -568,20 +623,39 @@ moveLoop:
 	for _, e := range errs {
 		s.store.AppendLog(r.Context(), "workbench", "error", e)
 	}
+	rollbackEncoded := ""
+	if len(rollbackItems) > 0 {
+		baseRoot := strings.TrimSpace(req.SourceCID)
+		if outputRoot != "" {
+			baseRoot = outputRoot
+		}
+		if enc, err := plan.Encode(plan.PlanDocument{
+			Version: 1,
+			RootCID: baseRoot,
+			Summary: fmt.Sprintf("回滚方案（共 %d 项，生成于 %s）", len(rollbackItems), time.Now().Format("2006-01-02 15:04")),
+			Items:   rollbackItems,
+		}); err == nil {
+			rollbackEncoded = enc
+		}
+	}
+
 	msg := fmt.Sprintf("分批归档完成：成功 %d 项，失败 %d 项", succeeded, failed)
 	if canaryPaused {
-		msg = fmt.Sprintf("金丝雀第 1 批完成（成功 %d / 失败 %d），余下 %d 项等待确认放行", succeeded, failed, remainingCount)
+		msg = fmt.Sprintf("分批试跑第 1 批完成（成功 %d / 失败 %d），余下 %d 项等待确认继续", succeeded, failed, remainingCount)
 	}
 	s.store.AppendLog(r.Context(), "workbench", "info", msg)
 	s.bus.Publish(events.Event{Type: "workbench_done", Topic: "workbench", Message: msg})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":              failed == 0,
-		"succeeded":       succeeded,
-		"failed":          failed,
-		"canary_paused":   canaryPaused,
-		"remaining_count": remainingCount,
-		"done_ids":        doneIDs,
-		"errors":          errs,
+		"ok":                failed == 0,
+		"succeeded":         succeeded,
+		"failed":            failed,
+		"canary_paused":     canaryPaused,
+		"remaining_count":   remainingCount,
+		"done_ids":          doneIDs,
+		"failed_ids":        failedIDs,
+		"moved_cid_updates": movedCIDUpdates,
+		"rollback_plan":     rollbackEncoded,
+		"errors":            errs,
 	})
 }
 
@@ -684,7 +758,7 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if st != "success" {
-		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": "115 云端索引准备超时，请稍后重试或改用本地 7zzs", "status": st})
+		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": "115 云端准备解压超时，请稍后重试", "status": st})
 		return
 	}
 

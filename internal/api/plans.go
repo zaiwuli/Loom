@@ -121,7 +121,7 @@ func (s *Server) handleEncodeTxtTree(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) walk115Tree(ctx context.Context, client *p115.Client, rootCID string, maxDepth int) ([]plan.TreeNode, map[string]string, map[string]string, error) {
+func (s *Server) walk115Tree(ctx context.Context, client *p115.Client, rootCID string, maxDepth int) ([]plan.TreeNode, map[string]string, map[string]string, bool, string, error) {
 	type walkItem struct {
 		cid    string
 		prefix string
@@ -131,26 +131,29 @@ func (s *Server) walk115Tree(ctx context.Context, client *p115.Client, rootCID s
 	nodes := make([]plan.TreeNode, 0, 256)
 	pathToParent := make(map[string]string, 256)
 	fidToParent := make(map[string]string, 256)
-	const maxFolders = 60
-	const maxNodes = 4000
+	const maxFolders = 200
+	const maxNodes = 8000
+	const maxPages = 5
 	visited := 0
+	truncated := false
+	truncReason := ""
 
 	for len(queue) > 0 && visited < maxFolders && len(nodes) < maxNodes {
 		if ctx.Err() != nil {
-			return nodes, pathToParent, fidToParent, ctx.Err()
+			return nodes, pathToParent, fidToParent, truncated, truncReason, ctx.Err()
 		}
 		cur := queue[0]
 		queue = queue[1:]
 		visited++
 
 		offset := 0
-		for pageNum := 0; pageNum < 3 && len(nodes) < maxNodes; pageNum++ {
+		for pageNum := 0; pageNum < maxPages && len(nodes) < maxNodes; pageNum++ {
 			if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
-				return nodes, pathToParent, fidToParent, err
+				return nodes, pathToParent, fidToParent, truncated, truncReason, err
 			}
 			page, err := client.Files(ctx, cur.cid, offset)
 			if err != nil {
-				return nodes, pathToParent, fidToParent, err
+				return nodes, pathToParent, fidToParent, truncated, truncReason, err
 			}
 			for _, f := range page.Files {
 				rel := f.Name
@@ -158,10 +161,11 @@ func (s *Server) walk115Tree(ctx context.Context, client *p115.Client, rootCID s
 					rel = cur.prefix + "/" + f.Name
 				}
 				nodes = append(nodes, plan.TreeNode{
-					FID:   f.FID,
-					Path:  rel,
-					IsDir: f.IsDir,
-					Size:  f.Size,
+					FID:       f.FID,
+					ParentCID: cur.cid,
+					Path:      rel,
+					IsDir:     f.IsDir,
+					Size:      f.Size,
 				})
 				pathToParent[rel] = cur.cid
 				if f.FID != "" {
@@ -171,16 +175,28 @@ func (s *Server) walk115Tree(ctx context.Context, client *p115.Client, rootCID s
 					queue = append(queue, walkItem{cid: f.FID, prefix: rel, depth: cur.depth + 1})
 				}
 				if len(nodes) >= maxNodes {
+					truncated = true
+					truncReason = fmt.Sprintf("目录总条目达到 %d 项安全上限，部分深层文件未完全遍历", maxNodes)
 					break
 				}
 			}
 			if page.NextOffset == nil || *page.NextOffset <= offset {
 				break
 			}
+			if pageNum == maxPages-1 {
+				truncated = true
+				if truncReason == "" {
+					truncReason = fmt.Sprintf("单个子目录超过 %d 页，部分条目未完全遍历", maxPages)
+				}
+			}
 			offset = *page.NextOffset
 		}
 	}
-	return nodes, pathToParent, fidToParent, nil
+	if !truncated && len(queue) > 0 && visited >= maxFolders {
+		truncated = true
+		truncReason = fmt.Sprintf("子文件夹数量超过 %d 个安全上限，建议缩小所选源目录或调低深度分批处理", maxFolders)
+	}
+	return nodes, pathToParent, fidToParent, truncated, truncReason, nil
 }
 
 func (s *Server) handleExport115Tree(w http.ResponseWriter, r *http.Request) {
@@ -213,7 +229,7 @@ func (s *Server) handleExport115Tree(w http.ResponseWriter, r *http.Request) {
 		maxDepth = 3
 	}
 
-	nodes, _, _, err := s.walk115Tree(r.Context(), client, cid, maxDepth)
+	nodes, _, _, truncated, truncReason, err := s.walk115Tree(r.Context(), client, cid, maxDepth)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -228,17 +244,19 @@ func (s *Server) handleExport115Tree(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导出编码目录树（CID %s，共 %d 项）", cid, len(nodes)))
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导出脱敏目录清单（CID %s，共 %d 项，截断=%v）", cid, len(nodes), truncated))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"root_cid": cid,
-		"count":    len(nodes),
-		"filename": fmt.Sprintf("loom_%s_%s.loom.tree", cid, time.Now().Format("20060102_150405")),
-		"encoded":  encoded,
+		"ok":              true,
+		"root_cid":        cid,
+		"count":           len(nodes),
+		"truncated":       truncated,
+		"truncate_reason": truncReason,
+		"filename":        fmt.Sprintf("loom_%s_%s.loom.tree", cid, time.Now().Format("20060102_150405")),
+		"encoded":         encoded,
 	})
 }
 
-func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDocument, chosenRootCID string) ([]WorkbenchPlanItem, string, error) {
+func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDocument, chosenRootCID string) ([]WorkbenchPlanItem, string, bool, string, int, error) {
 	rootCID := strings.TrimSpace(chosenRootCID)
 	if rootCID == "" {
 		rootCID = strings.TrimSpace(doc.RootCID)
@@ -256,26 +274,35 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 	pathToFID := make(map[string]string)
 	pathToParent := make(map[string]string)
 	fidToParent := make(map[string]string)
+	truncated := false
+	truncReason := ""
 	s.mu.RLock()
 	client := s.client
 	s.mu.RUnlock()
 	if client != nil {
-		nodes, p2p, f2p, _ := s.walk115Tree(ctx, client, rootCID, 4)
+		nodes, p2p, f2p, tr, trReason, _ := s.walk115Tree(ctx, client, rootCID, 4)
 		for _, n := range nodes {
 			pathToFID[n.Path] = n.FID
 		}
 		pathToParent = p2p
 		fidToParent = f2p
+		if tr {
+			truncated = true
+			truncReason = trReason
+		}
 	}
 
+	unmatched := 0
 	out := make([]WorkbenchPlanItem, 0, len(doc.Items))
 	for _, it := range doc.Items {
 		if len(out) >= 2000 {
+			truncated = true
+			truncReason = fmt.Sprintf("方案包含 %d 项，已按单次 2000 项安全上限截断预览", len(doc.Items))
 			break
 		}
 		targetDir, err := plan.SanitizeRelPath(it.TargetDir)
 		if err != nil {
-			return nil, rootCID, err
+			return nil, rootCID, truncated, truncReason, unmatched, err
 		}
 		origPath := strings.Trim(strings.ReplaceAll(strings.TrimSpace(it.OriginalPath), "\\", "/"), "/")
 		origName := path.Base(origPath)
@@ -288,11 +315,14 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 		}
 		targetName = archive.SafeTruncateFilename(targetName, archive.DefaultMaxFilenameBytes)
 		if err := plan.ValidateBasename(targetName); err != nil {
-			return nil, rootCID, err
+			return nil, rootCID, truncated, truncReason, unmatched, err
 		}
 
 		fid := strings.TrimSpace(it.FID)
-		srcCID := rootCID
+		srcCID := strings.TrimSpace(it.ParentCID)
+		if srcCID == "" {
+			srcCID = rootCID
+		}
 		if fid == "" {
 			if matched, ok := pathToFID[origPath]; ok && matched != "" {
 				fid = matched
@@ -310,9 +340,12 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 		}
 		selected := it.Action != "skip"
 		reason := it.Reason
-		if fid == "" && selected {
-			reason = "未在选定目录树中精确匹配到该路径的 FID（请确认选择的 115 根目录是否一致）"
-			selected = false
+		if fid == "" {
+			unmatched++
+			if selected {
+				reason = "在当前 115 源目录中未找到此文件（请确认源目录是否选对，已自动跳过）"
+				selected = false
+			}
 		}
 
 		out = append(out, WorkbenchPlanItem{
@@ -331,7 +364,7 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 			Selected:     selected,
 		})
 	}
-	return out, rootCID, nil
+	return out, rootCID, truncated, truncReason, unmatched, nil
 }
 
 func (s *Server) handleImportPlan(w http.ResponseWriter, r *http.Request) {
@@ -348,18 +381,21 @@ func (s *Server) handleImportPlan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解码执行方案失败：" + err.Error()})
 		return
 	}
-	items, rootCID, err := s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
+	items, rootCID, truncated, truncReason, unmatched, err := s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导入执行方案（共 %d 项，根目录 CID %s）", len(items), rootCID))
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导入执行方案（共 %d 项，未匹配 %d 项，根目录 CID %s）", len(items), unmatched, rootCID))
 	s.bus.Publish(events.Event{Type: "plan_imported", Topic: "workbench", Message: fmt.Sprintf("已导入 %d 项整理方案", len(items))})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"source_cid": rootCID,
-		"summary":    doc.Summary,
-		"items":      items,
+		"ok":              true,
+		"source_cid":      rootCID,
+		"summary":         doc.Summary,
+		"truncated":       truncated,
+		"truncate_reason": truncReason,
+		"unmatched_count": unmatched,
+		"items":           items,
 	})
 }
 
@@ -469,16 +505,19 @@ func (s *Server) handleGitPlanPull(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解码执行方案失败：" + err.Error()})
 		return
 	}
-	items, rootCID, err := s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
+	items, rootCID, truncated, truncReason, unmatched, err := s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已从 Git 拉取方案 %s（共 %d 项）", relPath, len(items)))
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已从 Git 拉取方案 %s（共 %d 项，未匹配 %d 项）", relPath, len(items), unmatched))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"source_cid": rootCID,
-		"summary":    doc.Summary,
-		"items":      items,
+		"ok":              true,
+		"source_cid":      rootCID,
+		"summary":         doc.Summary,
+		"truncated":       truncated,
+		"truncate_reason": truncReason,
+		"unmatched_count": unmatched,
+		"items":           items,
 	})
 }
