@@ -17,10 +17,11 @@ const (
 )
 
 type TreeNode struct {
-	FID   string `json:"fid,omitempty"`
-	Path  string `json:"path"`
-	IsDir bool   `json:"is_dir,omitempty"`
-	Size  int64  `json:"size,omitempty"`
+	FID       string `json:"fid,omitempty"`
+	ParentCID string `json:"parent_cid,omitempty"`
+	Path      string `json:"path"`
+	IsDir     bool   `json:"is_dir,omitempty"`
+	Size      int64  `json:"size,omitempty"`
 }
 
 type TreeExport struct {
@@ -32,6 +33,7 @@ type TreeExport struct {
 
 type PlanItem struct {
 	FID          string `json:"fid,omitempty"`
+	ParentCID    string `json:"parent_cid,omitempty"`
 	IsDir        bool   `json:"is_dir,omitempty"`
 	OriginalPath string `json:"original_path"`
 	TargetDir    string `json:"target_dir"`
