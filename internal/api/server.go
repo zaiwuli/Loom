@@ -567,9 +567,17 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var pathParts []string
+	breadcrumbs := []p115.PathSegment{{CID: "0", Name: "115 根目录"}}
 	if cid != "0" {
 		if err := s.gateway.Acquire(r.Context(), p115.P0Interactive); err == nil {
-			if parts, err := c.DirectoryPath(r.Context(), cid); err == nil {
+			if segs, err := c.DirectoryBreadcrumbs(r.Context(), cid); err == nil && len(segs) > 0 {
+				breadcrumbs = segs
+				for _, seg := range segs {
+					if seg.CID != "0" {
+						pathParts = append(pathParts, seg.Name)
+					}
+				}
+			} else if parts, err := c.DirectoryPath(r.Context(), cid); err == nil {
 				pathParts = parts
 			}
 		}
@@ -597,7 +605,7 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 		}
 		offset = *page.NextOffset
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cid": cid, "path": pathParts, "folders": folders})
+	writeJSON(w, http.StatusOK, map[string]any{"cid": cid, "path": pathParts, "breadcrumbs": breadcrumbs, "folders": folders})
 }
 
 func (s *Server) handleGetRules(w http.ResponseWriter, r *http.Request) {

@@ -32,17 +32,6 @@ const localStatus = ref({
 
 const newSrc = ref({ kind: 'cloud_115', name: '', target: '', enabled: true })
 
-// Lightweight local folder browser modal state (will be unified with dual-mode FolderPickerModal in PR 2)
-const localBrowserOpen = ref(false)
-const localBrowserLoading = ref(false)
-const localBrowserErr = ref('')
-const localBrowserPath = ref('')
-const localBrowserParent = ref('')
-const localBrowserBreadcrumbs = ref([])
-const localBrowserFolders = ref([])
-const localBrowserRoots = ref([])
-const localBrowserCallback = ref(null)
-
 async function loadPaths() {
   loading.value = true
   try {
@@ -88,35 +77,15 @@ function pick115(cb) {
   emit('open-picker', cb)
 }
 
-async function loadLocalDir(targetPath = '') {
-  localBrowserLoading.value = true
-  localBrowserErr.value = ''
-  try {
-    const q = targetPath ? `?path=${encodeURIComponent(targetPath)}` : ''
-    const res = await api(`/api/v1/local/folders${q}`)
-    localBrowserPath.value = res.path || ''
-    localBrowserParent.value = res.parent_path || ''
-    localBrowserBreadcrumbs.value = res.breadcrumbs || []
-    localBrowserFolders.value = res.folders || []
-    localBrowserRoots.value = res.roots || []
-  } catch (e) {
-    localBrowserErr.value = e.message || String(e)
-    localBrowserFolders.value = []
-  } finally {
-    localBrowserLoading.value = false
-  }
-}
-
 function openLocalBrowser(initialPath, cb) {
-  localBrowserCallback.value = cb
-  localBrowserOpen.value = true
-  loadLocalDir(initialPath || '')
-}
-
-function confirmLocalSelection(pathVal) {
-  if (!pathVal) return
-  if (localBrowserCallback.value) localBrowserCallback.value(pathVal)
-  localBrowserOpen.value = false
+  emit('open-picker', {
+    mode: 'local',
+    allowSwitch: false,
+    initialPath: initialPath || '',
+    onSelect: (f) => {
+      if (f && f.path) cb(f.path)
+    }
+  })
 }
 
 function addSourceItem() {
@@ -391,46 +360,5 @@ defineExpose({ save, saving, refresh })
       </div>
     </section>
 
-    <!-- Local Directory Browser Modal -->
-    <div v-if="localBrowserOpen" class="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/60 backdrop-blur-sm p-4 pt-8 overflow-y-auto overscroll-contain" @click.self="localBrowserOpen = false">
-      <div class="w-full max-w-2xl loom-card rounded-2xl shadow-2xl overflow-hidden flex flex-col">
-        <div class="flex items-center justify-between px-5 py-3.5 border-b border-subtle">
-          <h3 class="font-bold text-base text-ink">浏览 NAS 本地挂载目录</h3>
-          <button class="px-3 py-1.5 text-xs font-semibold rounded-lg border border-subtle bg-surface hover:border-strong text-ink-secondary" @click="localBrowserOpen = false">关闭</button>
-        </div>
-        <div v-if="localBrowserRoots.length" class="px-5 py-2 border-b border-subtle flex items-center gap-2 flex-wrap bg-subtle/30">
-          <span class="text-[11px] text-ink-muted">挂载根：</span>
-          <button v-for="rt in localBrowserRoots" :key="rt.path"
-                  :disabled="!rt.exists"
-                  class="px-2.5 py-1 rounded-lg text-xs font-mono border transition disabled:opacity-40"
-                  :class="(localBrowserPath === rt.path || localBrowserPath.startsWith(rt.path + '/')) ? 'border-accent bg-accent/10 text-accent font-semibold' : 'border-subtle bg-surface text-ink-secondary hover:border-strong'"
-                  @click="loadLocalDir(rt.path)">
-            {{ rt.path }}
-          </button>
-        </div>
-        <div v-if="localBrowserBreadcrumbs.length" class="px-5 py-2 bg-subtle/50 border-b border-subtle text-xs flex items-center gap-1.5 flex-wrap">
-          <template v-for="(bc, idx) in localBrowserBreadcrumbs" :key="bc.path">
-            <span v-if="idx > 0" class="text-ink-muted">/</span>
-            <button class="hover:underline font-mono" :class="idx === localBrowserBreadcrumbs.length - 1 ? 'text-ink font-semibold' : 'text-accent'" @click="loadLocalDir(bc.path)">{{ bc.name }}</button>
-          </template>
-        </div>
-        <div class="p-4 space-y-1.5 max-h-96 overflow-y-auto loom-scroll min-h-[220px]">
-          <div v-if="localBrowserLoading" class="py-12 text-center text-sm text-ink-muted">正在读取本地目录...</div>
-          <div v-else-if="localBrowserErr" class="py-8 text-center text-sm text-rose-500">{{ localBrowserErr }}</div>
-          <div v-else-if="!localBrowserFolders.length" class="py-10 text-center text-sm text-ink-muted">当前目录下没有子文件夹，可直接选择当前目录。</div>
-          <div v-for="f in localBrowserFolders" :key="f.path" class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-subtle bg-surface hover:border-accent transition">
-            <button class="flex-1 min-w-0 text-left font-medium text-sm text-ink truncate" @click="loadLocalDir(f.path)">📁 {{ f.name }}</button>
-            <button class="shrink-0 px-2.5 py-1 text-xs font-semibold rounded-lg bg-subtle text-ink-secondary hover:bg-accent hover:text-white transition" @click="confirmLocalSelection(f.path)">选择</button>
-          </div>
-        </div>
-        <div class="px-5 py-3 border-t border-subtle bg-subtle/40 flex items-center justify-between gap-2">
-          <span class="text-xs text-ink-muted font-mono truncate">{{ localBrowserPath || '未挂载' }}</span>
-          <div class="flex gap-2 shrink-0">
-            <button v-if="localBrowserParent" class="px-3 py-1.5 text-xs font-semibold rounded-lg border border-subtle bg-surface hover:border-strong text-ink-secondary" @click="loadLocalDir(localBrowserParent)">↑ 上级</button>
-            <button :disabled="!localBrowserPath || !!localBrowserErr" class="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-accent text-white hover:bg-accent-hover transition disabled:opacity-40" @click="confirmLocalSelection(localBrowserPath)">选择当前目录</button>
-          </div>
-        </div>
-      </div>
-    </div>
   </div>
 </template>
