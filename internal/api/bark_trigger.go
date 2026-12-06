@@ -29,18 +29,24 @@ type BarkTriggerConfig struct {
 	WindowSec   int    `json:"window_sec"`
 	ScanCID     string `json:"scan_cid"`
 	ScanName    string `json:"scan_name"`
+	BarkPrefix  string `json:"bark_prefix"`
 	AutoExtract bool   `json:"auto_extract"`
 	ForwardURL  string `json:"forward_url"`
 }
 
+type barkTarget struct {
+	ReportedPath string
+	RelativePath string
+}
+
 type barkWindowState struct {
-	mu           sync.Mutex
-	activeWinID  string
-	activeCount  int
-	activePaths  map[string]bool
-	timer        *time.Timer
-	lastSignalAt int64
-	lastSummary  string
+	mu            sync.Mutex
+	activeWinID   string
+	activeCount   int
+	activeTargets map[string]barkTarget
+	timer         *time.Timer
+	lastSignalAt  int64
+	lastSummary   string
 }
 
 func randomBarkKey() string {
@@ -68,7 +74,45 @@ func (s *Server) loadBarkTriggerConfig(ctx context.Context) BarkTriggerConfig {
 	if cfg.WindowSec > 600 {
 		cfg.WindowSec = 600
 	}
+	cfg.BarkPrefix = normalizeBarkPath(cfg.BarkPrefix)
 	return cfg
+}
+
+func (s *Server) effectiveBarkScanCID(cfg BarkTriggerConfig) string {
+	scanCID := strings.TrimSpace(cfg.ScanCID)
+	if scanCID == "" {
+		s.mu.RLock()
+		scanCID = strings.TrimSpace(s.p115.OfflineCID)
+		if scanCID == "" {
+			scanCID = strings.TrimSpace(s.p115.CloudRootCID)
+		}
+		s.mu.RUnlock()
+	}
+	return scanCID
+}
+
+func (s *Server) resolveEffectiveBarkPrefix(ctx context.Context, cfg BarkTriggerConfig) string {
+	if p := normalizeBarkPath(cfg.BarkPrefix); p != "" {
+		return p
+	}
+	scanCID := s.effectiveBarkScanCID(cfg)
+	if scanCID == "" || scanCID == "0" {
+		return ""
+	}
+	s.mu.RLock()
+	client := s.client
+	s.mu.RUnlock()
+	if client == nil {
+		return ""
+	}
+	if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+		return ""
+	}
+	segs, err := client.DirectoryPath(ctx, scanCID)
+	if err != nil || len(segs) == 0 {
+		return ""
+	}
+	return normalizeBarkPath("/" + strings.Join(segs, "/"))
 }
 
 func (s *Server) handleGetBarkTrigger(w http.ResponseWriter, r *http.Request) {
@@ -111,11 +155,17 @@ func (s *Server) handlePutBarkTrigger(w http.ResponseWriter, r *http.Request) {
 	req.ForwardURL = fwd
 	req.ScanCID = strings.TrimSpace(req.ScanCID)
 	req.ScanName = strings.TrimSpace(req.ScanName)
+	req.BarkPrefix = normalizeBarkPath(req.BarkPrefix)
+	if req.BarkPrefix == "" {
+		if autoPrefix := s.resolveEffectiveBarkPrefix(r.Context(), req); autoPrefix != "" {
+			req.BarkPrefix = autoPrefix
+		}
+	}
 	if err := s.store.SetJSON(r.Context(), "bark_trigger_config", req); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	s.store.AppendLog(r.Context(), "bark", "info", fmt.Sprintf("已更新 Bark 联动触发配置（窗口 %d 秒，自动解压=%v）", req.WindowSec, req.AutoExtract))
+	s.store.AppendLog(r.Context(), "bark", "info", fmt.Sprintf("已更新 Bark 联动触发配置（窗口 %d 秒，路径前缀=%s，自动解压=%v）", req.WindowSec, req.BarkPrefix, req.AutoExtract))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": req})
 }
 
@@ -125,7 +175,11 @@ func (s *Server) handleTestBarkTrigger(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先打开启用开关并点击右上角「保存」"})
 		return
 	}
-	s.ingestBarkSignal(r.Context(), cfg, "Loom 模拟信号", "路径: /离线下载/测试压缩包.zip", "loom-test")
+	prefix := cfg.BarkPrefix
+	if prefix == "" {
+		prefix = "/离线下载"
+	}
+	s.ingestBarkSignal(r.Context(), cfg, "Loom 模拟信号", "路径: "+prefix+"/测试压缩包.zip", "loom-test")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "window_sec": cfg.WindowSec})
 }
 
@@ -243,6 +297,25 @@ func normalizeBarkPath(raw string) string {
 	return "/" + strings.Join(parts, "/")
 }
 
+func matchBarkPrefix(reportedPath, prefix string) (relPath string, matched bool) {
+	reportedPath = normalizeBarkPath(reportedPath)
+	prefix = normalizeBarkPath(prefix)
+	if reportedPath == "" || prefix == "" {
+		return "", false
+	}
+	if reportedPath == prefix {
+		return "", true
+	}
+	if !strings.HasPrefix(reportedPath, prefix+"/") {
+		return "", false
+	}
+	rel := strings.Trim(strings.TrimPrefix(reportedPath, prefix), "/")
+	if rel != "" && len(strings.Split(rel, "/")) > 8 {
+		return "", false
+	}
+	return rel, true
+}
+
 func (s *Server) ingestBarkSignal(ctx context.Context, cfg BarkTriggerConfig, title, body, group string) {
 	reported := ""
 	if m := barkPathLineRe.FindStringSubmatch(body); len(m) >= 2 {
@@ -250,6 +323,9 @@ func (s *Server) ingestBarkSignal(ctx context.Context, cfg BarkTriggerConfig, ti
 	} else if m := barkPathLineRe.FindStringSubmatch(title); len(m) >= 2 {
 		reported = normalizeBarkPath(m[1])
 	}
+
+	effectivePrefix := s.resolveEffectiveBarkPrefix(ctx, cfg)
+	relPath, matched := matchBarkPrefix(reported, effectivePrefix)
 
 	// Passthrough forward to real Bark server if configured.
 	if cfg.ForwardURL != "" {
@@ -273,23 +349,37 @@ func (s *Server) ingestBarkSignal(ctx context.Context, cfg BarkTriggerConfig, ti
 		winID := fmt.Sprintf("bwin_%d", time.Now().UnixNano())
 		s.barkWin.activeWinID = winID
 		s.barkWin.activeCount = 1
-		s.barkWin.activePaths = map[string]bool{}
+		s.barkWin.activeTargets = map[string]barkTarget{}
 		s.barkWin.timer = time.AfterFunc(winDur, func() {
 			s.fireBarkWindow(winID)
 		})
 	} else {
 		s.barkWin.activeCount++
 	}
-	if reported != "" {
-		s.barkWin.activePaths[reported] = true
+	if matched {
+		if s.barkWin.activeTargets == nil {
+			s.barkWin.activeTargets = map[string]barkTarget{}
+		}
+		s.barkWin.activeTargets[relPath] = barkTarget{
+			ReportedPath: reported,
+			RelativePath: relPath,
+		}
 	}
 	cnt := s.barkWin.activeCount
 	s.barkWin.lastSignalAt = time.Now().Unix()
 	s.barkWin.mu.Unlock()
 
 	msg := fmt.Sprintf("收到 Bark 信号（当前窗口累计 %d 条，%d 秒后触发）", cnt, cfg.WindowSec)
-	if reported != "" {
-		msg += "：" + reported
+	if matched {
+		disp := "/"
+		if relPath != "" {
+			disp = "/" + relPath
+		}
+		msg += fmt.Sprintf("：命中前缀 %s → 相对路径 %s", effectivePrefix, disp)
+	} else if reported != "" {
+		msg += fmt.Sprintf("：路径 %s 未命中前缀 %s（已忽略防风控）", reported, effectivePrefix)
+	} else {
+		msg += "：通知未携带路径字段（已忽略防风控）"
 	}
 	s.store.AppendLog(ctx, "bark", "info", msg)
 	s.bus.Publish(events.Event{Type: "bark_signal", Topic: "bark", Message: msg})
@@ -302,59 +392,33 @@ func (s *Server) fireBarkWindow(winID string) {
 		return
 	}
 	count := s.barkWin.activeCount
-	paths := make([]string, 0, len(s.barkWin.activePaths))
-	for p := range s.barkWin.activePaths {
-		paths = append(paths, p)
+	targets := make([]barkTarget, 0, len(s.barkWin.activeTargets))
+	for _, t := range s.barkWin.activeTargets {
+		targets = append(targets, t)
 	}
-	pathCount := len(paths)
 	s.barkWin.activeWinID = ""
 	s.barkWin.activeCount = 0
-	s.barkWin.activePaths = nil
+	s.barkWin.activeTargets = nil
 	s.barkWin.timer = nil
 	s.barkWin.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
+	// Anti-risk-control (aligned with Ark): NEVER fall back to full scan when no Bark path matched prefix.
+	if len(targets) == 0 {
+		summary := fmt.Sprintf("Bark 窗口到期（合并 %d 条信号）：未命中监听路径前缀，已跳过全盘扫描（防风控）", count)
+		s.barkWin.mu.Lock()
+		s.barkWin.lastSummary = summary
+		s.barkWin.mu.Unlock()
+		s.store.AppendLog(ctx, "bark", "info", summary)
+		return
+	}
+
 	cfg := s.loadBarkTriggerConfig(ctx)
-	scanCID := strings.TrimSpace(cfg.ScanCID)
+	scanCID := s.effectiveBarkScanCID(cfg)
 	if scanCID == "" {
-		s.mu.RLock()
-		scanCID = strings.TrimSpace(s.p115.OfflineCID)
-		if scanCID == "" {
-			scanCID = strings.TrimSpace(s.p115.CloudRootCID)
-		}
-		s.mu.RUnlock()
-	}
-	if scanCID == "" {
-		scanCID = "0"
-	}
-
-	// Directional sub-path scan: resolve reported Bark paths to specific subdir CIDs to minimize API calls.
-	targetCIDs := make([]string, 0, len(paths)+1)
-	seenCID := map[string]bool{}
-	for _, rp := range paths {
-		if resolved := s.resolveSubdirByPath(ctx, scanCID, rp); resolved != "" && !seenCID[resolved] {
-			seenCID[resolved] = true
-			targetCIDs = append(targetCIDs, resolved)
-		}
-	}
-	if len(targetCIDs) == 0 {
-		targetCIDs = append(targetCIDs, scanCID)
-	}
-
-	var items []WorkbenchPlanItem
-	var lastErr error
-	for _, tcid := range targetCIDs {
-		part, err := s.scanWorkbenchItems(ctx, tcid)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		items = append(items, part...)
-	}
-	if len(items) == 0 && lastErr != nil {
-		summary := fmt.Sprintf("Bark 窗口触发扫描失败（合并 %d 条）：%v", count, lastErr)
+		summary := fmt.Sprintf("Bark 窗口到期（合并 %d 条信号）：未配置有效监控目录 CID，已跳过", count)
 		s.barkWin.mu.Lock()
 		s.barkWin.lastSummary = summary
 		s.barkWin.mu.Unlock()
@@ -362,23 +426,142 @@ func (s *Server) fireBarkWindow(winID string) {
 		return
 	}
 
+	totalScanned := 0
 	submitted := 0
-	if cfg.AutoExtract {
-		for _, it := range items {
-			if it.BundleKind == archive.BundleArchive && it.ExtractRoute == extract.RouteCloud115 && it.Pickcode != "" {
-				if err := s.submitCloudExtractAuto(ctx, it); err == nil {
-					submitted++
-				}
+	failedTargets := 0
+	for _, t := range targets {
+		scanned, sub, err := s.scanBarkTarget(ctx, scanCID, t, cfg.AutoExtract)
+		if err != nil {
+			failedTargets++
+			disp := "/"
+			if t.RelativePath != "" {
+				disp = "/" + t.RelativePath
 			}
+			s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 定向路径 %s 解析失败：%v", disp, err))
+			continue
 		}
+		totalScanned += scanned
+		submitted += sub
 	}
 
-	summary := fmt.Sprintf("Bark 窗口到期（合并 %d 条信号 / %d 个路径）：扫描 %d 项，自动提交云解压 %d 个压缩包", count, pathCount, len(items), submitted)
+	summary := fmt.Sprintf("Bark 窗口到期（合并 %d 条信号 / %d 组定向路径）：刷新 %d 项，自动提交云解压 %d 个压缩包", count, len(targets), totalScanned, submitted)
+	if failedTargets > 0 {
+		summary += fmt.Sprintf("（%d 组路径未找到）", failedTargets)
+	}
 	s.barkWin.mu.Lock()
 	s.barkWin.lastSummary = summary
 	s.barkWin.mu.Unlock()
 	s.store.AppendLog(ctx, "bark", "info", summary)
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "bark", Message: summary})
+}
+
+func (s *Server) listAllDirFiles(ctx context.Context, client p115.Port, cid string) ([]p115.CloudFile, error) {
+	var all []p115.CloudFile
+	offset := 0
+	for pageIdx := 0; pageIdx < 30; pageIdx++ {
+		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+			return nil, err
+		}
+		page, err := client.Files(ctx, cid, offset)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page.Files...)
+		if page.NextOffset == nil {
+			break
+		}
+		offset = *page.NextOffset
+	}
+	return all, nil
+}
+
+// scanBarkTarget walks only the exact relative path under scanCID (Ark-aligned).
+// If the final segment is a primary archive file, it submits that file directly without extra directory sweeps.
+func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target barkTarget, autoExtract bool) (scanned int, submitted int, err error) {
+	s.mu.RLock()
+	client := s.client
+	s.mu.RUnlock()
+	if client == nil {
+		return 0, 0, fmt.Errorf("未连接 115")
+	}
+
+	curCID := scanCID
+	rel := strings.Trim(target.RelativePath, "/")
+	if rel != "" {
+		parts := strings.Split(rel, "/")
+		for idx, comp := range parts {
+			comp = strings.TrimSpace(comp)
+			if comp == "" {
+				continue
+			}
+			files, listErr := s.listAllDirFiles(ctx, client, curCID)
+			if listErr != nil {
+				return 0, 0, listErr
+			}
+			var exactDirs, foldDirs []p115.CloudFile
+			for _, f := range files {
+				if !f.IsDir {
+					continue
+				}
+				if f.Name == comp {
+					exactDirs = append(exactDirs, f)
+				} else if strings.EqualFold(f.Name, comp) {
+					foldDirs = append(foldDirs, f)
+				}
+			}
+			chosen := exactDirs
+			if len(chosen) == 0 {
+				chosen = foldDirs
+			}
+			if len(chosen) == 1 {
+				curCID = chosen[0].FID
+				continue
+			}
+			if len(chosen) > 1 {
+				return 0, 0, fmt.Errorf("存在多个同名子目录：%s", comp)
+			}
+			// Final path component is a file itself: handle directly without scanning parent folder.
+			if idx == len(parts)-1 {
+				for _, f := range files {
+					if !f.IsDir && (f.Name == comp || strings.EqualFold(f.Name, comp)) {
+						if extract.IsPrimaryArchiveName(f.Name) && f.Pickcode != "" {
+							if autoExtract {
+								it := WorkbenchPlanItem{
+									FID:          f.FID,
+									Pickcode:     f.Pickcode,
+									SourceCID:    curCID,
+									OriginalName: f.Name,
+									BundleKind:   archive.BundleArchive,
+									ExtractRoute: extract.RouteCloud115,
+								}
+								if exErr := s.submitCloudExtractAuto(ctx, it); exErr == nil {
+									return 1, 1, nil
+								}
+							}
+							return 1, 0, nil
+						}
+						return 0, 0, nil
+					}
+				}
+			}
+			return 0, 0, fmt.Errorf("未找到子目录或文件：%s", comp)
+		}
+	}
+
+	items, scanErr := s.scanWorkbenchItems(ctx, curCID)
+	if scanErr != nil {
+		return 0, 0, scanErr
+	}
+	if autoExtract {
+		for _, it := range items {
+			if it.BundleKind == archive.BundleArchive && it.ExtractRoute == extract.RouteCloud115 && it.Pickcode != "" {
+				if exErr := s.submitCloudExtractAuto(ctx, it); exErr == nil {
+					submitted++
+				}
+			}
+		}
+	}
+	return len(items), submitted, nil
 }
 
 func (s *Server) submitCloudExtractAuto(ctx context.Context, it WorkbenchPlanItem) error {
@@ -480,51 +663,4 @@ func (s *Server) submitCloudExtractAuto(ctx context.Context, it WorkbenchPlanIte
 		TargetCID: targetCID,
 	})
 	return nil
-}
-
-func (s *Server) resolveSubdirByPath(ctx context.Context, rootCID, rawPath string) string {
-	s.mu.RLock()
-	client := s.client
-	s.mu.RUnlock()
-	if client == nil {
-		return ""
-	}
-	segs := strings.Split(strings.Trim(rawPath, "/"), "/")
-	if len(segs) == 0 {
-		return ""
-	}
-	if len(segs) > 6 {
-		segs = segs[:6]
-	}
-	cur := rootCID
-	matchedAny := false
-	for _, seg := range segs {
-		seg = strings.TrimSpace(seg)
-		if seg == "" {
-			continue
-		}
-		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-			break
-		}
-		page, err := client.Files(ctx, cur, 0)
-		if err != nil {
-			break
-		}
-		found := ""
-		for _, f := range page.Files {
-			if f.IsDir && strings.EqualFold(f.Name, seg) {
-				found = f.FID
-				break
-			}
-		}
-		if found == "" {
-			break
-		}
-		cur = found
-		matchedAny = true
-	}
-	if !matchedAny {
-		return ""
-	}
-	return cur
 }
