@@ -6,6 +6,7 @@ import DualTreePreview from './components/DualTreePreview.vue'
 import PluginFormsExtra from './components/PluginFormsExtra.vue'
 import PathCenterView from './components/PathCenterView.vue'
 import ExtractCenterView from './components/ExtractCenterView.vue'
+import { getPluginComponent } from './plugins/registry'
 import PluginIcon from './components/PluginIcon.vue'
 import ToggleSwitch from './components/ToggleSwitch.vue'
 
@@ -31,6 +32,7 @@ const plugins = ref([])
 const pluginStatuses = ref({})
 const extraFormRef = ref(null)
 const pathCenterRef = ref(null)
+const customPluginRef = ref(null)
 const wbSessionKey = ref(0)
 const pluginFilter = ref('all')
 const pluginQuery = ref('')
@@ -1269,6 +1271,7 @@ onUnmounted(() => {
               <button v-else-if="activePlugin.id === 'unpack' || activePlugin.id === 'passwords'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveUnpack">保存</button>
               <button v-else-if="activePlugin.id === 'storage'" :disabled="pathCenterRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50" @click="pathCenterRef?.save?.()">{{ pathCenterRef?.saving ? '保存中...' : '保存' }}</button>
               <button v-else-if="activePlugin.id === 'categories' || activePlugin.id === 'naming' || activePlugin.id === 'regex_rules'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveRules">保存</button>
+              <button v-else-if="getPluginComponent(activePlugin.id)" :disabled="customPluginRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50" @click="customPluginRef?.save?.()">{{ customPluginRef?.saving ? '保存中...' : '保存' }}</button>
               <button v-else-if="activePlugin.id !== 'api'" :disabled="extraFormRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50" @click="extraFormRef?.save?.()">{{ extraFormRef?.saving ? '保存中...' : '保存' }}</button>
             </div>
           </div>
@@ -1480,6 +1483,21 @@ onUnmounted(() => {
               </div>
             </div>
           </div>
+
+          <!-- Standardized Modular Built-in Plugins (web/src/plugins/) -->
+          <component
+            v-else-if="getPluginComponent(activePlugin.id)"
+            :is="getPluginComponent(activePlugin.id)"
+            ref="customPluginRef"
+            :key="activePlugin.id"
+            :plugin="activePlugin"
+            :rules="rules"
+            :git-plan-cfg="gitPlanCfg"
+            @open-picker="openPicker"
+            @saved="loadAll(false)"
+            @jump-workbench="() => { closePlugin(); switchTab('workbench') }"
+            @toast="showToast"
+          />
 
           <!-- Extra 10 Plugins -->
           <div v-else class="loom-card rounded-2xl p-5">
