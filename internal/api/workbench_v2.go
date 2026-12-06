@@ -1,0 +1,475 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/zaiwuli/Loom/internal/archive"
+	"github.com/zaiwuli/Loom/internal/events"
+	"github.com/zaiwuli/Loom/internal/extract"
+	"github.com/zaiwuli/Loom/internal/p115"
+	"github.com/zaiwuli/Loom/internal/plan"
+)
+
+type SnapshotRawEntry struct {
+	FID         string               `json:"fid"`
+	ParentCID   string               `json:"parent_cid"`
+	IsDir       bool                 `json:"is_dir"`
+	Name        string               `json:"name"`
+	OrigPath    string               `json:"orig_path"`
+	Size        int64                `json:"size"`
+	SHA1        string               `json:"sha1,omitempty"`
+	Pickcode    string               `json:"pickcode,omitempty"`
+	SubEntries  []archive.BundleEntry `json:"sub_entries,omitempty"`
+	SiblingNames []string            `json:"sibling_names,omitempty"`
+}
+
+type WorkbenchSnapshot struct {
+	SourceCID string             `json:"source_cid"`
+	CreatedAt int64              `json:"created_at"`
+	Entries   []SnapshotRawEntry `json:"entries"`
+}
+
+type UndoRunRecord struct {
+	ID         string          `json:"id"`
+	CreatedAt  int64           `json:"created_at"`
+	Summary    string          `json:"summary"`
+	RootCID    string          `json:"root_cid"`
+	Count      int             `json:"count"`
+	RolledBack bool            `json:"rolled_back,omitempty"`
+	Items      []plan.PlanItem `json:"items,omitempty"`
+}
+
+type OutputSHA1Index struct {
+	OutputRootCID string            `json:"output_root_cid"`
+	UpdatedAt     int64             `json:"updated_at"`
+	Entries       map[string]string `json:"entries"` // lowercase sha1 -> relPath
+}
+
+func (s *Server) loadOutputSHA1Index(ctx context.Context) OutputSHA1Index {
+	idx := OutputSHA1Index{Entries: map[string]string{}}
+	_, _ = s.store.GetJSON(ctx, "output_sha1_index", &idx)
+	if idx.Entries == nil {
+		idx.Entries = map[string]string{}
+	}
+	return idx
+}
+
+func (s *Server) upsertOutputSHA1Index(ctx context.Context, rootCID string, entries map[string]string) {
+	if len(entries) == 0 {
+		return
+	}
+	idx := s.loadOutputSHA1Index(ctx)
+	if strings.TrimSpace(rootCID) != "" && idx.OutputRootCID == "" {
+		idx.OutputRootCID = strings.TrimSpace(rootCID)
+	}
+	for k, v := range entries {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k != "" {
+			idx.Entries[k] = v
+		}
+	}
+	idx.UpdatedAt = time.Now().Unix()
+	_ = s.store.SetJSON(ctx, "output_sha1_index", idx)
+}
+
+func (s *Server) handleGetOutputIndexStats(w http.ResponseWriter, r *http.Request) {
+	idx := s.loadOutputSHA1Index(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"output_root_cid": idx.OutputRootCID,
+		"indexed_count":   len(idx.Entries),
+		"updated_at":      idx.UpdatedAt,
+	})
+}
+
+// handleSyncOutputIndex performs a bounded scan of the archive classification library to build the SHA1 dedup index.
+func (s *Server) handleSyncOutputIndex(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	client := s.client
+	s.mu.RUnlock()
+	if client == nil {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
+		return
+	}
+	rulesCfg, err := s.store.LoadRules(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	rootCID := strings.TrimSpace(rulesCfg.DefaultOutputRootCID)
+	if rootCID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请先选择并保存「默认归档分类库 CID」"})
+		return
+	}
+
+	type dirNode struct {
+		cid   string
+		rel   string
+		depth int
+	}
+	queue := []dirNode{{cid: rootCID, rel: "", depth: 0}}
+	entries := make(map[string]string, 256)
+	scanned := 0
+	const maxDepth = 4
+	const maxFiles = 5000
+
+	for len(queue) > 0 && scanned < maxFiles {
+		if r.Context().Err() != nil {
+			break
+		}
+		cur := queue[0]
+		queue = queue[1:]
+		offset := 0
+		for pageNum := 0; pageNum < 5 && scanned < maxFiles; pageNum++ {
+			if err := s.gateway.Acquire(r.Context(), p115.P2Background); err != nil {
+				writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
+				return
+			}
+			page, err := client.Files(r.Context(), cur.cid, offset)
+			if err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"error": "扫描归档分类库失败：" + err.Error()})
+				return
+			}
+			for _, f := range page.Files {
+				rel := f.Name
+				if cur.rel != "" {
+					rel = cur.rel + "/" + f.Name
+				}
+				if f.IsDir {
+					if cur.depth < maxDepth && f.FID != "" {
+						queue = append(queue, dirNode{cid: f.FID, rel: rel, depth: cur.depth + 1})
+					}
+					continue
+				}
+				scanned++
+				if sh := strings.ToLower(strings.TrimSpace(f.SHA1)); sh != "" {
+					entries[sh] = rel
+				}
+				if scanned >= maxFiles {
+					break
+				}
+			}
+			if page.NextOffset == nil || *page.NextOffset <= offset {
+				break
+			}
+			offset = *page.NextOffset
+		}
+	}
+
+	idx := OutputSHA1Index{
+		OutputRootCID: rootCID,
+		UpdatedAt:     time.Now().Unix(),
+		Entries:       entries,
+	}
+	_ = s.store.SetJSON(r.Context(), "output_sha1_index", idx)
+	msg := fmt.Sprintf("归档分类库指纹索引同步完成：扫描 %d 个文件，收录 %d 条 SHA1", scanned, len(entries))
+	s.store.AppendLog(r.Context(), "archive", "info", msg)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"output_root_cid": rootCID,
+		"scanned_files":   scanned,
+		"indexed_count":   len(entries),
+		"updated_at":      idx.UpdatedAt,
+	})
+}
+
+func (s *Server) computeItemsFromSnapshot(ctx context.Context, snap WorkbenchSnapshot) ([]WorkbenchPlanItem, error) {
+	rulesCfg, err := s.store.LoadRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unpackCfg := s.loadUnpackConfig(ctx)
+	junkSHA1 := map[string]string{}
+	_, _ = s.store.GetJSON(ctx, "junk_sha1_blacklist", &junkSHA1)
+	outIdx := s.loadOutputSHA1Index(ctx)
+
+	lockedCIDs := map[string]bool{}
+	if activeTasks, aerr := s.store.ListActiveOfflineTasks(ctx); aerr == nil {
+		for _, at := range activeTasks {
+			if tc := strings.TrimSpace(at.TargetCID); tc != "" {
+				lockedCIDs[tc] = true
+			}
+		}
+	}
+
+	seenBatchSHA1 := map[string]string{}
+	items := make([]WorkbenchPlanItem, 0, len(snap.Entries))
+
+	for _, ent := range snap.Entries {
+		cleanName := archive.CleanNameWithOptions(ent.Name, ent.IsDir, "", rulesCfg.StripPrefixes, rulesCfg.CleanOptions)
+		if cleanName == "" {
+			cleanName = ent.Name
+		}
+		cleanName = archive.SafeTruncateFilename(cleanName, archive.DefaultMaxFilenameBytes)
+		catName, targetSub, actType, revReq := matchCategory(ent.Name, ent.OrigPath, ent.SHA1, ent.Size, ent.IsDir, rulesCfg, junkSHA1)
+		reason := ""
+
+		// Cross-library & intra-batch SHA1 deduplication (zero extra 115 API calls!)
+		if !ent.IsDir && actType != "trash" {
+			if sh := strings.ToLower(strings.TrimSpace(ent.SHA1)); sh != "" {
+				if existingPath, dupOut := outIdx.Entries[sh]; dupOut {
+					catName = archive.CatDelete
+					targetSub = archive.CatDelete + "/重复文件"
+					actType = "delete"
+					revReq = false
+					reason = "SHA1 已存在于归档分类库：" + existingPath
+				} else if firstOrig, dupBatch := seenBatchSHA1[sh]; dupBatch {
+					catName = archive.CatDelete
+					targetSub = archive.CatDelete + "/重复文件"
+					actType = "delete"
+					revReq = false
+					reason = "同批次 SHA1 重复（保留：" + firstOrig + "）"
+				} else {
+					seenBatchSHA1[sh] = ent.Name
+				}
+			}
+		}
+
+		isLocked := lockedCIDs[ent.ParentCID] || (ent.IsDir && lockedCIDs[ent.FID])
+		item := WorkbenchPlanItem{
+			FID:            ent.FID,
+			CID:            ent.FID,
+			SourceCID:      ent.ParentCID,
+			IsDir:          ent.IsDir,
+			OriginalPath:   ent.OrigPath,
+			OriginalName:   ent.Name,
+			ProposedName:   cleanName,
+			Size:           ent.Size,
+			SHA1:           ent.SHA1,
+			Pickcode:       ent.Pickcode,
+			ActionType:     actType,
+			Category:       catName,
+			TargetSubdir:   targetSub,
+			Reason:         reason,
+			ReviewRequired: revReq,
+			Locked:         isLocked,
+			Selected:       !isLocked,
+		}
+
+		if ent.IsDir {
+			if len(ent.SubEntries) > 0 {
+				plan := archive.ClassifyBundle(ent.SubEntries, archive.ClassifyOptions{SplitPhotoSet: rulesCfg.SplitPhotoSet || unpackCfg.SplitPhotoSet})
+				item.BundleKind = plan.Kind
+				item.Atomic = plan.Atomic
+				if item.Reason == "" {
+					item.Reason = plan.Reason
+				}
+			} else {
+				item.BundleKind = archive.BundleMixed
+				item.Atomic = true
+			}
+		} else {
+			plan := archive.ClassifyBundle([]archive.BundleEntry{{RelPath: ent.Name, Size: ent.Size, IsDir: false}}, archive.ClassifyOptions{SplitPhotoSet: rulesCfg.SplitPhotoSet || unpackCfg.SplitPhotoSet})
+			item.BundleKind = plan.Kind
+			item.Atomic = plan.Atomic
+			if item.Reason == "" {
+				item.Reason = plan.Reason
+			}
+			if plan.Kind == archive.BundleArchive {
+				isSplit, missingReason := checkCloudSplitVolume(ent.Name, ent.SiblingNames)
+				dec := extract.DecideRoute(extract.RouteInput{
+					Filename:            ent.Name,
+					SizeBytes:           ent.Size,
+					IsSplitVolume:       isSplit,
+					MissingVolumeReason: missingReason,
+					PasswordCandidates:  len(unpackCfg.Passwords),
+				})
+				item.ExtractRoute = dec.Route
+				item.Reason = dec.Reason
+				if missingReason != "" {
+					item.Selected = false
+				}
+			}
+		}
+
+		if isLocked {
+			item.Reason = "该目录有活跃离线/解压任务，已自动锁定防误搬"
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func (s *Server) handleGetWorkbenchSnapshot(w http.ResponseWriter, r *http.Request) {
+	var snap WorkbenchSnapshot
+	ok, _ := s.store.GetJSON(r.Context(), "workbench_last_snapshot", &snap)
+	if !ok || len(snap.Entries) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "has_snapshot": false, "items": []WorkbenchPlanItem{}})
+		return
+	}
+	items, err := s.computeItemsFromSnapshot(r.Context(), snap)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"has_snapshot": true,
+		"source_cid":   snap.SourceCID,
+		"created_at":   snap.CreatedAt,
+		"items":        items,
+	})
+}
+
+func (s *Server) handleRecomputeWorkbench(w http.ResponseWriter, r *http.Request) {
+	var snap WorkbenchSnapshot
+	ok, _ := s.store.GetJSON(r.Context(), "workbench_last_snapshot", &snap)
+	if !ok || len(snap.Entries) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "暂无已保存的扫描快照，请先点击「扫描预览」"})
+		return
+	}
+	items, err := s.computeItemsFromSnapshot(r.Context(), snap)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("零请求重算完成：基于本地快照重新匹配 %d 项", len(items)))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"source_cid": snap.SourceCID,
+		"created_at": snap.CreatedAt,
+		"items":      items,
+	})
+}
+
+func (s *Server) appendUndoRun(ctx context.Context, rootCID, summary string, items []plan.PlanItem) {
+	if len(items) == 0 {
+		return
+	}
+	var runs []UndoRunRecord
+	_, _ = s.store.GetJSON(ctx, "workbench_undo_runs", &runs)
+	rec := UndoRunRecord{
+		ID:        fmt.Sprintf("undo_%d", time.Now().UnixNano()),
+		CreatedAt: time.Now().Unix(),
+		Summary:   summary,
+		RootCID:   rootCID,
+		Count:     len(items),
+		Items:     items,
+	}
+	runs = append([]UndoRunRecord{rec}, runs...)
+	if len(runs) > 10 {
+		runs = runs[:10]
+	}
+	_ = s.store.SetJSON(ctx, "workbench_undo_runs", runs)
+}
+
+func (s *Server) handleListUndoRuns(w http.ResponseWriter, r *http.Request) {
+	var runs []UndoRunRecord
+	_, _ = s.store.GetJSON(r.Context(), "workbench_undo_runs", &runs)
+	out := make([]UndoRunRecord, 0, len(runs))
+	for _, run := range runs {
+		run.Items = nil
+		out = append(out, run)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
+	runID := strings.TrimSpace(r.PathValue("id"))
+	s.mu.RLock()
+	client := s.client
+	s.mu.RUnlock()
+	if client == nil {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
+		return
+	}
+	if !s.workbenchExecMu.TryLock() {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "当前已有归档或回滚任务在执行中"})
+		return
+	}
+	defer s.workbenchExecMu.Unlock()
+
+	var runs []UndoRunRecord
+	_, _ = s.store.GetJSON(r.Context(), "workbench_undo_runs", &runs)
+	idx := -1
+	for i := range runs {
+		if runs[i].ID == runID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到该撤回记录"})
+		return
+	}
+	target := runs[idx]
+	if target.RolledBack {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "该批次已经执行过撤回"})
+		return
+	}
+
+	restored := 0
+	failed := 0
+	var errs []string
+	folderCache := map[string]string{}
+
+	// Reverse order restore: rename back + move back to original folder.
+	for i := len(target.Items) - 1; i >= 0; i-- {
+		it := target.Items[i]
+		if strings.TrimSpace(it.FID) == "" || strings.TrimSpace(it.ParentCID) == "" {
+			continue
+		}
+		destCID := target.RootCID
+		if destCID == "" {
+			destCID = it.ParentCID
+		}
+		if sub := strings.Trim(it.TargetDir, "/"); sub != "" && destCID != "" {
+			for _, seg := range strings.Split(sub, "/") {
+				seg = strings.TrimSpace(seg)
+				if seg == "" {
+					continue
+				}
+				ck := destCID + "/" + seg
+				if cached, ok := folderCache[ck]; ok {
+					destCID = cached
+					continue
+				}
+				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+					errs = append(errs, err.Error())
+					destCID = ""
+					break
+				}
+				nextCID, err := client.EnsureFolder(r.Context(), destCID, seg)
+				if err != nil {
+					errs = append(errs, it.TargetName+": 创建还原目录失败 "+err.Error())
+					destCID = ""
+					break
+				}
+				folderCache[ck] = nextCID
+				destCID = nextCID
+			}
+		}
+		if destCID == "" {
+			failed++
+			continue
+		}
+		if destCID != it.ParentCID {
+			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+				failed++
+				errs = append(errs, err.Error())
+				continue
+			}
+			if err := client.BatchMove(r.Context(), it.ParentCID, []string{it.FID}, destCID); err != nil {
+				failed++
+				errs = append(errs, it.TargetName+": 移动还原失败 "+err.Error())
+				continue
+			}
+		}
+		if strings.TrimSpace(it.TargetName) != "" {
+			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err == nil {
+				_ = client.BatchRename(r.Context(), destCID, map[string]string{it.FID: it.TargetName})
+			}
+		}
+		restored++
+	}
+
+	runs[idx].RolledBack = failed == 0
+	_ = s.store.SetJSON(r.Context(), "workbench_undo_runs", runs)
+	msg := fmt.Sprintf("服务端一键撤回完成：还原 %d 项，失败 %d 项", restored, failed)
+	s.store.AppendLog(r.Context(), "workbench", "info", msg)
+	s.bus.Publish(events.Event{Type: "workbench_done", Topic: "workbench", Message: msg})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": failed == 0, "restored": restored, "failed": failed, "errors": errs})
+}

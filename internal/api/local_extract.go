@@ -1,0 +1,280 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/zaiwuli/Loom/internal/events"
+	"github.com/zaiwuli/Loom/internal/extract"
+	"github.com/zaiwuli/Loom/internal/p115"
+	"github.com/zaiwuli/Loom/internal/storage"
+)
+
+var (
+	rePartRar = regexp.MustCompile(`(?i)^(.*)\.part(\d+)\.rar$`)
+	reNumVol  = regexp.MustCompile(`(?i)^(.*)\.(\d{3})$`)
+)
+
+// checkCloudSplitVolume inspects sibling filenames in the same 115 folder for split volumes and missing parts.
+func checkCloudSplitVolume(name string, siblings []string) (bool, string) {
+	if m := rePartRar.FindStringSubmatch(name); len(m) == 3 {
+		base := strings.ToLower(m[1])
+		partNum, _ := strconv.Atoi(m[2])
+		if partNum > 1 {
+			return true, "此为分卷非首卷（请对 .part1.rar 触发解压）"
+		}
+		parts := map[int]bool{}
+		maxPart := 1
+		for _, s := range siblings {
+			if sm := rePartRar.FindStringSubmatch(s); len(sm) == 3 && strings.ToLower(sm[1]) == base {
+				n, _ := strconv.Atoi(sm[2])
+				if n > 0 {
+					parts[n] = true
+					if n > maxPart {
+						maxPart = n
+					}
+				}
+			}
+		}
+		for i := 1; i <= maxPart; i++ {
+			if !parts[i] {
+				return true, fmt.Sprintf("分卷不完整：缺少 .part%d.rar（共检测到 %d 卷）", i, len(parts))
+			}
+		}
+		return true, ""
+	}
+	if m := reNumVol.FindStringSubmatch(name); len(m) == 3 {
+		base := strings.ToLower(m[1])
+		partNum, _ := strconv.Atoi(m[2])
+		if partNum > 1 {
+			return true, "此为分卷非首卷（请对 .001 触发解压）"
+		}
+		parts := map[int]bool{}
+		maxPart := 1
+		for _, s := range siblings {
+			if sm := reNumVol.FindStringSubmatch(s); len(sm) == 3 && strings.ToLower(sm[1]) == base {
+				n, _ := strconv.Atoi(sm[2])
+				if n > 0 {
+					parts[n] = true
+					if n > maxPart {
+						maxPart = n
+					}
+				}
+			}
+		}
+		for i := 1; i <= maxPart; i++ {
+			if !parts[i] {
+				return true, fmt.Sprintf("分卷不完整：缺少 .%03d（共检测到 %d 卷）", i, len(parts))
+			}
+		}
+		return true, ""
+	}
+	return false, ""
+}
+
+func (s *Server) cacheDir() string {
+	base := strings.TrimSpace(s.cfg.DataDir)
+	if base == "" {
+		base = "/data"
+	}
+	return filepath.Join(base, "cache")
+}
+
+func detectSevenZipBin() string {
+	for _, bin := range []string{"7zz", "7zzs", "7z"} {
+		if p, err := exec.LookPath(bin); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+func (s *Server) handleGetCacheStatus(w http.ResponseWriter, r *http.Request) {
+	dir := s.cacheDir()
+	var totalBytes int64
+	var fileCount int
+	_ = filepath.Walk(dir, func(_ string, info os.FileInfo, err error) error {
+		if err == nil && info != nil && !info.IsDir() {
+			totalBytes += info.Size()
+			fileCount++
+		}
+		return nil
+	})
+	bin := detectSevenZipBin()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sevenzip_available": bin != "",
+		"sevenzip_bin":       bin,
+		"cache_bytes":        totalBytes,
+		"cache_mb":           fmt.Sprintf("%.1f", float64(totalBytes)/(1024*1024)),
+		"cache_files":        fileCount,
+	})
+}
+
+func (s *Server) handleClearCache(w http.ResponseWriter, r *http.Request) {
+	dir := s.cacheDir()
+	entries, err := os.ReadDir(dir)
+	removed := 0
+	if err == nil {
+		for _, e := range entries {
+			if os.RemoveAll(filepath.Join(dir, e.Name())) == nil {
+				removed++
+			}
+		}
+	}
+	s.store.AppendLog(r.Context(), "extract", "info", fmt.Sprintf("已清理本地解压临时缓存（%d 项）", removed))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed})
+}
+
+// handleLocalExtract streams an archive from 115 via fixed 32KB buffer and runs single-threaded 7-Zip fallback, purging temp cache on exit.
+func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Pickcode string `json:"pickcode"`
+		FileName string `json:"file_name"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	req.Pickcode = strings.TrimSpace(req.Pickcode)
+	if req.Pickcode == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pickcode 不能为空"})
+		return
+	}
+	s.mu.RLock()
+	client := s.client
+	s.mu.RUnlock()
+	if client == nil {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
+		return
+	}
+	bin := detectSevenZipBin()
+	if bin == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "容器未检测到 7zz/7z 二进制，无法执行本地解压兜底"})
+		return
+	}
+
+	name := strings.TrimSpace(req.FileName)
+	if name == "" {
+		name = req.Pickcode + ".archive"
+	}
+	t, _ := s.store.CreateTask(r.Context(), storage.Task{
+		Kind:      "extract",
+		SourceURI: req.Pickcode,
+		Identity:  fmt.Sprintf("local_%d", time.Now().UnixNano()),
+		Title:     "本地 7z 兜底：" + name,
+		Status:    "running",
+		Stage:     "local_extract",
+		Detail:    "正在从 115 流式拉取并执行单线程本地解压...",
+	})
+	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已启动本地 7z 流式兜底解压：" + name})
+
+	go func(taskID int64, pickcode, fileName, explicitPwd, sevenBin string) {
+		defer func() { _ = recover() }()
+		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+
+		tmpDir := filepath.Join(s.cacheDir(), fmt.Sprintf("extract-%d", time.Now().UnixNano()))
+		_ = os.MkdirAll(tmpDir, 0o755)
+		// Immediately purge downloaded temp archive & staging directory when finished!
+		defer os.RemoveAll(tmpDir)
+
+		if err := s.gateway.Acquire(bgCtx, p115.P1ActiveTask); err != nil {
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", "限流中止："+err.Error())
+			return
+		}
+		dl, err := client.DownloadURL(bgCtx, pickcode)
+		if err != nil || dl.URL == "" {
+			errStr := "获取 115 直链失败"
+			if err != nil {
+				errStr += "：" + err.Error()
+			}
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", errStr)
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: errStr})
+			return
+		}
+
+		dlReq, err := http.NewRequestWithContext(bgCtx, http.MethodGet, dl.URL, nil)
+		if err != nil {
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			return
+		}
+		for k, v := range dl.Headers {
+			dlReq.Header.Set(k, v)
+		}
+		resp, err := (&http.Client{Timeout: 15 * time.Minute}).Do(dlReq)
+		if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", "流式下载原包失败")
+			return
+		}
+		localArchive := filepath.Join(tmpDir, filepath.Base(fileName))
+		outFile, err := os.Create(localArchive)
+		if err != nil {
+			resp.Body.Close()
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			return
+		}
+		buf := make([]byte, 32*1024)
+		_, copyErr := io.CopyBuffer(outFile, resp.Body, buf)
+		outFile.Close()
+		resp.Body.Close()
+		if copyErr != nil {
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", "写入临时缓存失败："+copyErr.Error())
+			return
+		}
+
+		unpackCfg := s.loadUnpackConfig(bgCtx)
+		pwds := make([]string, 0, len(unpackCfg.Passwords)+1)
+		if strings.TrimSpace(explicitPwd) != "" {
+			pwds = append(pwds, strings.TrimSpace(explicitPwd))
+		}
+		pwds = append(pwds, unpackCfg.Passwords...)
+
+		today := time.Now().Format("2006-01-02")
+		baseOut := filepath.Join(s.cfg.DataDir, "extracted")
+		if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
+			baseOut = filepath.Join(baseOut, today)
+		}
+		destDir := filepath.Join(baseOut, strings.TrimSuffix(filepath.Base(fileName), filepath.Ext(fileName)))
+		_ = os.MkdirAll(filepath.Dir(destDir), 0o755)
+
+		res, exErr := extract.NewEngine().Extract(bgCtx, extract.Options{
+			Binary:           sevenBin,
+			Source:           localArchive,
+			OutputDir:        destDir,
+			Passwords:        pwds,
+			MaxDictMB:        256,
+			SquashRoot:       unpackCfg.SquashRoot == nil || *unpackCfg.SquashRoot,
+			DisableRecursion: true,
+		})
+		if exErr != nil {
+			msg := "本地 7z 解压失败：" + exErr.Error()
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
+			s.store.AppendLog(bgCtx, "extract", "error", msg)
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
+			s.notifyEvent(bgCtx, "failed", "Loom 本地 7z 解压失败", fileName+"\n"+exErr.Error())
+			return
+		}
+
+		msg := fmt.Sprintf("本地 7z 解压完成（共 %d 个文件，已自动清理临时缓存），输出：%s", len(res.Files), res.OutputDir)
+		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
+		s.store.AppendLog(bgCtx, "extract", "info", msg)
+		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
+		s.notifyEvent(bgCtx, "done", "Loom 本地 7z 解压完成", msg)
+	}(t.ID, req.Pickcode, name, req.Password, bin)
+
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "task_id": t.ID})
+}
