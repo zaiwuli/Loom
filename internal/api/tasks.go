@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -263,6 +264,11 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "当前任务状态不允许取消"})
 		return
+	}
+	if fn, loaded := s.taskCancels.LoadAndDelete(id); loaded {
+		if cancelFn, ok := fn.(context.CancelFunc); ok {
+			cancelFn()
+		}
 	}
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: fmt.Sprintf("任务 #%d 已取消", id)})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

@@ -127,28 +127,100 @@ func TestLocalMonitorStabilityTracker(t *testing.T) {
 	freshMT := now.Add(-5 * time.Second)
 
 	// Zero-size file never triggers
-	if tr.observe("/media/a.zip", 0, oldMT, now, 45*time.Second) {
+	if tr.observe("/media/a.zip", 1, 0, oldMT, now, 45*time.Second) {
 		t.Fatal("zero-size file should not trigger")
 	}
 	// First observation never triggers
-	if tr.observe("/media/a.zip", 1024, oldMT, now, 45*time.Second) {
+	if tr.observe("/media/a.zip", 1, 1024, oldMT, now, 45*time.Second) {
 		t.Fatal("first observation should not trigger")
 	}
 	// Changing size resets stability counter
-	if tr.observe("/media/a.zip", 2048, oldMT, now, 45*time.Second) {
+	if tr.observe("/media/a.zip", 1, 2048, oldMT, now, 45*time.Second) {
 		t.Fatal("growing file should reset stability counter")
 	}
 	// Same size + old mtime on 2nd consecutive poll triggers once
-	if !tr.observe("/media/a.zip", 2048, oldMT, now, 45*time.Second) {
+	if !tr.observe("/media/a.zip", 1, 2048, oldMT, now, 45*time.Second) {
 		t.Fatal("expected stable file to trigger on 2nd consecutive poll")
 	}
 	// Already triggered file does not re-trigger
-	if tr.observe("/media/a.zip", 2048, oldMT, now, 45*time.Second) {
+	if tr.observe("/media/a.zip", 1, 2048, oldMT, now, 45*time.Second) {
 		t.Fatal("already triggered file should not trigger again")
 	}
 	// Too-fresh mtime (< minAge) does not trigger even on 2nd poll
-	_ = tr.observe("/media/b.zip", 4096, freshMT, now, 45*time.Second)
-	if tr.observe("/media/b.zip", 4096, freshMT, now, 45*time.Second) {
+	_ = tr.observe("/media/b.zip", 1, 4096, freshMT, now, 45*time.Second)
+	if tr.observe("/media/b.zip", 1, 4096, freshMT, now, 45*time.Second) {
 		t.Fatal("file newer than minAge should wait")
+	}
+}
+
+func TestSafeArchiveFolderName(t *testing.T) {
+	cases := map[string]string{
+		"/media/movie.part1.rar": "movie",
+		"/media/pack.7z.001":     "pack",
+		"/media/data.tar.gz":     "data",
+		"/media/demo.zip":        "demo",
+		".zip":                   "extracted",
+		"..":                     "extracted",
+		".":                      "extracted",
+	}
+	for in, want := range cases {
+		if got := safeArchiveFolderName(in); got != want {
+			t.Fatalf("safeArchiveFolderName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestHardSandboxBlocksSystemPathsAndSourcesBypass(t *testing.T) {
+	media := t.TempDir()
+	work := t.TempDir()
+	srv := newTestServer(t, media, work)
+
+	// 1. PUT /api/v1/settings/paths trying to point media_root to /etc must be rejected (400)
+	badPaths, _ := json.Marshal(map[string]any{
+		"local": map[string]any{"media_root": "/etc", "work_dir": work, "min_free_space_gb": 5},
+	})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/paths", bytes.NewReader(badPaths)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when pointing media_root to /etc, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. PUT /api/v1/settings/sources trying to bypass sandbox with /etc must be rejected (400)
+	badSrc, _ := json.Marshal(map[string]any{
+		"items": []map[string]any{{"kind": "local_dir", "name": "etc", "target": "/etc", "enabled": true}},
+	})
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodPut, "/api/v1/settings/sources", bytes.NewReader(badSrc)))
+	if rec2.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when putting /etc to /api/v1/settings/sources, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestLegacyPlaintextCookiePreservedOnPathsSave(t *testing.T) {
+	media := t.TempDir()
+	work := t.TempDir()
+	srv := newTestServer(t, media, work)
+	ctx := t.Context()
+
+	// Simulate legacy plaintext p115_config
+	if err := srv.store.SetJSON(ctx, "p115_config", P115Config{
+		Cookie:       "UID=legacy_1; CID=2; SEID=3",
+		CloudRootCID: "10",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv.reloadP115(ctx)
+
+	payload, _ := json.Marshal(map[string]any{
+		"p115":  map[string]any{"cloud_root_cid": "20"},
+		"local": map[string]any{"media_root": media, "work_dir": work, "min_free_space_gb": 5},
+	})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/paths", bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !srv.p115.HasCookie || srv.p115.CookieSealed == "" {
+		t.Fatalf("expected legacy plaintext cookie auto-sealed and preserved, got %+v", srv.p115)
 	}
 }

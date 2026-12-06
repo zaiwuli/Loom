@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -21,12 +22,15 @@ import (
 )
 
 const (
-	maxExtractScanItems      = 400
-	maxZipPeekEntries        = 500
-	localMonitorPollInterval = 90 * time.Second
-	localMonitorMinAge       = 45 * time.Second
-	localMonitorMaxTracked   = 5000
-	localMonitorMaxPerTick   = 2
+	maxExtractScanItems       = 400
+	maxCloudExtractScanDirs   = 40
+	maxZipPeekEntries         = 500
+	localMonitorPollInterval  = 90 * time.Second
+	localMonitorMinAge        = 45 * time.Second
+	localMonitorMaxTracked    = 5000
+	localMonitorMaxPersisted  = 2000
+	localMonitorMaxPerTick    = 2
+	localMonitorStoreKey      = "local_monitor_processed"
 )
 
 type ExtractScanItem struct {
@@ -35,6 +39,7 @@ type ExtractScanItem struct {
 	Name          string            `json:"name"`
 	RelPath       string            `json:"rel_path"`
 	Size          int64             `json:"size"`
+	FID           string            `json:"fid,omitempty"`
 	Pickcode      string            `json:"pickcode,omitempty"`
 	CID           string            `json:"cid,omitempty"`
 	LocalPath     string            `json:"local_path,omitempty"`
@@ -43,6 +48,38 @@ type ExtractScanItem struct {
 	Route         extract.RouteKind `json:"route"`
 	RouteReason   string            `json:"route_reason"`
 	CanPeekZip    bool              `json:"can_peek_zip"`
+}
+
+// safeArchiveFolderName strips compound archive suffixes (.part1.rar, .7z.001, .tar.gz, etc.)
+// and guarantees a safe, non-empty single path segment.
+func safeArchiveFolderName(raw string) string {
+	base := filepath.Base(strings.TrimSpace(raw))
+	if base == "" || base == "." || base == ".." {
+		return "extracted"
+	}
+	if m := rePartRar.FindStringSubmatch(base); len(m) == 3 {
+		base = m[1]
+	} else if m := reNumVol.FindStringSubmatch(base); len(m) == 3 {
+		base = m[1]
+	}
+	lower := strings.ToLower(base)
+	for _, compound := range []string{".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst"} {
+		if strings.HasSuffix(lower, compound) {
+			base = base[:len(base)-len(compound)]
+			break
+		}
+	}
+	if ext := filepath.Ext(base); ext != "" {
+		if ext == base {
+			return "extracted"
+		}
+		base = strings.TrimSuffix(base, ext)
+	}
+	base = strings.TrimSpace(strings.Trim(base, "."))
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, `/\`) {
+		return "extracted"
+	}
+	return base
 }
 
 func (s *Server) handleExtractScan(w http.ResponseWriter, r *http.Request) {
@@ -101,15 +138,21 @@ func (s *Server) handleExtractScanCloud(w http.ResponseWriter, r *http.Request, 
 	visited := map[string]bool{targetCID: true}
 	items := make([]ExtractScanItem, 0, 32)
 	truncated := false
+	dirsScanned := 0
 
 	for len(queue) > 0 && len(items) < maxExtractScanItems {
+		if dirsScanned >= maxCloudExtractScanDirs {
+			truncated = true
+			break
+		}
 		cur := queue[0]
 		queue = queue[1:]
+		dirsScanned++
 
 		var dirFiles []p115.CloudFile
 		offset := 0
 		for pageNum := 0; pageNum < 10; pageNum++ {
-			if err := s.gateway.Acquire(r.Context(), p115.P0Interactive); err != nil {
+			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
 				writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
 				return
 			}
@@ -170,6 +213,7 @@ func (s *Server) handleExtractScanCloud(w http.ResponseWriter, r *http.Request, 
 				Name:          f.Name,
 				RelPath:       relPath,
 				Size:          f.Size,
+				FID:           f.FID,
 				Pickcode:      f.Pickcode,
 				CID:           cur.cid,
 				VolumeCount:   volCount,
@@ -234,14 +278,14 @@ func (s *Server) handleExtractScanLocal(w http.ResponseWriter, r *http.Request, 
 	realTarget, matchedRoot, rootReal, err := resolveSafeLocalDir(rawTarget, roots)
 	if err != nil {
 		status := http.StatusForbidden
-		if strings.Contains(err.Error(), "不存在") || strings.Contains(err.Error(), "尚未挂载") {
+		if errors.Is(err, errPathNotMounted) {
 			status = http.StatusNotFound
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
 
-	items, truncated := scanLocalArchives(realTarget, matchedRoot.Path, rootReal, maxDepth)
+	items, truncated := scanLocalArchives(r.Context(), realTarget, matchedRoot.Path, rootReal, maxDepth)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mode":      "local",
 		"target":    rawTarget,
@@ -250,16 +294,22 @@ func (s *Server) handleExtractScanLocal(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
-func scanLocalArchives(realTarget, displayRoot, rootReal string, maxDepth int) ([]ExtractScanItem, bool) {
+func scanLocalArchives(ctx context.Context, realTarget, displayRoot, rootReal string, maxDepth int) ([]ExtractScanItem, bool) {
 	items := make([]ExtractScanItem, 0, 32)
 	truncated := false
 	baseDepth := strings.Count(filepath.Clean(realTarget), string(os.PathSeparator))
+	visitedEntries := 0
+	const maxWalkEntries = 20000
 
 	_ = filepath.WalkDir(realTarget, func(path string, d fs.DirEntry, walkErr error) error {
+		if ctx != nil && ctx.Err() != nil {
+			return filepath.SkipAll
+		}
 		if walkErr != nil {
 			return nil
 		}
-		if len(items) >= maxExtractScanItems {
+		visitedEntries++
+		if visitedEntries > maxWalkEntries || len(items) >= maxExtractScanItems {
 			truncated = true
 			return filepath.SkipAll
 		}
@@ -277,7 +327,6 @@ func scanLocalArchives(realTarget, displayRoot, rootReal string, maxDepth int) (
 			}
 			return nil
 		}
-		// Reject symlinks escaping rootReal
 		realFile, err := filepath.EvalSymlinks(path)
 		if err != nil || !isWithinRealRoot(realFile, rootReal) {
 			return nil
@@ -348,11 +397,19 @@ func (s *Server) handleExtractPeek(w http.ResponseWriter, r *http.Request) {
 
 	var entries []extract.ZipEntry
 	var fileName string
+	totalEntries := 0
+	encryptedCount := 0
+	nonUTF8Count := 0
+	truncated := false
 
 	if mode == "local" {
 		realFile, err := s.resolveSafeLocalFile(r.Context(), req.LocalPath)
 		if err != nil {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+			status := http.StatusForbidden
+			if errors.Is(err, errPathNotMounted) {
+				status = http.StatusNotFound
+			}
+			writeJSON(w, status, map[string]any{"error": err.Error()})
 			return
 		}
 		fileName = filepath.Base(realFile)
@@ -362,16 +419,32 @@ func (s *Server) handleExtractPeek(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer zr.Close()
-		entries = make([]extract.ZipEntry, 0, len(zr.File))
+		capSize := len(zr.File)
+		if capSize > maxZipPeekEntries {
+			capSize = maxZipPeekEntries
+		}
+		entries = make([]extract.ZipEntry, 0, capSize)
+		totalEntries = len(zr.File)
 		for _, f := range zr.File {
-			entries = append(entries, extract.ZipEntry{
-				Name:             f.Name,
-				UncompressedSize: f.UncompressedSize64,
-				CompressedSize:   f.CompressedSize64,
-				IsDir:            f.FileInfo().IsDir(),
-				Encrypted:        (f.Flags & 0x1) != 0,
-				NonUTF8:          f.NonUTF8,
-			})
+			enc := (f.Flags & 0x1) != 0
+			if enc {
+				encryptedCount++
+			}
+			if f.NonUTF8 {
+				nonUTF8Count++
+			}
+			if len(entries) < maxZipPeekEntries {
+				entries = append(entries, extract.ZipEntry{
+					Name:             f.Name,
+					UncompressedSize: f.UncompressedSize64,
+					CompressedSize:   f.CompressedSize64,
+					IsDir:            f.FileInfo().IsDir(),
+					Encrypted:        enc,
+					NonUTF8:          f.NonUTF8,
+				})
+			} else {
+				truncated = true
+			}
 		}
 	} else {
 		pickcode := strings.TrimSpace(req.Pickcode)
@@ -409,29 +482,26 @@ func (s *Server) handleExtractPeek(w http.ResponseWriter, r *http.Request) {
 		}
 		peekCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
-		var peekErr error
-		entries, peekErr = extract.PeekRemoteZip(peekCtx, &http.Client{Timeout: 25 * time.Second}, dl.URL, hdr)
+		rawEntries, peekErr := extract.PeekRemoteZip(peekCtx, s.httpClient, dl.URL, hdr)
 		if peekErr != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "HTTP Range 远程读取 ZIP 目录失败：" + peekErr.Error()})
 			return
 		}
-	}
-
-	encryptedCount := 0
-	nonUTF8Count := 0
-	for _, e := range entries {
-		if e.Encrypted {
-			encryptedCount++
+		totalEntries = len(rawEntries)
+		for _, e := range rawEntries {
+			if e.Encrypted {
+				encryptedCount++
+			}
+			if e.NonUTF8 {
+				nonUTF8Count++
+			}
 		}
-		if e.NonUTF8 {
-			nonUTF8Count++
+		if len(rawEntries) > maxZipPeekEntries {
+			entries = rawEntries[:maxZipPeekEntries]
+			truncated = true
+		} else {
+			entries = rawEntries
 		}
-	}
-	totalEntries := len(entries)
-	truncated := false
-	if len(entries) > maxZipPeekEntries {
-		entries = entries[:maxZipPeekEntries]
-		truncated = true
 	}
 
 	unpackCfg := s.loadUnpackConfig(r.Context())
@@ -464,11 +534,11 @@ func (s *Server) handleExtractPeek(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) resolveSafeLocalFile(ctx context.Context, rawPath string) (string, error) {
 	if strings.ContainsRune(rawPath, 0) {
-		return "", fmt.Errorf("路径包含非法字符")
+		return "", fmt.Errorf("%w: 包含非法字符", errPathForbidden)
 	}
 	cleaned := filepath.Clean(strings.TrimSpace(rawPath))
 	if !filepath.IsAbs(cleaned) || cleaned == "/" {
-		return "", fmt.Errorf("仅允许访问已挂载根目录内的绝对文件路径")
+		return "", errPathForbidden
 	}
 	roots := s.allowedLocalRoots(ctx)
 	lexicalOK := false
@@ -479,11 +549,14 @@ func (s *Server) resolveSafeLocalFile(ctx context.Context, rawPath string) (stri
 		}
 	}
 	if !lexicalOK {
-		return "", fmt.Errorf("路径越界：仅允许操作已配置的 NAS 挂载目录内的文件")
+		return "", errPathForbidden
 	}
 	resolved, err := filepath.EvalSymlinks(cleaned)
 	if err != nil {
-		return "", fmt.Errorf("文件不存在或无法访问：%v", err)
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("%w：%s", errPathNotMounted, cleaned)
+		}
+		return "", fmt.Errorf("文件无法访问：%v", err)
 	}
 	info, err := os.Stat(resolved)
 	if err != nil || info.IsDir() {
@@ -498,7 +571,7 @@ func (s *Server) resolveSafeLocalFile(ctx context.Context, rawPath string) (stri
 			return resolved, nil
 		}
 	}
-	return "", fmt.Errorf("路径越界：符号链接指向允许目录之外")
+	return "", errPathForbidden
 }
 
 func (s *Server) handleExtractLocalPath(w http.ResponseWriter, r *http.Request) {
@@ -511,7 +584,7 @@ func (s *Server) handleExtractLocalPath(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	taskID, statusCode, err := s.submitLocalPathExtract(r.Context(), req.LocalPath, req.Password, req.OutputDir, "manual")
+	taskID, statusCode, err := s.submitLocalPathExtract(r.Context(), req.LocalPath, req.Password, req.OutputDir, "manual", "", nil)
 	if err != nil {
 		writeJSON(w, statusCode, map[string]any{"error": err.Error()})
 		return
@@ -519,9 +592,12 @@ func (s *Server) handleExtractLocalPath(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "task_id": taskID})
 }
 
-func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPwd, customOutDir, trigger string) (int64, int, error) {
+func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPwd, customOutDir, trigger, monitorFingerprint string, onDone func(success bool)) (int64, int, error) {
 	realFile, err := s.resolveSafeLocalFile(ctx, rawPath)
 	if err != nil {
+		if errors.Is(err, errPathNotMounted) {
+			return 0, http.StatusNotFound, err
+		}
 		return 0, http.StatusForbidden, err
 	}
 	vs := extract.InspectVolume(realFile)
@@ -548,6 +624,12 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		validatedOut = outReal
 	}
 
+	select {
+	case s.localExtractSem <- struct{}{}:
+	default:
+		return 0, http.StatusTooManyRequests, fmt.Errorf("本地 7-Zip 解压队列已满，请等待当前任务完成后再试")
+	}
+
 	baseName := filepath.Base(realFile)
 	prefix := "NAS 本地解压："
 	if trigger == "monitor" {
@@ -563,26 +645,64 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		Detail:    "已加入本地 7zz 单并发队列，等待执行...",
 	})
 	if err != nil {
+		<-s.localExtractSem
 		return 0, http.StatusInternalServerError, err
 	}
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交 " + prefix + baseName})
 
-	go func(taskID int64, srcFile, pwd, outOverride, sevenBin string) {
-		defer func() { _ = recover() }()
+	go func(taskID int64, origRawPath, pwd, outOverride, sevenBin, fp string, doneCb func(bool)) {
+		succeeded := false
+		defer func() {
+			<-s.localExtractSem
+			if doneCb != nil {
+				doneCb(succeeded)
+			}
+			_ = recover()
+		}()
+
+		parentCtx := s.bgCtx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		bgCtx, cancel := context.WithTimeout(parentCtx, 30*time.Minute)
+		s.taskCancels.Store(taskID, cancel)
+		defer func() {
+			s.taskCancels.Delete(taskID)
+			cancel()
+		}()
+
 		s.localExtractMu.Lock()
 		defer s.localExtractMu.Unlock()
+		if bgCtx.Err() != nil {
+			return
+		}
 
-		bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
+		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"queued"}, "running", "local_extract", "正在复验路径与空间并调用本地 7zz 解压...")
+		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "开始本地 7zz 解压：" + filepath.Base(origRawPath)})
 
-		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"queued"}, "running", "local_extract", "正在检查空间并调用本地 7zz 解压...")
-		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "开始本地 7zz 解压：" + filepath.Base(srcFile)})
+		// Re-verify path & symlink boundary after acquiring lock (closes TOCTOU window).
+		srcFile, verifyErr := s.resolveSafeLocalFile(bgCtx, origRawPath)
+		if verifyErr != nil {
+			msg := "路径安全复验失败：" + verifyErr.Error()
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
+			s.store.AppendLog(bgCtx, "extract", "error", msg)
+			return
+		}
+
+		// Compute archive total size across all volume members for disk-space reserve.
+		var archiveBytes uint64
+		curVS := extract.InspectVolume(srcFile)
+		for _, m := range curVS.Members {
+			if st, err := os.Stat(m); err == nil && st.Size() > 0 {
+				archiveBytes += uint64(st.Size())
+			}
+		}
 
 		baseOut := outOverride
 		if baseOut == "" {
 			baseOut = s.effectiveLocalExtractBaseDir(bgCtx)
 		}
-		if err := s.checkStagingFreeSpace(bgCtx, baseOut); err != nil {
+		if err := s.checkFreeSpaceWithReserve(bgCtx, baseOut, archiveBytes, "本地解压输出盘"); err != nil {
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
 			s.store.AppendLog(bgCtx, "extract", "error", err.Error())
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: err.Error()})
@@ -600,8 +720,7 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
 			targetParent = filepath.Join(baseOut, time.Now().Format("2006-01-02"))
 		}
-		folderName := strings.TrimSuffix(filepath.Base(srcFile), filepath.Ext(srcFile))
-		destDir := filepath.Join(targetParent, folderName)
+		destDir := filepath.Join(targetParent, safeArchiveFolderName(srcFile))
 		_ = os.MkdirAll(filepath.Dir(destDir), 0o755)
 
 		res, exErr := extract.NewEngine().Extract(bgCtx, extract.Options{
@@ -622,41 +741,53 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 			return
 		}
 
-		// Optional OCR cover hint when loom-ocr is enabled (best-effort, never fails extraction)
-		ocrNote := s.tryOCRSampleOnExtracted(bgCtx, res.Files)
+		succeeded = true
+		if fp != "" {
+			s.markLocalMonitorProcessed(bgCtx, fp)
+		}
+
+		// Optional OCR cover hint when loom-ocr is enabled (best-effort, joins OutputPath safely).
+		ocrNote := s.tryOCRSampleOnExtracted(bgCtx, res.OutputPath, res.Files)
 		msg := fmt.Sprintf("NAS 本地 7zz 解压完成（共 %d 个文件），输出：%s%s", len(res.Files), res.OutputPath, ocrNote)
 		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
 		s.notifyEvent(bgCtx, "done", "Loom 本地解压完成", msg)
-	}(t.ID, realFile, explicitPwd, validatedOut, bin)
+	}(t.ID, rawPath, explicitPwd, validatedOut, bin, monitorFingerprint, onDone)
 
 	return t.ID, http.StatusAccepted, nil
 }
 
-func (s *Server) tryOCRSampleOnExtracted(ctx context.Context, files []extract.ExtractedFile) string {
+func (s *Server) tryOCRSampleOnExtracted(ctx context.Context, outputPath string, files []extract.ExtractedFile) string {
 	s.mu.RLock()
 	oc := s.ocrClient
 	s.mu.RUnlock()
-	if oc == nil || !oc.Enabled() {
+	if oc == nil || !oc.Enabled() || strings.TrimSpace(outputPath) == "" {
 		return ""
 	}
+	outReal, err := filepath.EvalSymlinks(outputPath)
+	if err != nil {
+		outReal = filepath.Clean(outputPath)
+	}
 	for _, ef := range files {
-		f := ef.Path
-		ext := strings.ToLower(filepath.Ext(f))
+		full := filepath.Join(outReal, filepath.FromSlash(ef.Path))
+		if !isWithinRealRoot(filepath.Clean(full), outReal) {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(full))
 		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
 			continue
 		}
-		info, err := os.Stat(f)
+		info, err := os.Stat(full)
 		if err != nil || info.Size() <= 0 || info.Size() > 4*1024*1024 {
 			continue
 		}
-		raw, err := os.ReadFile(f)
+		raw, err := os.ReadFile(full)
 		if err != nil {
 			continue
 		}
 		ocrCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		res, err := oc.Recognize(ocrCtx, filepath.Base(f), raw)
+		res, err := oc.Recognize(ocrCtx, filepath.Base(full), raw)
 		cancel()
 		if err == nil && strings.TrimSpace(res.Text) != "" {
 			snippet := strings.TrimSpace(res.Text)
@@ -670,12 +801,65 @@ func (s *Server) tryOCRSampleOnExtracted(ctx context.Context, files []extract.Ex
 	return ""
 }
 
-// localStabilityEntry tracks size/mtime across low-frequency polls to prevent triggering on in-progress downloads (CloudDrive2 / SMB safe).
+// Persistent processed-fingerprint helpers prevent re-extracting old archives after container restart.
+func (s *Server) loadLocalMonitorProcessed(ctx context.Context) map[string]int64 {
+	out := make(map[string]int64)
+	_, _ = s.store.GetJSON(ctx, localMonitorStoreKey, &out)
+	return out
+}
+
+func (s *Server) markLocalMonitorProcessed(ctx context.Context, fp string) {
+	if fp == "" {
+		return
+	}
+	m := s.loadLocalMonitorProcessed(ctx)
+	m[fp] = time.Now().Unix()
+	// Prune oldest entries if over cap instead of wiping everything.
+	if len(m) > localMonitorMaxPersisted {
+		type kv struct {
+			k string
+			v int64
+		}
+		list := make([]kv, 0, len(m))
+		for k, v := range m {
+			list = append(list, kv{k: k, v: v})
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].v < list[j].v })
+		drop := len(list) - localMonitorMaxPersisted
+		for i := 0; i < drop; i++ {
+			delete(m, list[i].k)
+		}
+	}
+	_ = s.store.SetJSON(ctx, localMonitorStoreKey, m)
+}
+
+func hasInProgressTempSibling(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		lower := strings.ToLower(e.Name())
+		for _, suffix := range []string{".part", ".tmp", ".crdownload", ".!qb", ".aria2", ".downloading"} {
+			if strings.HasSuffix(lower, suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// localStabilityEntry tracks aggregate (volCount, totalSize, maxModTime) across low-frequency polls.
 type localStabilityEntry struct {
+	volCount   int
 	size       int64
 	modTime    int64
 	stableHits int
-	triggered  bool
+	inFlight   bool
+	lastSeen   int64
 }
 
 type localMonitorTracker struct {
@@ -687,39 +871,55 @@ func newLocalMonitorTracker() *localMonitorTracker {
 	return &localMonitorTracker{entries: make(map[string]*localStabilityEntry)}
 }
 
-// observe returns true only when a file has non-zero size, is older than minAge,
-// and kept identical size+modTime across >= 2 consecutive polls without having been triggered before.
-func (tr *localMonitorTracker) observe(path string, size int64, modTime time.Time, now time.Time, minAge time.Duration) bool {
-	if size <= 0 {
+// observe returns true only when an archive (or full split-volume set) has non-zero size,
+// is older than minAge, and kept identical (volCount, totalSize, maxModTime) across >= 2 consecutive polls.
+func (tr *localMonitorTracker) observe(path string, volCount int, size int64, modTime time.Time, now time.Time, minAge time.Duration) bool {
+	if size <= 0 || volCount <= 0 {
 		return false
 	}
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	if len(tr.entries) >= localMonitorMaxTracked {
-		clear(tr.entries)
+		// Evict only oldest non-inFlight entries instead of clearing all state.
+		for k, v := range tr.entries {
+			if !v.inFlight && now.Unix()-v.lastSeen > 3600 {
+				delete(tr.entries, k)
+			}
+		}
 	}
 	mt := modTime.UnixNano()
 	cur, ok := tr.entries[path]
 	if !ok {
-		tr.entries[path] = &localStabilityEntry{size: size, modTime: mt, stableHits: 1}
+		tr.entries[path] = &localStabilityEntry{volCount: volCount, size: size, modTime: mt, stableHits: 1, lastSeen: now.Unix()}
 		return false
 	}
-	if cur.size != size || cur.modTime != mt {
+	cur.lastSeen = now.Unix()
+	if cur.volCount != volCount || cur.size != size || cur.modTime != mt {
+		cur.volCount = volCount
 		cur.size = size
 		cur.modTime = mt
 		cur.stableHits = 1
-		cur.triggered = false
+		cur.inFlight = false
 		return false
 	}
-	if cur.triggered {
+	if cur.inFlight {
 		return false
 	}
 	cur.stableHits++
 	if cur.stableHits >= 2 && now.Sub(modTime) >= minAge {
-		cur.triggered = true
+		cur.inFlight = true
 		return true
 	}
 	return false
+}
+
+func (tr *localMonitorTracker) resetInFlight(path string) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if cur, ok := tr.entries[path]; ok {
+		cur.inFlight = false
+		cur.stableHits = 0
+	}
 }
 
 func (s *Server) startLocalMonitor(ctx context.Context) {
@@ -747,6 +947,7 @@ func (s *Server) pollLocalMonitoredDirs(ctx context.Context, tracker *localMonit
 		return
 	}
 	roots := s.allowedLocalRoots(ctx)
+	processed := s.loadLocalMonitorProcessed(ctx)
 	now := time.Now()
 	triggeredCount := 0
 
@@ -758,7 +959,7 @@ func (s *Server) pollLocalMonitoredDirs(ctx context.Context, tracker *localMonit
 		if err != nil {
 			continue
 		}
-		items, _ := scanLocalArchives(realDir, matchedRoot.Path, rootReal, 3)
+		items, _ := scanLocalArchives(ctx, realDir, matchedRoot.Path, rootReal, 3)
 		for _, it := range items {
 			if it.Route != extract.RouteLocal7zz || it.LocalPath == "" {
 				continue
@@ -767,16 +968,50 @@ func (s *Server) pollLocalMonitoredDirs(ctx context.Context, tracker *localMonit
 			if err != nil {
 				continue
 			}
-			info, err := os.Stat(realFile)
-			if err != nil || info.IsDir() {
+			if hasInProgressTempSibling(filepath.Dir(realFile)) {
 				continue
 			}
-			if tracker.observe(realFile, info.Size(), info.ModTime(), now, localMonitorMinAge) {
-				if _, _, subErr := s.submitLocalPathExtract(ctx, it.LocalPath, "", "", "monitor"); subErr == nil {
+			vs := extract.InspectVolume(realFile)
+			if !vs.IsArchive || !vs.IsPrimary || !vs.Complete || len(vs.Members) == 0 {
+				continue
+			}
+			var totalSize int64
+			var maxMod time.Time
+			memberOK := true
+			for _, m := range vs.Members {
+				info, stErr := os.Stat(m)
+				if stErr != nil || info.IsDir() || info.Size() <= 0 {
+					memberOK = false
+					break
+				}
+				totalSize += info.Size()
+				if info.ModTime().After(maxMod) {
+					maxMod = info.ModTime()
+				}
+			}
+			if !memberOK {
+				continue
+			}
+
+			fp := fmt.Sprintf("%s|%d|%d|%d", realFile, len(vs.Members), totalSize, maxMod.Unix())
+			if _, alreadyDone := processed[fp]; alreadyDone {
+				continue
+			}
+
+			if tracker.observe(realFile, len(vs.Members), totalSize, maxMod, now, localMonitorMinAge) {
+				fileCopy := realFile
+				_, _, subErr := s.submitLocalPathExtract(ctx, it.LocalPath, "", "", "monitor", fp, func(success bool) {
+					if !success {
+						tracker.resetInFlight(fileCopy)
+					}
+				})
+				if subErr == nil {
 					triggeredCount++
 					if triggeredCount >= localMonitorMaxPerTick {
 						return
 					}
+				} else {
+					tracker.resetInFlight(fileCopy)
 				}
 			}
 		}

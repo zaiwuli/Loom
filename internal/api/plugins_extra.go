@@ -98,6 +98,13 @@ func (s *Server) handlePutSources(w http.ResponseWriter, r *http.Request) {
 		}
 		if it.Kind != "local_dir" {
 			it.Kind = "cloud_115"
+		} else {
+			cleanedTarget, vErr := s.validateLocalSourcePath(target)
+			if vErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": vErr.Error()})
+				return
+			}
+			target = cleanedTarget
 		}
 		if strings.TrimSpace(it.Name) == "" {
 			it.Name = target

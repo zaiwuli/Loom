@@ -62,6 +62,9 @@ type Server struct {
 	ocrClient        *ocr.Client
 	cloudExtractMu   sync.Mutex
 	localExtractMu   sync.Mutex
+	localExtractSem  chan struct{}
+	taskCancels      sync.Map
+	httpClient       *http.Client
 	workbenchExecMu  sync.Mutex
 	barkWin          barkWindowState
 	idemp            idempCache
@@ -77,8 +80,10 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 		gov:       p115.NewGovernor(0),
 		bgCtx:     context.Background(),
 		distFS:    distFS,
-		startedAt: time.Now(),
-		mux:       http.NewServeMux(),
+		startedAt:       time.Now(),
+		localExtractSem: make(chan struct{}, 20),
+		httpClient:      &http.Client{Timeout: 30 * time.Second},
+		mux:             http.NewServeMux(),
 	}
 	s.reloadP115(context.Background())
 	s.reloadOCR(context.Background())
@@ -139,6 +144,13 @@ func (s *Server) reloadP115(ctx context.Context) {
 			}
 		} else if strings.TrimSpace(pc.Cookie) != "" {
 			plainCookie = strings.TrimSpace(pc.Cookie)
+			// Auto-migrate legacy plaintext cookie to AES-256-GCM sealed storage.
+			if sealed, sealErr := s.store.SealString(plainCookie); sealErr == nil {
+				pc.CookieSealed = sealed
+				pc.Cookie = ""
+				pc.HasCookie = true
+				_ = s.store.SetJSON(ctx, "p115_config", pc)
+			}
 		}
 		pc.Cookie = ""
 		pc.HasCookie = plainCookie != ""
@@ -581,8 +593,10 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 						pathParts = append(pathParts, seg.Name)
 					}
 				}
-			} else if parts, err := c.DirectoryPath(r.Context(), cid); err == nil {
-				pathParts = parts
+			} else if s.gateway.Acquire(r.Context(), p115.P0Interactive) == nil {
+				if parts, err := c.DirectoryPath(r.Context(), cid); err == nil {
+					pathParts = parts
+				}
 			}
 		}
 	}
