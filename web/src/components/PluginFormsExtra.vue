@@ -41,7 +41,7 @@ const tg = ref({ enabled: false, bot_token: '', has_token: false, chat_id: '', a
 const wh = ref({ enabled: false, preset: 'bark', url: '', secret: '', has_secret: false, notify_done: true, notify_failed: true, notify_archive: true })
 
 // 9. Bark Trigger
-const bark = ref({ enabled: false, device_key: '', window_sec: 90, scan_cid: '', scan_name: '', auto_extract: true, forward_url: '' })
+const bark = ref({ enabled: false, device_key: '', window_sec: 90, scan_cid: '', scan_name: '', bark_prefix: '', auto_extract: true, forward_url: '' })
 const barkMeta = ref({ active_signals: 0, last_signal_at: 0, last_summary: '' })
 
 // 10. API Tokens
@@ -655,9 +655,13 @@ defineExpose({ save, saving })
         <div v-if="bark.scan_name" class="text-xs text-ink-muted mt-1">当前目录：{{ bark.scan_name }}</div>
       </div>
     </div>
+    <div>
+      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">Bark 路径前缀（留空保存时自动按所选目录反查 115 真实路径；未命中前缀的通知将跳过防风控）</label>
+      <input v-model="bark.bark_prefix" placeholder="例如 /离线下载 或 /115/离线下载（留空自动填充）" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+    </div>
     <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
       <ToggleSwitch v-model="bark.auto_extract" />
-      <span>窗口到期扫描发现压缩包时，自动提交 115 云端解压到「解压输出/YYYY-MM-DD/」</span>
+      <span>窗口到期定向刷新发现压缩包时，自动提交 115 云端解压到「解压输出/YYYY-MM-DD/」</span>
     </label>
     <div>
       <label class="block text-xs font-semibold text-ink-secondary mb-1.5">透传转发至真实 Bark 地址（可选，收到后同步转发到你手机）</label>
