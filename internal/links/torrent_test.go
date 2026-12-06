@@ -28,3 +28,16 @@ func TestTorrentToMagnetInvalid(t *testing.T) {
 		t.Fatal("expected error for invalid torrent")
 	}
 }
+
+func TestTorrentBencodeDepthLimit(t *testing.T) {
+	deep := make([]byte, 0, 400)
+	for i := 0; i < 150; i++ {
+		deep = append(deep, 'l')
+	}
+	for i := 0; i < 150; i++ {
+		deep = append(deep, 'e')
+	}
+	if _, _, _, err := TorrentToMagnet(deep); err == nil {
+		t.Fatal("expected error for deeply nested bencode, got nil")
+	}
+}

@@ -98,6 +98,13 @@ func (s *Server) handlePutSources(w http.ResponseWriter, r *http.Request) {
 		}
 		if it.Kind != "local_dir" {
 			it.Kind = "cloud_115"
+		} else {
+			cleanedTarget, vErr := s.validateLocalSourcePath(target)
+			if vErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": vErr.Error()})
+				return
+			}
+			target = cleanedTarget
 		}
 		if strings.TrimSpace(it.Name) == "" {
 			it.Name = target
@@ -222,12 +229,15 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	_, oldToken := s.loadTelegramConfig(r.Context())
-	tokenToSave := oldToken
-	if t := strings.TrimSpace(req.BotToken); t != "" {
-		tokenToSave = t
-	}
+	oldCfg, oldToken := s.loadTelegramConfig(r.Context())
 	apiBase, baseErr := validateHTTPURL(req.APIBase)
+	tokenToSave := oldToken
+	if strings.TrimSpace(req.BotToken) != "" {
+		tokenToSave = strings.TrimSpace(req.BotToken)
+	} else if !sameURLHost(oldCfg.APIBase, apiBase) {
+		// Changing Telegram API base host invalidates old sealed token to prevent credential exfiltration.
+		tokenToSave = ""
+	}
 	if baseErr != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Telegram 反代地址无效：" + baseErr.Error()})
 		return
@@ -287,7 +297,8 @@ func (s *Server) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != http.StatusOK {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("Telegram 返回 HTTP %d：%s", resp.StatusCode, string(body))})
+		_ = body
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("Telegram 返回 HTTP %d（请检查 Bot Token、Chat ID 或反代配置）", resp.StatusCode)})
 		return
 	}
 	s.store.AppendLog(r.Context(), "notify", "info", "Telegram 测试通知发送成功")
@@ -320,16 +331,19 @@ func (s *Server) handlePutWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	_, oldSecret := s.loadWebhookConfig(r.Context())
+	oldWhCfg, oldSecret := s.loadWebhookConfig(r.Context())
+	cleanURL, urlErr := validateHTTPURL(req.URL)
 	sec := oldSecret
 	if t := strings.TrimSpace(req.Secret); t != "" {
 		sec = t
+	} else if !sameURLHost(oldWhCfg.URL, cleanURL) {
+		// Changing Webhook host invalidates old sealed secret to prevent credential exfiltration.
+		sec = ""
 	}
 	preset := req.Preset
 	if preset != "bark" && preset != "wecom" && preset != "feishu" && preset != "custom" {
 		preset = "bark"
 	}
-	cleanURL, urlErr := validateHTTPURL(req.URL)
 	if urlErr != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": urlErr.Error()})
 		return
@@ -555,4 +569,17 @@ func buildProxyHTTPClient(proxyRaw string, timeout time.Duration) *http.Client {
 		}
 	}
 	return hc
+}
+
+func sameURLHost(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == b {
+		return true
+	}
+	ua, ea := url.Parse(a)
+	ub, eb := url.Parse(b)
+	if ea != nil || eb != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Host, ub.Host)
 }

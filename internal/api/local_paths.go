@@ -22,6 +22,11 @@ const (
 	maxLocalFolderEntries = 500
 )
 
+var (
+	errPathForbidden  = errors.New("路径越界：仅允许访问已配置的 NAS 挂载根目录下的路径")
+	errPathNotMounted = errors.New("目录不存在或尚未挂载")
+)
+
 type LocalPathsConfig struct {
 	MediaRoot      string `json:"media_root"`
 	WorkDir        string `json:"work_dir"`
@@ -63,18 +68,26 @@ type LocalRootOption struct {
 	Exists bool   `json:"exists"`
 }
 
-func (s *Server) defaultLocalPathsConfig() LocalPathsConfig {
+func (s *Server) hardMediaRoot() string {
 	media := strings.TrimSpace(s.cfg.MediaRoot)
 	if media == "" {
 		media = "/media"
 	}
+	return filepath.Clean(media)
+}
+
+func (s *Server) hardWorkDir() string {
 	work := strings.TrimSpace(s.cfg.WorkDir)
 	if work == "" {
 		work = "/work"
 	}
+	return filepath.Clean(work)
+}
+
+func (s *Server) defaultLocalPathsConfig() LocalPathsConfig {
 	return LocalPathsConfig{
-		MediaRoot:      filepath.Clean(media),
-		WorkDir:        filepath.Clean(work),
+		MediaRoot:      s.hardMediaRoot(),
+		WorkDir:        s.hardWorkDir(),
 		ExtractOutput:  "",
 		MinFreeSpaceGB: defaultMinFreeSpaceGB,
 	}
@@ -83,18 +96,20 @@ func (s *Server) defaultLocalPathsConfig() LocalPathsConfig {
 func (s *Server) loadLocalPathsConfig(ctx context.Context) LocalPathsConfig {
 	cfg := s.defaultLocalPathsConfig()
 	if ok, err := s.store.GetJSON(ctx, "local_paths_config", &cfg); err == nil && ok {
-		if strings.TrimSpace(cfg.MediaRoot) == "" {
-			cfg.MediaRoot = s.defaultLocalPathsConfig().MediaRoot
+		if cleaned, err := s.validateWithinHardRoot("NAS 媒体总目录", cfg.MediaRoot, s.hardMediaRoot(), false); err == nil {
+			cfg.MediaRoot = cleaned
 		} else {
-			cfg.MediaRoot = filepath.Clean(strings.TrimSpace(cfg.MediaRoot))
+			cfg.MediaRoot = s.hardMediaRoot()
 		}
-		if strings.TrimSpace(cfg.WorkDir) == "" {
-			cfg.WorkDir = s.defaultLocalPathsConfig().WorkDir
+		if cleaned, err := s.validateWithinHardRoot("本地 7-Zip 暂存盘", cfg.WorkDir, s.hardWorkDir(), false); err == nil {
+			cfg.WorkDir = cleaned
 		} else {
-			cfg.WorkDir = filepath.Clean(strings.TrimSpace(cfg.WorkDir))
+			cfg.WorkDir = s.hardWorkDir()
 		}
-		if strings.TrimSpace(cfg.ExtractOutput) != "" {
-			cfg.ExtractOutput = filepath.Clean(strings.TrimSpace(cfg.ExtractOutput))
+		if cleaned, err := s.validateWithinHardRoot("本地解压输出目录", cfg.ExtractOutput, s.hardMediaRoot(), true); err == nil {
+			cfg.ExtractOutput = cleaned
+		} else {
+			cfg.ExtractOutput = ""
 		}
 	}
 	if cfg.MinFreeSpaceGB <= 0 {
@@ -106,7 +121,53 @@ func (s *Server) loadLocalPathsConfig(ctx context.Context) LocalPathsConfig {
 	return cfg
 }
 
-func validateLocalRootPath(label, raw string, allowEmpty bool) (string, error) {
+func isForbiddenSystemPath(cleaned, dataDir string) bool {
+	if cleaned == "/" {
+		return true
+	}
+	if dataDir != "" {
+		cd := filepath.Clean(dataDir)
+		if cd != "/" && isWithinRealRoot(cleaned, cd) {
+			return true
+		}
+	}
+	for _, sysDir := range []string{"/etc", "/proc", "/sys", "/dev", "/root", "/bin", "/sbin", "/usr", "/lib", "/var"} {
+		if isWithinRealRoot(cleaned, sysDir) {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyAncestorWithinHardRoot resolves symlinks on the deepest existing ancestor of cleaned
+// and ensures it stays inside the resolved hardRoot (prevents symlink escape via config).
+func verifyAncestorWithinHardRoot(cleaned, hardRoot string) error {
+	hardClean := filepath.Clean(hardRoot)
+	hardReal, err := filepath.EvalSymlinks(hardClean)
+	if err != nil {
+		hardReal = hardClean
+	}
+	cur := cleaned
+	for {
+		if _, stErr := os.Lstat(cur); stErr == nil {
+			resolved, evErr := filepath.EvalSymlinks(cur)
+			if evErr != nil {
+				return fmt.Errorf("无法解析符号链接：%v", evErr)
+			}
+			if !isWithinRealRoot(resolved, hardReal) {
+				return fmt.Errorf("符号链接越界：真实路径不在挂载根 %s 内", hardClean)
+			}
+			return nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur || parent == "/" {
+			return nil
+		}
+		cur = parent
+	}
+}
+
+func (s *Server) validateWithinHardRoot(label, raw, hardRoot string, allowEmpty bool) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		if allowEmpty {
@@ -118,25 +179,65 @@ func validateLocalRootPath(label, raw string, allowEmpty bool) (string, error) {
 		return "", fmt.Errorf("%s包含非法字符", label)
 	}
 	if !filepath.IsAbs(trimmed) {
-		return "", fmt.Errorf("%s必须是容器内绝对路径（例如 /media 或 /work）", label)
+		return "", fmt.Errorf("%s必须是容器内绝对路径（例如 %s）", label, hardRoot)
 	}
 	cleaned := filepath.Clean(trimmed)
 	if cleaned == "/" {
-		return "", fmt.Errorf("%s不能设置为容器根目录 /，请使用子目录（如 /media 或 /work）", label)
+		return "", fmt.Errorf("%s不能设置为容器根目录 /", label)
+	}
+	if isForbiddenSystemPath(cleaned, s.cfg.DataDir) && !isWithinRealRoot(cleaned, filepath.Clean(hardRoot)) {
+		return "", fmt.Errorf("%s不能指向容器系统目录或数据目录", label)
+	}
+	if !isWithinRealRoot(cleaned, filepath.Clean(hardRoot)) {
+		return "", fmt.Errorf("%s必须位于容器挂载根 %s 及其子目录内", label, hardRoot)
+	}
+	if err := verifyAncestorWithinHardRoot(cleaned, hardRoot); err != nil {
+		return "", fmt.Errorf("%s%v", label, err)
 	}
 	return cleaned, nil
 }
 
+// validateLocalSourcePath enforces that a monitored local_dir stays inside hardMediaRoot or hardWorkDir.
+func (s *Server) validateLocalSourcePath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("本地监控目录不能为空")
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", errors.New("本地监控目录包含非法字符")
+	}
+	if !filepath.IsAbs(trimmed) {
+		return "", fmt.Errorf("本地监控目录必须是绝对路径（位于 %s 下）", s.hardMediaRoot())
+	}
+	cleaned := filepath.Clean(trimmed)
+	if cleaned == "/" {
+		return "", errors.New("本地监控目录不能设置为容器根目录 /")
+	}
+	if isWithinRealRoot(cleaned, s.hardMediaRoot()) {
+		if err := verifyAncestorWithinHardRoot(cleaned, s.hardMediaRoot()); err != nil {
+			return "", err
+		}
+		return cleaned, nil
+	}
+	if isWithinRealRoot(cleaned, s.hardWorkDir()) {
+		if err := verifyAncestorWithinHardRoot(cleaned, s.hardWorkDir()); err != nil {
+			return "", err
+		}
+		return cleaned, nil
+	}
+	return "", fmt.Errorf("本地监控目录越界：必须位于挂载根 %s 或 %s 内", s.hardMediaRoot(), s.hardWorkDir())
+}
+
 func (s *Server) saveLocalPathsConfig(ctx context.Context, req LocalPathsConfig) (LocalPathsConfig, error) {
-	media, err := validateLocalRootPath("NAS 媒体总目录", req.MediaRoot, false)
+	media, err := s.validateWithinHardRoot("NAS 媒体总目录", req.MediaRoot, s.hardMediaRoot(), false)
 	if err != nil {
 		return LocalPathsConfig{}, err
 	}
-	work, err := validateLocalRootPath("本地 7-Zip 暂存盘", req.WorkDir, false)
+	work, err := s.validateWithinHardRoot("本地 7-Zip 暂存盘", req.WorkDir, s.hardWorkDir(), false)
 	if err != nil {
 		return LocalPathsConfig{}, err
 	}
-	extractOut, err := validateLocalRootPath("本地解压输出目录", req.ExtractOutput, true)
+	extractOut, err := s.validateWithinHardRoot("本地解压输出目录", req.ExtractOutput, s.hardMediaRoot(), true)
 	if err != nil {
 		return LocalPathsConfig{}, err
 	}
@@ -179,9 +280,15 @@ func (s *Server) effectiveWorkCacheDir(ctx context.Context) string {
 func (s *Server) effectiveLocalExtractBaseDir(ctx context.Context) string {
 	cfg := s.loadLocalPathsConfig(ctx)
 	if cfg.ExtractOutput != "" {
-		st := inspectMountPath("extract_output", "本地解压输出目录", cfg.ExtractOutput, cfg.MinFreeSpaceGB)
-		if st.Exists && st.IsDir && st.Writable {
-			return cfg.ExtractOutput
+		if _, err := s.validateWithinHardRoot("本地解压输出目录", cfg.ExtractOutput, s.hardMediaRoot(), false); err == nil {
+			mediaSt := inspectMountPath("media", "NAS 媒体总目录", s.hardMediaRoot(), cfg.MinFreeSpaceGB)
+			if mediaSt.Exists && mediaSt.IsDir && mediaSt.Writable {
+				_ = os.MkdirAll(cfg.ExtractOutput, 0o755)
+			}
+			st := inspectMountPath("extract_output", "本地解压输出目录", cfg.ExtractOutput, cfg.MinFreeSpaceGB)
+			if st.Exists && st.IsDir && st.Writable {
+				return cfg.ExtractOutput
+			}
 		}
 	}
 	if cfg.MediaRoot != "" {
@@ -197,20 +304,30 @@ func (s *Server) effectiveLocalExtractBaseDir(ctx context.Context) string {
 	return filepath.Join(base, "extracted")
 }
 
-// checkStagingFreeSpace verifies that dir's filesystem has at least min_free_space_gb available.
-func (s *Server) checkStagingFreeSpace(ctx context.Context, dir string) error {
+// checkFreeSpaceWithReserve verifies dir is writable and has at least min_free_space_gb + extraBytes free.
+func (s *Server) checkFreeSpaceWithReserve(ctx context.Context, dir string, extraBytes uint64, label string) error {
 	cfg := s.loadLocalPathsConfig(ctx)
+	if label == "" {
+		label = "目标目录"
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("无法创建暂存目录 %s: %w", dir, err)
+		return fmt.Errorf("无法创建%s %s: %w", label, dir, err)
 	}
-	st := inspectMountPath("work", "暂存盘", dir, cfg.MinFreeSpaceGB)
+	st := inspectMountPath("space", label, dir, cfg.MinFreeSpaceGB)
 	if !st.Writable {
-		return fmt.Errorf("暂存目录不可写：%s", dir)
+		return fmt.Errorf("%s不可写：%s", label, dir)
 	}
-	if st.LowSpace {
-		return fmt.Errorf("暂存盘 %s 剩余空间不足（当前 %.1f GB，低于安全阈值 %d GB），已中止解压防爆盘", dir, st.FreeGB, cfg.MinFreeSpaceGB)
+	needBytes := uint64(cfg.MinFreeSpaceGB)*1024*1024*1024 + extraBytes
+	if st.TotalBytes > 0 && st.AvailBytes < needBytes {
+		needGB := round1(float64(needBytes) / (1024 * 1024 * 1024))
+		return fmt.Errorf("%s %s 剩余空间不足（当前 %.1f GB，需至少 %.1f GB 含安全阈值），已中止解压防爆盘", label, dir, st.FreeGB, needGB)
 	}
 	return nil
+}
+
+// checkStagingFreeSpace verifies that dir's filesystem has at least min_free_space_gb available.
+func (s *Server) checkStagingFreeSpace(ctx context.Context, dir string) error {
+	return s.checkFreeSpaceWithReserve(ctx, dir, 0, "暂存盘")
 }
 
 func round1(v float64) float64 {
@@ -243,7 +360,6 @@ func inspectMountPath(key, label, target string, minFreeGB int) LocalMountStatus
 		return st
 	}
 
-	// Check readability
 	if f, err := os.Open(target); err == nil {
 		_, readErr := f.Readdirnames(1)
 		_ = f.Close()
@@ -252,15 +368,11 @@ func inspectMountPath(key, label, target string, minFreeGB int) LocalMountStatus
 		}
 	}
 
-	// Check writability safely with an atomic temporary probe file
-	probe := filepath.Join(target, fmt.Sprintf(".loom_write_probe_%d_%d", os.Getpid(), time.Now().UnixNano()))
-	if f, err := os.OpenFile(probe, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
-		_ = f.Close()
-		_ = os.Remove(probe)
+	// Use POSIX W_OK (0x2) instead of creating temp probe files to avoid waking NAS HDDs or writing to FUSE mounts.
+	if syscall.Access(target, 0x2) == nil {
 		st.Writable = true
 	}
 
-	// Check disk free space via statfs
 	var fsStat syscall.Statfs_t
 	if err := syscall.Statfs(target, &fsStat); err == nil && fsStat.Bsize > 0 {
 		bsize := uint64(fsStat.Bsize)
@@ -285,7 +397,7 @@ func inspectMountPath(key, label, target string, minFreeGB int) LocalMountStatus
 	return st
 }
 
-// allowedLocalRoots returns the deduplicated list of permitted local browse roots.
+// allowedLocalRoots returns the deduplicated list of permitted local browse roots, always bounded by hard roots.
 func (s *Server) allowedLocalRoots(ctx context.Context) []LocalRootOption {
 	cfg := s.loadLocalPathsConfig(ctx)
 	candidates := []LocalRootOption{
@@ -321,14 +433,11 @@ func isWithinRealRoot(targetReal, rootReal string) bool {
 // resolveSafeLocalDir validates rawPath against allowed roots, blocking path traversal and symlink escapes.
 func resolveSafeLocalDir(rawPath string, roots []LocalRootOption) (realTarget string, matchedRoot LocalRootOption, rootReal string, err error) {
 	if strings.ContainsRune(rawPath, 0) {
-		return "", LocalRootOption{}, "", errors.New("路径包含非法空字节")
+		return "", LocalRootOption{}, "", fmt.Errorf("%w: 包含非法空字节", errPathForbidden)
 	}
 	cleaned := filepath.Clean(strings.TrimSpace(rawPath))
-	if !filepath.IsAbs(cleaned) {
-		return "", LocalRootOption{}, "", errors.New("仅允许访问绝对路径")
-	}
-	if cleaned == "/" {
-		return "", LocalRootOption{}, "", errors.New("禁止访问容器根目录 /")
+	if !filepath.IsAbs(cleaned) || cleaned == "/" {
+		return "", LocalRootOption{}, "", errPathForbidden
 	}
 
 	lexicalAllowed := false
@@ -339,13 +448,13 @@ func resolveSafeLocalDir(rawPath string, roots []LocalRootOption) (realTarget st
 		}
 	}
 	if !lexicalAllowed {
-		return "", LocalRootOption{}, "", errors.New("路径越界：仅允许浏览已配置的 NAS 挂载根目录下的文件夹")
+		return "", LocalRootOption{}, "", errPathForbidden
 	}
 
 	resolved, err := filepath.EvalSymlinks(cleaned)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", LocalRootOption{}, "", fmt.Errorf("目录不存在或尚未挂载：%s", cleaned)
+			return "", LocalRootOption{}, "", fmt.Errorf("%w：%s", errPathNotMounted, cleaned)
 		}
 		return "", LocalRootOption{}, "", fmt.Errorf("无法解析路径：%v", err)
 	}
@@ -366,7 +475,7 @@ func resolveSafeLocalDir(rawPath string, roots []LocalRootOption) (realTarget st
 			return resolved, r, rr, nil
 		}
 	}
-	return "", LocalRootOption{}, "", errors.New("路径越界：仅允许浏览已配置的 NAS 挂载根目录下的文件夹")
+	return "", LocalRootOption{}, "", errPathForbidden
 }
 
 func (s *Server) handleLocalStatus(w http.ResponseWriter, r *http.Request) {
@@ -412,7 +521,7 @@ func (s *Server) handleLocalFolders(w http.ResponseWriter, r *http.Request) {
 	realTarget, matchedRoot, rootReal, err := resolveSafeLocalDir(rawPath, roots)
 	if err != nil {
 		status := http.StatusForbidden
-		if strings.Contains(err.Error(), "不存在") || strings.Contains(err.Error(), "尚未挂载") {
+		if errors.Is(err, errPathNotMounted) {
 			status = http.StatusNotFound
 		}
 		writeJSON(w, status, map[string]any{
@@ -437,8 +546,11 @@ func (s *Server) handleLocalFolders(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(name, ".") {
 			continue
 		}
+		// Fast-skip plain files before hitting EvalSymlinks/Stat (important for FUSE/SMB).
+		if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
 		childPath := filepath.Join(realTarget, name)
-		// Resolve symlinks on each child and strictly drop any link escaping rootReal.
 		childReal, err := filepath.EvalSymlinks(childPath)
 		if err != nil || !isWithinRealRoot(childReal, rootReal) {
 			continue
@@ -559,16 +671,16 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Pre-validate all local paths & local_dir sources before performing any writes so invalid input is atomic.
-	if _, err := validateLocalRootPath("NAS 媒体总目录", req.Local.MediaRoot, false); err != nil {
+	// Pre-validate all local paths & local_dir sources against hard sandbox roots BEFORE any writes.
+	if _, err := s.validateWithinHardRoot("NAS 媒体总目录", req.Local.MediaRoot, s.hardMediaRoot(), false); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if _, err := validateLocalRootPath("本地 7-Zip 暂存盘", req.Local.WorkDir, false); err != nil {
+	if _, err := s.validateWithinHardRoot("本地 7-Zip 暂存盘", req.Local.WorkDir, s.hardWorkDir(), false); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if _, err := validateLocalRootPath("本地解压输出目录", req.Local.ExtractOutput, true); err != nil {
+	if _, err := s.validateWithinHardRoot("本地解压输出目录", req.Local.ExtractOutput, s.hardMediaRoot(), true); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -585,7 +697,7 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 		if it.Kind != "local_dir" {
 			it.Kind = "cloud_115"
 		} else {
-			cleanedTarget, vErr := validateLocalRootPath("本地监控目录", target, false)
+			cleanedTarget, vErr := s.validateLocalSourcePath(target)
 			if vErr != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": vErr.Error()})
 				return
@@ -605,11 +717,16 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. Update 115 default directory fields while preserving CookieSealed & ScanDepth.
-	s.mu.RLock()
-	curP115 := s.p115
-	s.mu.RUnlock()
-	curP115.Cookie = ""
+	// 2. Read latest p115_config from SQLite to preserve both CookieSealed and any legacy plaintext Cookie.
+	var curP115 P115Config
+	_, _ = s.store.GetJSON(r.Context(), "p115_config", &curP115)
+	if curP115.CookieSealed == "" && strings.TrimSpace(curP115.Cookie) != "" {
+		if sealed, sealErr := s.store.SealString(strings.TrimSpace(curP115.Cookie)); sealErr == nil {
+			curP115.CookieSealed = sealed
+			curP115.Cookie = ""
+			curP115.HasCookie = true
+		}
+	}
 	curP115.CloudRootCID = strings.TrimSpace(req.P115.CloudRootCID)
 	curP115.CloudRootName = strings.TrimSpace(req.P115.CloudRootName)
 	curP115.OfflineCID = strings.TrimSpace(req.P115.OfflineCID)

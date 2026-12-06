@@ -222,3 +222,26 @@ func TestStartExtractUsesExtractListAndAddExtractFile(t *testing.T) {
 		t.Fatalf("unexpected M115Encode output length: %d", len(enc))
 	}
 }
+
+func TestClientDirectoryBreadcrumbs(t *testing.T) {
+	const bigCID = "2948172635481928374"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"state":true,"count":0,"path":[{"cid":0,"name":"根目录"},{"cid":2948172635481928374,"name":"媒体库"}],"data":[]}`))
+	}))
+	defer ts.Close()
+
+	c, err := NewClient("UID=12345_A1_1", NewGovernor(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.webAPIBase = ts.URL
+	c.minInterval = 0
+
+	segs, err := c.DirectoryBreadcrumbs(t.Context(), bigCID)
+	if err != nil {
+		t.Fatalf("DirectoryBreadcrumbs failed: %v", err)
+	}
+	if len(segs) != 2 || segs[1].CID != bigCID || segs[1].Name != "媒体库" {
+		t.Fatalf("unexpected breadcrumbs: %+v", segs)
+	}
+}
