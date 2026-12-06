@@ -2,7 +2,7 @@ package plugins
 
 type PluginMeta struct {
 	ID       string `json:"id"`
-	Category string `json:"category"` // storage | ingest | archive | notify
+	Category string `json:"category"` // storage | ingest | extract | archive | notify
 	Name     string `json:"name"`
 	Desc     string `json:"desc"`
 	Icon     string `json:"icon"`
@@ -15,9 +15,9 @@ func Catalog() []PluginMeta {
 	return []PluginMeta{
 		{ID: "cloud115", Category: "storage", Name: "115 网盘连接", Desc: "配置 115 Cookie、云根目录及生活事件监测", Icon: "cloud", Color: "blue", Core: true, Ready: true},
 		{ID: "storage", Category: "storage", Name: "默认成品库与目录", Desc: "集中管理默认输出库与常用目录", Icon: "folder", Color: "indigo", Core: true, Ready: true},
-		{ID: "unpack", Category: "ingest", Name: "解压与归档策略", Desc: "配置原包留存与写真套包原子/拆分策略", Icon: "box", Color: "indigo", Core: true, Ready: true},
-		{ID: "passwords", Category: "ingest", Name: "压缩包密码本", Desc: "维护加密保存的自动解压密码候选库", Icon: "key", Color: "orange", Core: false, Ready: true},
-		{ID: "ocr", Category: "ingest", Name: "OCR 图片识别", Desc: "按需连接独立 loom-ocr 容器识别图片密码", Icon: "scan", Color: "violet", Core: false, Ready: true},
+		{ID: "unpack", Category: "extract", Name: "解压与归档策略", Desc: "配置原包留存与写真套包原子/拆分策略", Icon: "box", Color: "indigo", Core: true, Ready: true},
+		{ID: "passwords", Category: "extract", Name: "压缩包密码本", Desc: "维护加密保存的自动解压密码候选库", Icon: "key", Color: "orange", Core: false, Ready: true},
+		{ID: "ocr", Category: "extract", Name: "OCR 图片识别", Desc: "按需连接独立 loom-ocr 容器识别图片密码", Icon: "scan", Color: "violet", Core: false, Ready: true},
 		{ID: "categories", Category: "archive", Name: "分类与归档规则", Desc: "配置分类关键词、目标目录与启用状态", Icon: "layers", Color: "blue", Core: true, Ready: true},
 		{ID: "naming", Category: "archive", Name: "命名清洗词库", Desc: "维护冗余前缀与水印清理词库", Icon: "edit", Color: "purple", Core: true, Ready: true},
 		{ID: "regex_rules", Category: "archive", Name: "正则清洗规则", Desc: "编辑、停用或删除默认正则并实时试跑", Icon: "code", Color: "indigo", Core: false, Ready: true},
