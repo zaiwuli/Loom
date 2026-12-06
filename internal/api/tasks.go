@@ -61,8 +61,8 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 					data, _ := io.ReadAll(io.LimitReader(f, 2<<20))
 					f.Close()
 					if strings.HasSuffix(strings.ToLower(fh.Filename), ".torrent") {
-						if ti, err := links.ParseTorrent(data); err == nil && ti.Magnet != "" {
-							parts = append(parts, ti.Magnet)
+						if mag, _, _, err := links.TorrentToMagnet(data); err == nil && mag != "" {
+							parts = append(parts, mag)
 						}
 					} else {
 						parts = append(parts, string(data))
