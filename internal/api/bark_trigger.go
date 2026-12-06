@@ -145,18 +145,18 @@ func (s *Server) handleBarkPush(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBarkKey(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("device_key")
-	title, body, group := extractBarkParams(r, "")
+	title, body, group := extractBarkParams(w, r, "")
 	s.processBarkIncoming(w, r, key, title, body, group)
 }
 
 func (s *Server) handleBarkWildcard(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("device_key")
 	rest := r.PathValue("rest")
-	title, body, group := extractBarkParams(r, rest)
+	title, body, group := extractBarkParams(w, r, rest)
 	s.processBarkIncoming(w, r, key, title, body, group)
 }
 
-func extractBarkParams(r *http.Request, rest string) (title, body, group string) {
+func extractBarkParams(w http.ResponseWriter, r *http.Request, rest string) (title, body, group string) {
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.Contains(ct, "application/json") {
 		var req struct {
@@ -164,7 +164,7 @@ func extractBarkParams(r *http.Request, rest string) (title, body, group string)
 			Body  string `json:"body"`
 			Group string `json:"group"`
 		}
-		_ = json.NewDecoder(http.MaxBytesReader(r.Body, 128*1024)).Decode(&req)
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 128*1024)).Decode(&req)
 		title, body, group = req.Title, req.Body, req.Group
 	} else if r.Method == http.MethodPost && strings.Contains(ct, "application/x-www-form-urlencoded") {
 		_ = r.ParseForm()

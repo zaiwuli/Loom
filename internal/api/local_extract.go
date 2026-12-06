@@ -269,7 +269,7 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		msg := fmt.Sprintf("本地 7z 解压完成（共 %d 个文件，已自动清理临时缓存），输出：%s", len(res.Files), res.OutputDir)
+		msg := fmt.Sprintf("本地 7z 解压完成（共 %d 个文件，已自动清理临时缓存），输出：%s", len(res.Files), res.OutputPath)
 		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
