@@ -177,6 +177,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/settings/ocr", s.handlePutOCR)
 	s.mux.HandleFunc("POST /api/v1/ocr/ping", s.handlePingOCR)
 	s.mux.HandleFunc("GET /api/v1/p115/folders", s.handleListFolders)
+	s.mux.HandleFunc("POST /api/v1/p115/init-dirs", s.handleInitCloudDirs)
 	s.mux.HandleFunc("GET /api/v1/rules", s.handleGetRules)
 	s.mux.HandleFunc("PUT /api/v1/rules", s.handlePutRules)
 	s.mux.HandleFunc("POST /api/v1/rules/preview", s.handlePreviewRule)
@@ -541,4 +542,69 @@ func (s *Server) handlePreviewRule(w http.ResponseWriter, r *http.Request) {
 	}
 	cleaned := archive.CleanNameWithOptions(req.Name, req.IsDir, "", cfg.StripPrefixes, cfg.CleanOptions)
 	writeJSON(w, http.StatusOK, map[string]any{"input": req.Name, "cleaned": cleaned})
+}
+
+func (s *Server) handleInitCloudDirs(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RootCID string `json:"root_cid"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req)
+
+	s.mu.RLock()
+	client := s.client
+	defaultRoot := s.p115.CloudRootCID
+	s.mu.RUnlock()
+	if client == nil {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置并保存 115 Cookie"})
+		return
+	}
+
+	rootCID := strings.TrimSpace(req.RootCID)
+	if rootCID == "" {
+		rootCID = strings.TrimSpace(defaultRoot)
+	}
+	if rootCID == "" {
+		rootCID = "0"
+	}
+
+	ensure := func(parent, name string) (string, error) {
+		if err := s.gateway.Acquire(r.Context(), p115.P0Interactive); err != nil {
+			return "", err
+		}
+		return client.EnsureFolder(r.Context(), parent, name)
+	}
+
+	offlineCID, err := ensure(rootCID, "离线下载")
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「离线下载」目录失败：" + err.Error()})
+		return
+	}
+	extractCID, err := ensure(rootCID, "解压输出")
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「解压输出」目录失败：" + err.Error()})
+		return
+	}
+	archiveCID, err := ensure(rootCID, "归档区")
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「归档区」目录失败：" + err.Error()})
+		return
+	}
+	for _, sub := range []string{"原包留存", "异常待查", "历史归档"} {
+		_, _ = ensure(archiveCID, sub)
+	}
+
+	// If DefaultOutputRootCID is unset, automatically bind it to 归档区.
+	if rulesCfg, err := s.store.LoadRules(r.Context()); err == nil && strings.TrimSpace(rulesCfg.DefaultOutputRootCID) == "" {
+		rulesCfg.DefaultOutputRootCID = archiveCID
+		_ = s.store.SaveRules(r.Context(), rulesCfg)
+	}
+
+	s.store.AppendLog(r.Context(), "p115", "info", fmt.Sprintf("已一键初始化 115 云目录（离线=%s，解压=%s，归档=%s）", offlineCID, extractCID, archiveCID))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"root_cid":    rootCID,
+		"offline_cid": offlineCID,
+		"extract_cid": extractCID,
+		"archive_cid": archiveCID,
+	})
 }
