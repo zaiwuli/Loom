@@ -40,7 +40,11 @@ const tg = ref({ enabled: false, bot_token: '', has_token: false, chat_id: '', b
 // 8. Webhook
 const wh = ref({ enabled: false, preset: 'bark', url: '', secret: '', has_secret: false, notify_done: true, notify_failed: true, notify_archive: true })
 
-// 9. API Tokens
+// 9. Bark Trigger
+const bark = ref({ enabled: false, device_key: '', window_sec: 90, scan_cid: '', scan_name: '', auto_extract: true, forward_url: '' })
+const barkMeta = ref({ active_signals: 0, last_signal_at: 0, last_summary: '' })
+
+// 10. API Tokens
 const tokens = ref([])
 const newTokenName = ref('')
 const createdPlainToken = ref('')
@@ -88,6 +92,12 @@ async function loadPluginData(id) {
     } else if (id === 'webhook') {
       const res = await api('/api/v1/settings/webhook')
       if (seq === loadSeq) wh.value = { ...wh.value, ...res, secret: '' }
+    } else if (id === 'bark_trigger') {
+      const res = await api('/api/v1/settings/bark-trigger')
+      if (seq === loadSeq) {
+        if (res.config) bark.value = { ...bark.value, ...res.config }
+        barkMeta.value = { active_signals: res.active_signals || 0, last_signal_at: res.last_signal_at || 0, last_summary: res.last_summary || '' }
+      }
     } else if (id === 'api') {
       const res = await api('/api/v1/settings/tokens')
       if (seq === loadSeq) tokens.value = res.items || []
@@ -322,6 +332,44 @@ async function runFoldingNow() {
   finally { foldingRunning.value = false }
 }
 
+function pickBarkScanDir() {
+  emit('open-picker', (f) => {
+    bark.value.scan_cid = f.cid
+    bark.value.scan_name = f.name
+  })
+}
+
+function resetBarkKey() {
+  const bytes = new Uint8Array(12)
+  crypto.getRandomValues(bytes)
+  bark.value.device_key = 'loom_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+function barkEndpointURL() {
+  const base = typeof window !== 'undefined' ? window.location.origin : 'http://<NAS_IP>:5656'
+  return `${base}/api/v1/bark/${bark.value.device_key || '<key>'}`
+}
+
+async function saveBarkTrigger() {
+  saving.value = true
+  try {
+    const res = await api('/api/v1/settings/bark-trigger', { method: 'PUT', body: bark.value })
+    if (res.config) bark.value = { ...bark.value, ...res.config }
+    emit('toast', 'Bark 联动触发配置已保存')
+  } catch (e) { emit('toast', e.message) }
+  finally { saving.value = false }
+}
+
+async function testBarkTrigger() {
+  testing.value = true
+  try {
+    const res = await api('/api/v1/settings/bark-trigger/test', { method: 'POST' })
+    emit('toast', `已模拟收到 Bark 信号，将在 ${res.window_sec || 90} 秒合并窗口到期后触发扫描`)
+    await loadPluginData('bark_trigger')
+  } catch (e) { emit('toast', e.message) }
+  finally { testing.value = false }
+}
+
 function save() {
   const id = props.pluginId
   if (id === 'sources') return saveSources()
@@ -333,6 +381,7 @@ function save() {
   if (id === 'ai') return emit('save-git')
   if (id === 'telegram') return saveTelegram()
   if (id === 'webhook') return saveWebhook()
+  if (id === 'bark_trigger') return saveBarkTrigger()
 }
 
 defineExpose({ save, saving })
@@ -564,6 +613,51 @@ defineExpose({ save, saving })
     </div>
     <div class="flex items-center gap-2">
       <button :disabled="testing" class="h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold disabled:opacity-50" @click="testWebhook">{{ testing ? '测试中...' : '发送测试通知' }}</button>
+    </div>
+  </div>
+
+  <!-- 10. Bark Trigger -->
+  <div v-else-if="pluginId === 'bark_trigger'" class="space-y-4">
+    <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
+      <ToggleSwitch v-model="bark.enabled" />
+      <span>启用 Bark 通知反向联动触发（90 秒合并窗口防抖扫描解压）</span>
+    </label>
+    <div class="rounded-xl bg-subtle/60 border border-subtle p-3.5 space-y-2">
+      <div class="flex items-center justify-between gap-2 text-xs">
+        <span class="font-semibold text-ink-secondary">Loom 专属 Bark 接收地址（填到外部脚本/115 监控工具的 Bark 推送处）</span>
+        <button class="text-accent hover:underline font-semibold shrink-0" @click="copyVal(barkEndpointURL(), '已复制 Bark 接收地址')">复制地址</button>
+      </div>
+      <code class="block text-xs font-mono break-all bg-surface px-2.5 py-2 rounded-lg border border-subtle text-ink">{{ barkEndpointURL() }}</code>
+      <div class="flex items-center gap-2">
+        <input v-model="bark.device_key" placeholder="自定义 Device Key" class="flex-1 min-w-0 h-9 px-3 rounded-lg text-xs font-mono border border-subtle bg-surface focus:outline-none focus:border-accent" />
+        <button class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="resetBarkKey">随机重置 Key</button>
+      </div>
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">合并防抖窗口（秒，默认 90 秒）</label>
+        <input v-model.number="bark.window_sec" type="number" min="10" max="600" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">触发后扫描的 115 目录（留空默认扫「离线下载」）</label>
+        <div class="flex gap-2">
+          <input v-model="bark.scan_cid" placeholder="留空默认离线下载目录" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+          <button class="shrink-0 h-10 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pickBarkScanDir">选目录</button>
+        </div>
+        <div v-if="bark.scan_name" class="text-xs text-ink-muted mt-1">当前目录：{{ bark.scan_name }}</div>
+      </div>
+    </div>
+    <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
+      <ToggleSwitch v-model="bark.auto_extract" />
+      <span>窗口到期扫描发现压缩包时，自动提交 115 云端解压到「解压输出/YYYY-MM-DD/」</span>
+    </label>
+    <div>
+      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">透传转发至真实 Bark 地址（可选，收到后同步转发到你手机）</label>
+      <input v-model="bark.forward_url" placeholder="https://api.day.app/<你自己的真实Key>" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+    </div>
+    <div class="flex items-center justify-between gap-2 flex-wrap pt-1">
+      <button :disabled="testing" class="h-9 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold disabled:opacity-50" @click="testBarkTrigger">{{ testing ? '发送中...' : '模拟收到一条 Bark 信号' }}</button>
+      <span v-if="barkMeta.last_summary" class="text-xs text-ink-muted">{{ barkMeta.last_summary }}</span>
     </div>
   </div>
 
