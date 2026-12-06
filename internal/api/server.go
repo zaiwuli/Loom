@@ -61,6 +61,7 @@ type Server struct {
 	ocrCfg           OCRConfig
 	ocrClient        *ocr.Client
 	cloudExtractMu   sync.Mutex
+	localExtractMu   sync.Mutex
 	workbenchExecMu  sync.Mutex
 	barkWin          barkWindowState
 	idemp            idempCache
@@ -186,6 +187,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/settings/ocr", s.handlePutOCR)
 	s.mux.HandleFunc("POST /api/v1/ocr/ping", s.handlePingOCR)
 	s.mux.HandleFunc("GET /api/v1/p115/folders", s.handleListFolders)
+	s.mux.HandleFunc("GET /api/v1/local/status", s.handleLocalStatus)
+	s.mux.HandleFunc("GET /api/v1/local/folders", s.handleLocalFolders)
+	s.mux.HandleFunc("GET /api/v1/settings/paths", s.handleGetPathsCenter)
+	s.mux.HandleFunc("PUT /api/v1/settings/paths", s.handlePutPathsCenter)
 	s.mux.HandleFunc("POST /api/v1/p115/init-dirs", s.handleInitCloudDirs)
 	s.mux.HandleFunc("GET /api/v1/rules", s.handleGetRules)
 	s.mux.HandleFunc("PUT /api/v1/rules", s.handlePutRules)
