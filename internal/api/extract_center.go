@@ -327,6 +327,10 @@ func scanLocalArchives(ctx context.Context, realTarget, displayRoot, rootReal st
 			}
 			return nil
 		}
+		// Fast-skip non-archive files BEFORE EvalSymlinks to eliminate FUSE/SMB getattr storms.
+		if !extract.IsArchiveExt(name) {
+			return nil
+		}
 		realFile, err := filepath.EvalSymlinks(path)
 		if err != nil || !isWithinRealRoot(realFile, rootReal) {
 			return nil
@@ -615,13 +619,10 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		return 0, http.StatusServiceUnavailable, fmt.Errorf("容器未检测到 7zz/7z 二进制，无法执行本地解压")
 	}
 
-	var validatedOut string
 	if strings.TrimSpace(customOutDir) != "" {
-		outReal, _, _, outErr := resolveSafeLocalDir(customOutDir, s.allowedLocalRoots(ctx))
-		if outErr != nil {
+		if _, _, _, outErr := resolveSafeLocalDir(customOutDir, s.allowedLocalRoots(ctx)); outErr != nil {
 			return 0, http.StatusForbidden, fmt.Errorf("输出目录越界或不可用：%v", outErr)
 		}
-		validatedOut = outReal
 	}
 
 	select {
@@ -650,25 +651,23 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 	}
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交 " + prefix + baseName})
 
-	go func(taskID int64, origRawPath, pwd, outOverride, sevenBin, fp string, doneCb func(bool)) {
+	parentCtx := s.bgCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	bgCtx, cancel := context.WithTimeout(parentCtx, 30*time.Minute)
+	s.taskCancels.Store(t.ID, cancel)
+
+	go func(taskID int64, origRawPath, pwd, rawOutOverride, sevenBin, fp string, doneCb func(bool)) {
 		succeeded := false
 		defer func() {
+			s.taskCancels.Delete(taskID)
+			cancel()
 			<-s.localExtractSem
 			if doneCb != nil {
 				doneCb(succeeded)
 			}
 			_ = recover()
-		}()
-
-		parentCtx := s.bgCtx
-		if parentCtx == nil {
-			parentCtx = context.Background()
-		}
-		bgCtx, cancel := context.WithTimeout(parentCtx, 30*time.Minute)
-		s.taskCancels.Store(taskID, cancel)
-		defer func() {
-			s.taskCancels.Delete(taskID)
-			cancel()
 		}()
 
 		s.localExtractMu.Lock()
@@ -677,7 +676,10 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 			return
 		}
 
-		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"queued"}, "running", "local_extract", "正在复验路径与空间并调用本地 7zz 解压...")
+		claimed, _ := s.store.TransitionTaskStatus(bgCtx, taskID, []string{"queued"}, "running", "local_extract", "正在复验路径与空间并调用本地 7zz 解压...")
+		if !claimed {
+			return
+		}
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "开始本地 7zz 解压：" + filepath.Base(origRawPath)})
 
 		// Re-verify path & symlink boundary after acquiring lock (closes TOCTOU window).
@@ -698,7 +700,17 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 			}
 		}
 
-		baseOut := outOverride
+		baseOut := ""
+		if rawOutOverride != "" {
+			outReal, _, _, outErr := resolveSafeLocalDir(rawOutOverride, s.allowedLocalRoots(bgCtx))
+			if outErr != nil {
+				msg := "输出目录安全复验失败：" + outErr.Error()
+				_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
+				s.store.AppendLog(bgCtx, "extract", "error", msg)
+				return
+			}
+			baseOut = outReal
+		}
 		if baseOut == "" {
 			baseOut = s.effectiveLocalExtractBaseDir(bgCtx)
 		}
@@ -733,6 +745,9 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 			DisableRecursion: true,
 		})
 		if exErr != nil {
+			if bgCtx.Err() != nil {
+				return
+			}
 			msg := "NAS 本地 7zz 解压失败：" + exErr.Error()
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
 			s.store.AppendLog(bgCtx, "extract", "error", msg)
@@ -742,9 +757,16 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		}
 
 		succeeded = true
-		if fp != "" {
-			s.markLocalMonitorProcessed(bgCtx, fp)
+		if fp == "" {
+			var maxM time.Time
+			for _, m := range curVS.Members {
+				if st, err := os.Stat(m); err == nil && st.ModTime().After(maxM) {
+					maxM = st.ModTime()
+				}
+			}
+			fp = fmt.Sprintf("%s|%d|%d|%d", srcFile, len(curVS.Members), archiveBytes, maxM.Unix())
 		}
+		s.markLocalMonitorProcessed(bgCtx, fp)
 
 		// Optional OCR cover hint when loom-ocr is enabled (best-effort, joins OutputPath safely).
 		ocrNote := s.tryOCRSampleOnExtracted(bgCtx, res.OutputPath, res.Files)
@@ -753,7 +775,7 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
 		s.notifyEvent(bgCtx, "done", "Loom 本地解压完成", msg)
-	}(t.ID, rawPath, explicitPwd, validatedOut, bin, monitorFingerprint, onDone)
+	}(t.ID, rawPath, explicitPwd, strings.TrimSpace(customOutDir), bin, monitorFingerprint, onDone)
 
 	return t.ID, http.StatusAccepted, nil
 }
@@ -812,6 +834,8 @@ func (s *Server) markLocalMonitorProcessed(ctx context.Context, fp string) {
 	if fp == "" {
 		return
 	}
+	s.monitorStoreMu.Lock()
+	defer s.monitorStoreMu.Unlock()
 	m := s.loadLocalMonitorProcessed(ctx)
 	m[fp] = time.Now().Unix()
 	// Prune oldest entries if over cap instead of wiping everything.
@@ -833,10 +857,19 @@ func (s *Server) markLocalMonitorProcessed(ctx context.Context, fp string) {
 	_ = s.store.SetJSON(ctx, localMonitorStoreKey, m)
 }
 
-func hasInProgressTempSibling(dir string) bool {
+// hasInProgressTempSibling checks ONLY for in-progress temp files sharing the same base stem as this archive/volume set,
+// so unrelated qBittorrent/Aria2 downloads in the same folder never paralyze local monitoring.
+func hasInProgressTempSibling(realFile string, members []string) bool {
+	dir := filepath.Dir(realFile)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false
+	}
+	stem := strings.ToLower(safeArchiveFolderName(realFile))
+	memberNames := make(map[string]bool, len(members)+1)
+	memberNames[strings.ToLower(filepath.Base(realFile))] = true
+	for _, m := range members {
+		memberNames[strings.ToLower(filepath.Base(m))] = true
 	}
 	for _, e := range entries {
 		if e.IsDir() {
@@ -844,7 +877,11 @@ func hasInProgressTempSibling(dir string) bool {
 		}
 		lower := strings.ToLower(e.Name())
 		for _, suffix := range []string{".part", ".tmp", ".crdownload", ".!qb", ".aria2", ".downloading"} {
-			if strings.HasSuffix(lower, suffix) {
+			if !strings.HasSuffix(lower, suffix) {
+				continue
+			}
+			trimmed := strings.TrimSuffix(lower, suffix)
+			if memberNames[trimmed] || (stem != "" && stem != "extracted" && strings.HasPrefix(trimmed, stem)) {
 				return true
 			}
 		}
@@ -968,11 +1005,11 @@ func (s *Server) pollLocalMonitoredDirs(ctx context.Context, tracker *localMonit
 			if err != nil {
 				continue
 			}
-			if hasInProgressTempSibling(filepath.Dir(realFile)) {
-				continue
-			}
 			vs := extract.InspectVolume(realFile)
 			if !vs.IsArchive || !vs.IsPrimary || !vs.Complete || len(vs.Members) == 0 {
+				continue
+			}
+			if hasInProgressTempSibling(realFile, vs.Members) {
 				continue
 			}
 			var totalSize int64

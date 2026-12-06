@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,13 +35,19 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 			}
 		}()
 
-		// Enforce Bearer token auth on /api/v1/* when tokens exist and caller is external (or sent Authorization).
-		if strings.HasPrefix(r.URL.Path, "/api/v1/") && r.URL.Path != "/api/v1/health" && !strings.HasPrefix(r.URL.Path, "/api/v1/bark/") {
+		// Enforce Bearer token auth on all /api/* routes (including /api/115/offline/import) when tokens exist.
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/health" && !strings.HasPrefix(r.URL.Path, "/api/v1/bark/") {
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 			var tokens []APITokenRecord
 			_, _ = s.store.GetJSON(r.Context(), "api_tokens", &tokens)
 
-			isSameOriginUI := strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "same-origin")
+			refHostOK := false
+			if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
+				if ru, err := url.Parse(ref); err == nil && strings.EqualFold(ru.Host, r.Host) {
+					refHostOK = true
+				}
+			}
+			isSameOriginUI := strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "same-origin") && refHostOK
 			if authHeader != "" || (len(tokens) > 0 && !isSameOriginUI) {
 				if !validateBearerToken(authHeader, tokens) {
 					writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权：请提供有效的 Authorization: Bearer <token>"})
@@ -63,7 +71,7 @@ func validateBearerToken(header string, tokens []APITokenRecord) bool {
 	sum := sha256.Sum256([]byte(raw))
 	h := hex.EncodeToString(sum[:])
 	for _, t := range tokens {
-		if t.Hash != "" && strings.EqualFold(t.Hash, h) {
+		if t.Hash != "" && subtle.ConstantTimeCompare([]byte(strings.ToLower(t.Hash)), []byte(strings.ToLower(h))) == 1 {
 			return true
 		}
 	}

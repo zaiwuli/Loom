@@ -182,20 +182,19 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 	})
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交本地 7z 流式兜底解压：" + name})
 
+	parentCtx := s.bgCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	bgCtx, cancel := context.WithTimeout(parentCtx, 20*time.Minute)
+	s.taskCancels.Store(t.ID, cancel)
+
 	go func(taskID int64, pickcode, fileName, explicitPwd, sevenBin string) {
-		defer func() {
-			<-s.localExtractSem
-			_ = recover()
-		}()
-		parentCtx := s.bgCtx
-		if parentCtx == nil {
-			parentCtx = context.Background()
-		}
-		bgCtx, cancel := context.WithTimeout(parentCtx, 20*time.Minute)
-		s.taskCancels.Store(taskID, cancel)
 		defer func() {
 			s.taskCancels.Delete(taskID)
 			cancel()
+			<-s.localExtractSem
+			_ = recover()
 		}()
 
 		s.localExtractMu.Lock()
@@ -203,7 +202,10 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		if bgCtx.Err() != nil {
 			return
 		}
-		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"queued"}, "running", "local_extract", "正在从 115 流式拉取并执行单线程本地解压...")
+		claimed, _ := s.store.TransitionTaskStatus(bgCtx, taskID, []string{"queued"}, "running", "local_extract", "正在从 115 流式拉取并执行单线程本地解压...")
+		if !claimed {
+			return
+		}
 
 		cacheRoot := s.effectiveWorkCacheDir(bgCtx)
 		baseOut := s.effectiveLocalExtractBaseDir(bgCtx)
@@ -256,6 +258,14 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", "流式下载原包失败")
 			return
 		}
+		if resp.ContentLength > 0 {
+			if spErr := s.checkFreeSpaceWithReserve(bgCtx, cacheRoot, uint64(resp.ContentLength), "暂存盘"); spErr != nil {
+				resp.Body.Close()
+				_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", spErr.Error())
+				s.store.AppendLog(bgCtx, "extract", "error", spErr.Error())
+				return
+			}
+		}
 		localArchive := filepath.Join(tmpDir, filepath.Base(fileName))
 		outFile, err := os.Create(localArchive)
 		if err != nil {
@@ -264,7 +274,7 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		buf := make([]byte, 32*1024)
-		_, copyErr := io.CopyBuffer(outFile, resp.Body, buf)
+		_, copyErr := io.CopyBuffer(outFile, io.LimitReader(resp.Body, extract.DefaultMaxBytes+1), buf)
 		outFile.Close()
 		resp.Body.Close()
 		if copyErr != nil {
@@ -297,6 +307,9 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 			DisableRecursion: true,
 		})
 		if exErr != nil {
+			if bgCtx.Err() != nil {
+				return
+			}
 			msg := "本地 7z 解压失败：" + exErr.Error()
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
 			s.store.AppendLog(bgCtx, "extract", "error", msg)

@@ -139,6 +139,34 @@ func isForbiddenSystemPath(cleaned, dataDir string) bool {
 	return false
 }
 
+// verifyAncestorWithinHardRoot resolves symlinks on the deepest existing ancestor of cleaned
+// and ensures it stays inside the resolved hardRoot (prevents symlink escape via config).
+func verifyAncestorWithinHardRoot(cleaned, hardRoot string) error {
+	hardClean := filepath.Clean(hardRoot)
+	hardReal, err := filepath.EvalSymlinks(hardClean)
+	if err != nil {
+		hardReal = hardClean
+	}
+	cur := cleaned
+	for {
+		if _, stErr := os.Lstat(cur); stErr == nil {
+			resolved, evErr := filepath.EvalSymlinks(cur)
+			if evErr != nil {
+				return fmt.Errorf("无法解析符号链接：%v", evErr)
+			}
+			if !isWithinRealRoot(resolved, hardReal) {
+				return fmt.Errorf("符号链接越界：真实路径不在挂载根 %s 内", hardClean)
+			}
+			return nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur || parent == "/" {
+			return nil
+		}
+		cur = parent
+	}
+}
+
 func (s *Server) validateWithinHardRoot(label, raw, hardRoot string, allowEmpty bool) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -163,6 +191,9 @@ func (s *Server) validateWithinHardRoot(label, raw, hardRoot string, allowEmpty 
 	if !isWithinRealRoot(cleaned, filepath.Clean(hardRoot)) {
 		return "", fmt.Errorf("%s必须位于容器挂载根 %s 及其子目录内", label, hardRoot)
 	}
+	if err := verifyAncestorWithinHardRoot(cleaned, hardRoot); err != nil {
+		return "", fmt.Errorf("%s%v", label, err)
+	}
 	return cleaned, nil
 }
 
@@ -182,7 +213,16 @@ func (s *Server) validateLocalSourcePath(raw string) (string, error) {
 	if cleaned == "/" {
 		return "", errors.New("本地监控目录不能设置为容器根目录 /")
 	}
-	if isWithinRealRoot(cleaned, s.hardMediaRoot()) || isWithinRealRoot(cleaned, s.hardWorkDir()) {
+	if isWithinRealRoot(cleaned, s.hardMediaRoot()) {
+		if err := verifyAncestorWithinHardRoot(cleaned, s.hardMediaRoot()); err != nil {
+			return "", err
+		}
+		return cleaned, nil
+	}
+	if isWithinRealRoot(cleaned, s.hardWorkDir()) {
+		if err := verifyAncestorWithinHardRoot(cleaned, s.hardWorkDir()); err != nil {
+			return "", err
+		}
 		return cleaned, nil
 	}
 	return "", fmt.Errorf("本地监控目录越界：必须位于挂载根 %s 或 %s 内", s.hardMediaRoot(), s.hardWorkDir())
@@ -240,9 +280,15 @@ func (s *Server) effectiveWorkCacheDir(ctx context.Context) string {
 func (s *Server) effectiveLocalExtractBaseDir(ctx context.Context) string {
 	cfg := s.loadLocalPathsConfig(ctx)
 	if cfg.ExtractOutput != "" {
-		st := inspectMountPath("extract_output", "本地解压输出目录", cfg.ExtractOutput, cfg.MinFreeSpaceGB)
-		if st.Exists && st.IsDir && st.Writable {
-			return cfg.ExtractOutput
+		if _, err := s.validateWithinHardRoot("本地解压输出目录", cfg.ExtractOutput, s.hardMediaRoot(), false); err == nil {
+			mediaSt := inspectMountPath("media", "NAS 媒体总目录", s.hardMediaRoot(), cfg.MinFreeSpaceGB)
+			if mediaSt.Exists && mediaSt.IsDir && mediaSt.Writable {
+				_ = os.MkdirAll(cfg.ExtractOutput, 0o755)
+			}
+			st := inspectMountPath("extract_output", "本地解压输出目录", cfg.ExtractOutput, cfg.MinFreeSpaceGB)
+			if st.Exists && st.IsDir && st.Writable {
+				return cfg.ExtractOutput
+			}
 		}
 	}
 	if cfg.MediaRoot != "" {
@@ -322,10 +368,8 @@ func inspectMountPath(key, label, target string, minFreeGB int) LocalMountStatus
 		}
 	}
 
-	probe := filepath.Join(target, fmt.Sprintf(".loom_write_probe_%d_%d", os.Getpid(), time.Now().UnixNano()))
-	if f, err := os.OpenFile(probe, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
-		_ = f.Close()
-		_ = os.Remove(probe)
+	// Use POSIX W_OK (0x2) instead of creating temp probe files to avoid waking NAS HDDs or writing to FUSE mounts.
+	if syscall.Access(target, 0x2) == nil {
 		st.Writable = true
 	}
 

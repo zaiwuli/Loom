@@ -105,7 +105,16 @@ func readBencodeBytes(data []byte, pos int) ([]byte, int, error) {
 	return data[start:end], end, nil
 }
 
+const maxBencodeDepth = 64
+
 func skipBencodeValue(data []byte, pos int) (int, error) {
+	return skipBencodeValueDepth(data, pos, 0)
+}
+
+func skipBencodeValueDepth(data []byte, pos, depth int) (int, error) {
+	if depth > maxBencodeDepth {
+		return 0, errors.New("torrent bencode nesting too deep")
+	}
 	if pos >= len(data) {
 		return 0, errors.New("unexpected EOF in bencode value")
 	}
@@ -122,7 +131,7 @@ func skipBencodeValue(data []byte, pos int) (int, error) {
 	case 'l':
 		pos++
 		for pos < len(data) && data[pos] != 'e' {
-			next, err := skipBencodeValue(data, pos)
+			next, err := skipBencodeValueDepth(data, pos, depth+1)
 			if err != nil {
 				return 0, err
 			}

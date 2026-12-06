@@ -224,3 +224,41 @@ func TestLegacyPlaintextCookiePreservedOnPathsSave(t *testing.T) {
 		t.Fatalf("expected legacy plaintext cookie auto-sealed and preserved, got %+v", srv.p115)
 	}
 }
+
+func TestTempSiblingMatchesOnlySameArchive(t *testing.T) {
+	d := t.TempDir()
+	a := filepath.Join(d, "movie.zip")
+	_ = os.WriteFile(a, []byte("zip"), 0o644)
+	// Unrelated downloading file in same dir must NOT block movie.zip
+	_ = os.WriteFile(filepath.Join(d, "other_show.mkv.!qB"), []byte("tmp"), 0o644)
+	if hasInProgressTempSibling(a, []string{a}) {
+		t.Fatal("unrelated .!qB file should not block movie.zip")
+	}
+	// Matching temp file for movie.zip MUST block it
+	_ = os.WriteFile(filepath.Join(d, "movie.zip.part"), []byte("tmp"), 0o644)
+	if !hasInProgressTempSibling(a, []string{a}) {
+		t.Fatal("matching movie.zip.part should block movie.zip")
+	}
+}
+
+func TestConfigSymlinkEscapeBlocked(t *testing.T) {
+	base := t.TempDir()
+	media := filepath.Join(base, "media")
+	work := filepath.Join(base, "work")
+	outside := filepath.Join(base, "outside")
+	_ = os.MkdirAll(media, 0o755)
+	_ = os.MkdirAll(work, 0o755)
+	_ = os.MkdirAll(outside, 0o755)
+	link := filepath.Join(media, "escape_out")
+	_ = os.Symlink(outside, link)
+
+	srv := newTestServer(t, media, work)
+	payload, _ := json.Marshal(map[string]any{
+		"local": map[string]any{"media_root": media, "work_dir": work, "extract_output": link, "min_free_space_gb": 5},
+	})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/paths", bytes.NewReader(payload)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when extract_output is escaping symlink, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
