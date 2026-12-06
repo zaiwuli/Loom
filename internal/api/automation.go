@@ -10,10 +10,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zaiwuli/Loom/internal/archive"
 	"github.com/zaiwuli/Loom/internal/events"
+	"github.com/zaiwuli/Loom/internal/extract"
 	"github.com/zaiwuli/Loom/internal/p115"
 	"github.com/zaiwuli/Loom/internal/worker"
 )
@@ -73,11 +75,92 @@ func (s *Server) onPollerTaskEvent(ctx context.Context, t worker.TaskItem, statu
 	if status == "done" {
 		if t.Kind == "extract" {
 			s.handlePostExtractOriginal(ctx, t)
+		} else {
+			s.handleOfflineAutoExtract(ctx, t)
 		}
 		s.notifyEvent(ctx, "done", "Loom 任务完成", fmt.Sprintf("%s\n%s", t.Title, detail))
 	} else if status == "failed" {
 		s.notifyEvent(ctx, "failed", "Loom 任务失败告警", fmt.Sprintf("%s\n%s", t.Title, detail))
 	}
+}
+
+// handleOfflineAutoExtract automatically discovers newly downloaded archives and triggers cloud extraction.
+func (s *Server) handleOfflineAutoExtract(ctx context.Context, t worker.TaskItem) {
+	unpackCfg := s.loadUnpackConfig(ctx)
+	if unpackCfg.AutoExtractOffline != nil && !*unpackCfg.AutoExtractOffline {
+		return
+	}
+	targetCID := strings.TrimSpace(t.TargetCID)
+	if targetCID == "" {
+		return
+	}
+	items, err := s.scanWorkbenchItems(ctx, targetCID)
+	if err != nil || len(items) == 0 {
+		return
+	}
+	submitted := 0
+	for _, it := range items {
+		if it.BundleKind == archive.BundleArchive && it.ExtractRoute == extract.RouteCloud115 && it.Pickcode != "" {
+			if err := s.submitCloudExtractAuto(ctx, it); err == nil {
+				submitted++
+				if submitted >= 5 {
+					break
+				}
+			}
+		}
+	}
+	if submitted > 0 {
+		msg := fmt.Sprintf("离线任务「%s」完成后已自动接力提交 %d 个压缩包云解压", t.Title, submitted)
+		s.store.AppendLog(ctx, "extract", "info", msg)
+		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
+	}
+}
+
+type idempEntry struct {
+	payload map[string]any
+	exp     time.Time
+}
+
+type idempCache struct {
+	mu    sync.Mutex
+	items map[string]idempEntry
+}
+
+func (c *idempCache) Get(key string) (map[string]any, bool) {
+	if key == "" {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.items == nil {
+		return nil, false
+	}
+	ent, ok := c.items[key]
+	if !ok || time.Now().After(ent.exp) {
+		delete(c.items, key)
+		return nil, false
+	}
+	return ent.payload, true
+}
+
+func (c *idempCache) Set(key string, payload map[string]any) {
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.items == nil {
+		c.items = make(map[string]idempEntry)
+	}
+	now := time.Now()
+	if len(c.items) > 200 {
+		for k, v := range c.items {
+			if now.After(v.exp) {
+				delete(c.items, k)
+			}
+		}
+	}
+	c.items[key] = idempEntry{payload: payload, exp: now.Add(10 * time.Minute)}
 }
 
 // handlePostExtractOriginal moves or deletes the original archive after cloud extraction succeeds.

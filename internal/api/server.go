@@ -63,6 +63,7 @@ type Server struct {
 	cloudExtractMu   sync.Mutex
 	workbenchExecMu  sync.Mutex
 	barkWin          barkWindowState
+	idemp            idempCache
 	mux              *http.ServeMux
 }
 
@@ -191,6 +192,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/rules/preview", s.handlePreviewRule)
 	s.mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
 	s.mux.HandleFunc("POST /api/v1/tasks/magnet", s.handleSubmitMagnets)
+	s.mux.HandleFunc("POST /api/v1/offline/import", s.handleSubmitMagnets)
+	s.mux.HandleFunc("POST /api/115/offline/import", s.handleSubmitMagnets)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.handleCancelTask)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/resume", s.handleResumeTask)
 	s.mux.HandleFunc("GET /api/v1/settings/unpack", s.handleGetUnpack)
