@@ -593,10 +593,24 @@ func (s *Server) handleInitCloudDirs(w http.ResponseWriter, r *http.Request) {
 		_, _ = ensure(archiveCID, sub)
 	}
 
-	// If DefaultOutputRootCID is unset, automatically bind it to 归档区.
-	if rulesCfg, err := s.store.LoadRules(r.Context()); err == nil && strings.TrimSpace(rulesCfg.DefaultOutputRootCID) == "" {
-		rulesCfg.DefaultOutputRootCID = archiveCID
-		_ = s.store.SaveRules(r.Context(), rulesCfg)
+	// Bind 解压输出 to unpack default output & date-folding parent if unset (keep 归档分类库 for user selection).
+	unpackCfg := s.loadUnpackConfig(r.Context())
+	if strings.TrimSpace(unpackCfg.ExtractOutputCID) == "" {
+		unpackCfg.ExtractOutputCID = extractCID
+		_ = s.saveUnpackConfig(r.Context(), unpackCfg)
+	}
+	var foldCfg FoldingConfig
+	_, _ = s.store.GetJSON(r.Context(), "folding_config", &foldCfg)
+	if strings.TrimSpace(foldCfg.ParentCID) == "" {
+		if foldCfg.KeepDays <= 0 {
+			foldCfg.KeepDays = 7
+		}
+		if strings.TrimSpace(foldCfg.ArchiveTitle) == "" {
+			foldCfg.ArchiveTitle = "历史归档"
+		}
+		foldCfg.ParentCID = extractCID
+		foldCfg.ParentName = "解压输出"
+		_ = s.store.SetJSON(r.Context(), "folding_config", foldCfg)
 	}
 
 	s.store.AppendLog(r.Context(), "p115", "info", fmt.Sprintf("已一键初始化 115 云目录（离线=%s，解压=%s，归档=%s）", offlineCID, extractCID, archiveCID))

@@ -455,6 +455,7 @@ type RuleConfig struct {
 	AdKeywordMaxMB           float64              `json:"ad_keyword_max_mb"`
 	DedupKeepPolicy          string               `json:"dedup_keep_policy"` // cleanest | newest | oldest
 	DefaultOutputRootCID     string               `json:"default_output_root_cid"`
+	SplitPhotoSet            bool                 `json:"split_photo_set"`
 	AutoCleanEmptyDateShells *bool                `json:"auto_clean_empty_date_shells"`
 	Categories               []CategoryRule       `json:"categories"`
 	CleanOptions             CleanOptions         `json:"clean_options"`

@@ -21,11 +21,18 @@ import (
 const maxFolderPeeks = 30
 
 type UnpackConfig struct {
-	SplitPhotoSet       bool     `json:"split_photo_set"`
+	OutputDateDir       *bool    `json:"output_date_dir"`
+	SquashRoot          *bool    `json:"squash_root"`
+	OriginalAction      string   `json:"original_action"`      // archive | keep | delete
+	CloudFailureAction  string   `json:"cloud_failure_action"` // confirm_local | auto_local | move_failed
+	ExtractOutputCID    string   `json:"extract_output_cid"`
 	KeepOriginalArchive bool     `json:"keep_original_archive"`
+	SplitPhotoSet       bool     `json:"split_photo_set,omitempty"`
 	Passwords           []string `json:"passwords"`
 	PasswordsSealed     string   `json:"passwords_sealed,omitempty"`
 }
+
+func boolPtr(v bool) *bool { return &v }
 
 type WorkbenchPlanItem struct {
 	FID          string             `json:"fid"`
@@ -47,8 +54,36 @@ type WorkbenchPlanItem struct {
 }
 
 func (s *Server) loadUnpackConfig(ctx context.Context) UnpackConfig {
-	cfg := UnpackConfig{KeepOriginalArchive: true, Passwords: []string{}}
+	cfg := UnpackConfig{
+		OutputDateDir:       boolPtr(true),
+		SquashRoot:          boolPtr(true),
+		OriginalAction:      "archive",
+		CloudFailureAction:  "confirm_local",
+		KeepOriginalArchive: true,
+		Passwords:           []string{},
+	}
 	_, _ = s.store.GetJSON(ctx, "unpack_config", &cfg)
+	if cfg.OutputDateDir == nil {
+		cfg.OutputDateDir = boolPtr(true)
+	}
+	if cfg.SquashRoot == nil {
+		cfg.SquashRoot = boolPtr(true)
+	}
+	switch cfg.OriginalAction {
+	case "archive", "keep", "delete":
+	default:
+		if cfg.KeepOriginalArchive {
+			cfg.OriginalAction = "archive"
+		} else {
+			cfg.OriginalAction = "delete"
+		}
+	}
+	cfg.KeepOriginalArchive = cfg.OriginalAction != "delete"
+	switch cfg.CloudFailureAction {
+	case "confirm_local", "auto_local", "move_failed":
+	default:
+		cfg.CloudFailureAction = "confirm_local"
+	}
 	if cfg.PasswordsSealed != "" {
 		if raw, err := s.store.OpenString(cfg.PasswordsSealed); err == nil {
 			var list []string
@@ -64,6 +99,50 @@ func (s *Server) loadUnpackConfig(ctx context.Context) UnpackConfig {
 	return cfg
 }
 
+func (s *Server) saveUnpackConfig(ctx context.Context, req UnpackConfig) error {
+	cleaned := make([]string, 0, len(req.Passwords))
+	seen := make(map[string]bool, len(req.Passwords))
+	for _, p := range req.Passwords {
+		p = strings.TrimSpace(p)
+		if p != "" && !seen[p] {
+			seen[p] = true
+			cleaned = append(cleaned, p)
+		}
+	}
+	rawPwds, _ := json.Marshal(cleaned)
+	sealedPwds, sealErr := s.store.SealString(string(rawPwds))
+	if sealErr != nil {
+		return sealErr
+	}
+	if req.OutputDateDir == nil {
+		req.OutputDateDir = boolPtr(true)
+	}
+	if req.SquashRoot == nil {
+		req.SquashRoot = boolPtr(true)
+	}
+	switch req.OriginalAction {
+	case "archive", "keep", "delete":
+	default:
+		req.OriginalAction = "archive"
+	}
+	switch req.CloudFailureAction {
+	case "confirm_local", "auto_local", "move_failed":
+	default:
+		req.CloudFailureAction = "confirm_local"
+	}
+	persisted := UnpackConfig{
+		OutputDateDir:       req.OutputDateDir,
+		SquashRoot:          req.SquashRoot,
+		OriginalAction:      req.OriginalAction,
+		CloudFailureAction:  req.CloudFailureAction,
+		ExtractOutputCID:    strings.TrimSpace(req.ExtractOutputCID),
+		KeepOriginalArchive: req.OriginalAction != "delete",
+		SplitPhotoSet:       req.SplitPhotoSet,
+		PasswordsSealed:     sealedPwds,
+	}
+	return s.store.SetJSON(ctx, "unpack_config", persisted)
+}
+
 func (s *Server) handleGetUnpack(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.loadUnpackConfig(r.Context()))
 }
@@ -74,34 +153,14 @@ func (s *Server) handlePutUnpack(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	cleaned := make([]string, 0, len(req.Passwords))
-	seen := make(map[string]bool, len(req.Passwords))
-	for _, p := range req.Passwords {
-		p = strings.TrimSpace(p)
-		if p != "" && !seen[p] {
-			seen[p] = true
-			cleaned = append(cleaned, p)
-		}
-	}
-	req.Passwords = cleaned
-	rawPwds, _ := json.Marshal(cleaned)
-	sealedPwds, sealErr := s.store.SealString(string(rawPwds))
-	if sealErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": sealErr.Error()})
-		return
-	}
-	persisted := UnpackConfig{
-		SplitPhotoSet:       req.SplitPhotoSet,
-		KeepOriginalArchive: req.KeepOriginalArchive,
-		PasswordsSealed:     sealedPwds,
-	}
-	if err := s.store.SetJSON(r.Context(), "unpack_config", persisted); err != nil {
+	if err := s.saveUnpackConfig(r.Context(), req); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	saved := s.loadUnpackConfig(r.Context())
 	s.store.AppendLog(r.Context(), "extract", "info", "已保存解压策略与密码本配置")
 	s.bus.Publish(events.Event{Type: "unpack_updated", Topic: "extract", Message: "已保存解压策略与密码本配置"})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "unpack": req})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "unpack": saved})
 }
 
 func matchCategory(name string, cfg archive.RuleConfig) (string, string) {
@@ -229,13 +288,13 @@ func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 				}
-				plan := archive.ClassifyBundle(subEntries, archive.ClassifyOptions{SplitPhotoSet: unpackCfg.SplitPhotoSet})
+				plan := archive.ClassifyBundle(subEntries, archive.ClassifyOptions{SplitPhotoSet: rulesCfg.SplitPhotoSet || unpackCfg.SplitPhotoSet})
 				item.BundleKind = plan.Kind
 				item.Atomic = plan.Atomic
 				item.Reason = plan.Reason
 			}
 		} else {
-			plan := archive.ClassifyBundle([]archive.BundleEntry{{RelPath: f.Name, Size: f.Size, IsDir: false}}, archive.ClassifyOptions{SplitPhotoSet: unpackCfg.SplitPhotoSet})
+			plan := archive.ClassifyBundle([]archive.BundleEntry{{RelPath: f.Name, Size: f.Size, IsDir: false}}, archive.ClassifyOptions{SplitPhotoSet: rulesCfg.SplitPhotoSet || unpackCfg.SplitPhotoSet})
 			item.BundleKind = plan.Kind
 			item.Atomic = plan.Atomic
 			item.Reason = plan.Reason
@@ -762,16 +821,40 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	unpackCfg := s.loadUnpackConfig(r.Context())
+	targetCID := req.OutputCID
+	if targetCID == "" || targetCID == "0" {
+		if strings.TrimSpace(unpackCfg.ExtractOutputCID) != "" {
+			targetCID = strings.TrimSpace(unpackCfg.ExtractOutputCID)
+		}
+	}
+	dateLabel := ""
+	if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
+		today := time.Now().Format("2006-01-02")
+		if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
+			return
+		}
+		if dateCID, derr := client.EnsureFolder(r.Context(), targetCID, today); derr == nil && dateCID != "" {
+			targetCID = dateCID
+			dateLabel = today
+		}
+	}
+
 	if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
 		return
 	}
-	extractID, err := client.StartExtract(r.Context(), req.Pickcode, req.OutputCID)
+	extractID, err := client.StartExtract(r.Context(), req.Pickcode, targetCID)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "启动云端解压失败：" + err.Error()})
 		return
 	}
 
+	detailMsg := "115 云端解压进行中，后台将自动同步完成状态"
+	if dateLabel != "" {
+		detailMsg = fmt.Sprintf("115 云端解压至 %s 日期目录，后台自动追踪进度", dateLabel)
+	}
 	_, _ = s.store.CreateTask(r.Context(), storage.Task{
 		Kind:      "extract",
 		SourceURI: req.Pickcode,
@@ -779,8 +862,8 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		Title:     fmt.Sprintf("云端解压（%s）", req.Pickcode),
 		Status:    "running",
 		Stage:     "extract_poll",
-		Detail:    "115 云端解压进行中，后台将自动同步完成状态",
-		TargetCID: req.OutputCID,
+		Detail:    detailMsg,
+		TargetCID: targetCID,
 	})
 	s.store.AppendLog(r.Context(), "extract", "info", fmt.Sprintf("已提交 115 云端解压任务（extract_id=%s）", extractID))
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交 115 云端解压任务，后台自动追踪进度"})
