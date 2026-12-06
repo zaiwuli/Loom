@@ -8,7 +8,7 @@ const props = defineProps({
   extractingPickcode: { type: String, default: '' },
   failedIds: { type: Array, default: () => [] }
 })
-const emit = defineEmits(['reset', 'extract', 'select-all'])
+const emit = defineEmits(['reset', 'extract', 'local-extract', 'select-all'])
 
 const mobilePane = ref('target') // target | source
 const searchQuery = ref('')
@@ -31,6 +31,9 @@ const newFolderInput = ref('')
 const showNewFolderBox = ref(false)
 const undoStack = ref([])
 const confirmResetOpen = ref(false)
+const showBatchBar = ref(false)
+const batchDirInput = ref('')
+const batchYMInput = ref('')
 
 try {
   const sv = localStorage.getItem('loom_wb_dst_view')
@@ -383,6 +386,46 @@ function cancelRename() {
   editingDraft.value = ''
 }
 
+
+const selectedItems = computed(() => props.items.filter((it) => it.selected && it.fid && !it.locked))
+
+function applyBatchDir() {
+  const dir = batchDirInput.value.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').trim()
+  if (!dir || dir.split('/').includes('..') || !selectedItems.value.length) return
+  pushUndoSnapshot()
+  for (const it of selectedItems.value) {
+    it.target_subdir = dir
+    if (it.action_type === 'trash') it.action_type = 'move'
+    it._manual = true
+  }
+  batchDirInput.value = ''
+}
+
+function applyBatchYM() {
+  const ym = batchYMInput.value.trim()
+  if (!/^\d{4}-\d{2}$/.test(ym) || !selectedItems.value.length) return
+  const yr = ym.slice(0, 4)
+  pushUndoSnapshot()
+  for (const it of selectedItems.value) {
+    const base = (it.category && it.category !== '默认归档' && it.category !== '待清理' && it.category !== '待删除') ? it.category : '酒店偷拍'
+    it.target_subdir = `${base}/${yr}年/${ym}`
+    it.action_type = 'move'
+    it.review_required = false
+    it._manual = true
+  }
+  batchYMInput.value = ''
+}
+
+function applyBatchAction(act) {
+  if (!selectedItems.value.length) return
+  pushUndoSnapshot()
+  for (const it of selectedItems.value) {
+    it.action_type = act
+    if (act === 'trash') it.target_subdir = '待清理'
+    it._manual = true
+  }
+}
+
 function confirmReset() {
   confirmResetOpen.value = false
   customDirs.value = []
@@ -406,6 +449,7 @@ function confirmReset() {
           <input v-model="searchQuery" placeholder="搜索文件名或目录..." class="w-full h-8 pl-8 pr-3 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/15" />
         </div>
         <button class="shrink-0 h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink transition" @click="showNewFolderBox = !showNewFolderBox">+ 新建目录</button>
+        <button v-if="selectedItems.length" class="shrink-0 h-8 px-2.5 rounded-lg border text-xs font-medium transition" :class="showBatchBar ? 'bg-accent text-white border-accent' : 'border-accent/30 bg-accent/10 text-accent'" @click="showBatchBar = !showBatchBar">批量调整 ({{ selectedItems.length }})</button>
       </div>
       <div class="flex items-center gap-1.5 flex-wrap text-xs">
         <button v-if="undoStack.length" class="h-8 px-2.5 rounded-lg border border-amber-400/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold" @click="undoLast">撤销 ({{ undoStack.length }})</button>
@@ -435,6 +479,22 @@ function confirmReset() {
       <button v-if="manualCount" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'manual' ? 'bg-accent border-accent text-white' : 'bg-accent/10 border-accent/25 text-accent'" @click="quickFilter = 'manual'">
         已微调 ({{ manualCount }})
       </button>
+    </div>
+
+    <!-- Batch Review Action Bar (B6) -->
+    <div v-if="showBatchBar && selectedItems.length" class="p-3 rounded-xl bg-subtle/70 border border-subtle flex items-center gap-2 flex-wrap text-xs">
+      <div class="flex items-center gap-1.5">
+        <input v-model="batchDirInput" placeholder="批量改目标目录，如 大神约拍/鱼哥" class="w-44 h-8 px-2.5 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" @keyup.enter="applyBatchDir" />
+        <button class="h-8 px-2.5 rounded-lg bg-accent text-white font-semibold" @click="applyBatchDir">改目录</button>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <input v-model="batchYMInput" placeholder="补年月 YYYY-MM" class="w-32 h-8 px-2.5 rounded-lg font-mono border border-subtle bg-surface focus:outline-none focus:border-accent" @keyup.enter="applyBatchYM" />
+        <button class="h-8 px-2.5 rounded-lg border border-accent/35 bg-accent/10 text-accent font-semibold" @click="applyBatchYM">补年月</button>
+      </div>
+      <div class="flex items-center gap-1.5 ml-auto">
+        <button class="h-8 px-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 font-semibold" @click="applyBatchAction('trash')">批量标直删</button>
+        <button class="h-8 px-2.5 rounded-lg border border-subtle bg-surface text-ink-secondary font-medium" @click="applyBatchAction('move')">恢复移动</button>
+      </div>
     </div>
 
     <!-- New Folder Inline Box -->
@@ -627,6 +687,9 @@ function confirmReset() {
                 <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold" @click="emit('extract', e.item)">
                   {{ extractingPickcode === e.item.pickcode ? '解压中' : '云解压' }}
                 </button>
+                <button v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold" @click="emit('local-extract', e.item)">
+                  本地7z
+                </button>
               </div>
               <div class="flex items-center gap-0.5 shrink-0 transition-opacity"
                    :class="clipboardSet.has(e.key) || collisionKeys.has(e.key) ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'">
@@ -710,6 +773,9 @@ function confirmReset() {
               <span v-if="e.item.atomic" class="text-[10px] text-amber-600 dark:text-amber-400">整目录</span>
               <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold" @click.stop="emit('extract', e.item)">
                 {{ extractingPickcode === e.item.pickcode ? '解压中' : '云解压' }}
+              </button>
+              <button v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode" :disabled="!!extractingPickcode" class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold" @click.stop="emit('local-extract', e.item)">
+                本地7z
               </button>
               <span v-if="!e.item.fid" class="text-[10px] text-rose-500 font-medium">未匹配</span>
             </div>
