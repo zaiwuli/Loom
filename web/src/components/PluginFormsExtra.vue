@@ -131,10 +131,38 @@ function removeSourceItem(idx) {
 }
 
 function pickSourceFolder() {
-  emit('open-picker', (f) => {
-    newSrc.value.kind = 'cloud_115'
-    newSrc.value.target = f.cid
-    newSrc.value.name = f.name
+  if (newSrc.value.kind === 'local_dir') {
+    emit('open-picker', {
+      mode: 'local',
+      allowSwitch: true,
+      onSelect: (f) => {
+        if (f.mode === 'local') {
+          newSrc.value.kind = 'local_dir'
+          newSrc.value.target = f.path
+          newSrc.value.name = f.name || f.path
+        } else {
+          newSrc.value.kind = 'cloud_115'
+          newSrc.value.target = f.cid
+          newSrc.value.name = f.name
+        }
+      }
+    })
+    return
+  }
+  emit('open-picker', {
+    mode: 'cloud_115',
+    allowSwitch: true,
+    onSelect: (f) => {
+      if (f.mode === 'local') {
+        newSrc.value.kind = 'local_dir'
+        newSrc.value.target = f.path
+        newSrc.value.name = f.name || f.path
+      } else {
+        newSrc.value.kind = 'cloud_115'
+        newSrc.value.target = f.cid
+        newSrc.value.name = f.name
+      }
+    }
   })
 }
 
@@ -398,8 +426,8 @@ defineExpose({ save, saving })
       </select>
       <input v-model="newSrc.name" placeholder="来源名称（如 115 离线目录）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       <div class="flex gap-1.5">
-        <input v-model="newSrc.target" :placeholder="newSrc.kind === 'cloud_115' ? '目录 CID' : '/data/watch'" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-        <button v-if="newSrc.kind === 'cloud_115'" class="shrink-0 h-10 px-2.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pickSourceFolder">选目录</button>
+        <input v-model="newSrc.target" :placeholder="newSrc.kind === 'cloud_115' ? '目录 CID' : '/media/downloads'" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+        <button class="shrink-0 h-10 px-2.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pickSourceFolder">选目录</button>
       </div>
       <button class="h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold hover:bg-subtle" @click="addSourceItem">+ 添加来源</button>
     </div>

@@ -792,13 +792,18 @@ function confirmReset() {
     </div>
 
     <!-- Confirm Reset Modal -->
-    <div v-if="confirmResetOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4" @click.self="confirmResetOpen = false">
-      <div class="w-full max-w-xs loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
-        <h3 class="font-bold text-base text-ink">确认重置当前方案？</h3>
-        <p class="text-xs text-ink-secondary leading-relaxed">将清空本次所有的手工改名、移动和新建目录调整，恢复到初始状态。</p>
-        <div class="flex justify-end gap-2">
-          <button class="h-8 px-3 rounded-lg border border-subtle text-xs font-semibold text-ink-secondary" @click="confirmResetOpen = false">取消</button>
-          <button class="h-8 px-4 rounded-lg bg-rose-600 text-white text-xs font-semibold" @click="confirmReset">确认重置</button>
+    <div v-if="confirmResetOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4 sm:p-6" @click.self="confirmResetOpen = false">
+      <div class="w-full max-w-md loom-card rounded-2xl border border-subtle shadow-2xl overflow-hidden">
+        <div class="px-6 py-4 border-b border-subtle flex items-center justify-between">
+          <h3 class="font-bold text-base text-ink">确认重置当前方案？</h3>
+          <button class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmResetOpen = false">关闭</button>
+        </div>
+        <div class="p-6">
+          <p class="text-sm text-ink-secondary leading-relaxed">将清空本次所有的手工改名、移动和新建目录调整，恢复到初始扫描状态。</p>
+        </div>
+        <div class="px-6 py-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
+          <button class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmResetOpen = false">取消</button>
+          <button class="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition" @click="confirmReset">确认重置</button>
         </div>
       </div>
     </div>
