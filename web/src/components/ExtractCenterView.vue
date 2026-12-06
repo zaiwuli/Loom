@@ -18,6 +18,7 @@ const maxDepth = ref(4)
 const scanning = ref(false)
 const submitting = ref(false)
 const busyItemIds = ref(new Set())
+const submittedIds = ref(new Set())
 const items = ref([])
 const selectedIds = ref(new Set())
 const query = ref('')
@@ -280,8 +281,10 @@ async function handleRowExtract(it) {
     const nextSel = new Set(selectedIds.value)
     nextSel.delete(it.id)
     selectedIds.value = nextSel
-    emit('toast', `已提交解压任务：${it.name}`)
-    emit('jump-tasks')
+    const nextSub = new Set(submittedIds.value)
+    nextSub.add(it.id)
+    submittedIds.value = nextSub
+    emit('toast', `已提交解压任务：${it.name}（可在「任务中心」查看实时进度）`)
   } catch (e) {
     emit('toast', e.message)
   } finally {
@@ -471,7 +474,7 @@ async function triggerFromPeek(route) {
                     :disabled="busyItemIds.has(it.id) || submitting"
                     class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-accent hover:text-accent text-xs font-semibold transition disabled:opacity-45"
                     @click="handleRowExtract(it)">
-              {{ busyItemIds.has(it.id) ? '提交中...' : '立即解压' }}
+              {{ busyItemIds.has(it.id) ? '提交中...' : (submittedIds.has(it.id) ? '已提交' : '立即解压') }}
             </button>
           </div>
         </div>

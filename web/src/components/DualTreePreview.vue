@@ -417,7 +417,7 @@ function applyBatchYM() {
   const yr = ym.slice(0, 4)
   pushUndoSnapshot()
   for (const it of selectedItems.value) {
-    const base = (it.category && it.category !== '默认归档' && it.category !== '待清理' && it.category !== '待删除') ? it.category : '酒店偷拍'
+    const base = (it.category && it.category !== '默认归档' && it.category !== '待清理' && it.category !== '待删除') ? it.category : '默认归档'
     it.target_subdir = `${base}/${yr}年/${ym}`
     it.action_type = 'move'
     it.review_required = false
@@ -494,7 +494,7 @@ function confirmReset() {
     <!-- Batch Review Action Bar (B6) -->
     <div v-if="showBatchBar && selectedItems.length" class="p-3 rounded-xl bg-subtle/70 border border-subtle flex items-center gap-2 flex-wrap text-xs">
       <div class="flex items-center gap-1.5">
-        <input v-model="batchDirInput" placeholder="批量改目标目录，如 大神约拍/鱼哥" class="w-44 h-8 px-2.5 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" @keyup.enter="applyBatchDir" />
+        <input v-model="batchDirInput" placeholder="批量改目标目录，如 电影/2026" class="w-44 h-8 px-2.5 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" @keyup.enter="applyBatchDir" />
         <button class="h-8 px-2.5 rounded-lg bg-accent text-white font-semibold" @click="applyBatchDir">改目录</button>
       </div>
       <div class="flex items-center gap-1.5">

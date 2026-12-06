@@ -64,6 +64,7 @@ type Server struct {
 	localExtractMu   sync.Mutex
 	localExtractSem  chan struct{}
 	taskCancels      sync.Map
+	monitorStoreMu   sync.Mutex
 	httpClient       *http.Client
 	workbenchExecMu  sync.Mutex
 	barkWin          barkWindowState
