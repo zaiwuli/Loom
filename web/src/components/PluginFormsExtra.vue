@@ -35,7 +35,7 @@ const schedules = ref([])
 const folding = ref({ enabled: false, keep_days: 7, parent_cid: '', parent_name: '', clean_empty: true, archive_title: '历史归档' })
 
 // 7. Telegram
-const tg = ref({ enabled: false, bot_token: '', has_token: false, chat_id: '', bot_menu: true, notify_done: true, notify_failed: true, notify_archive: true })
+const tg = ref({ enabled: false, bot_token: '', has_token: false, chat_id: '', api_base: '', proxy_url: '', bot_menu: true, notify_done: true, notify_failed: true, notify_archive: true })
 
 // 8. Webhook
 const wh = ref({ enabled: false, preset: 'bark', url: '', secret: '', has_secret: false, notify_done: true, notify_failed: true, notify_archive: true })
@@ -568,6 +568,14 @@ defineExpose({ save, saving })
       <div>
         <label class="block text-xs font-semibold text-ink-secondary mb-1.5">Chat ID</label>
         <input v-model="tg.chat_id" placeholder="个人或群组会话 ID" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">API 反代地址（可选，国内 NAS 推荐）</label>
+        <input v-model="tg.api_base" placeholder="留空直连官方，或填 https://tg-proxy.example.com" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">HTTP / SOCKS5 代理（可选）</label>
+        <input v-model="tg.proxy_url" placeholder="如 http://192.168.1.2:7890 或 socks5://..." class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </div>
     <div class="flex items-center gap-4 flex-wrap text-xs">

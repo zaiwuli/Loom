@@ -113,11 +113,15 @@ const collisionKeys = computed(() => {
 
 const unmatchedCount = computed(() => props.items.filter((it) => !it.fid).length)
 const manualCount = computed(() => props.items.filter((it) => it._manual).length)
+const reviewCount = computed(() => props.items.filter((it) => it.review_required).length)
+const trashCount = computed(() => props.items.filter((it) => it.action_type === 'trash').length)
 const isFlatFilter = computed(() => !!searchQuery.value.trim() || quickFilter.value !== 'all')
 
 watch(collisionKeys, (s) => { if (quickFilter.value === 'conflict' && s.size === 0) quickFilter.value = 'all' })
 watch(unmatchedCount, (n) => { if (quickFilter.value === 'unmatched' && n === 0) quickFilter.value = 'all' })
 watch(manualCount, (n) => { if (quickFilter.value === 'manual' && n === 0) quickFilter.value = 'all' })
+watch(reviewCount, (n) => { if (quickFilter.value === 'review' && n === 0) quickFilter.value = 'all' })
+watch(trashCount, (n) => { if (quickFilter.value === 'trash' && n === 0) quickFilter.value = 'all' })
 
 defineExpose({
   collisionCount: computed(() => collisionKeys.value.size),
@@ -133,6 +137,8 @@ const filteredEntries = computed(() => {
     if (f === 'conflict' && !collisionKeys.value.has(key)) return
     if (f === 'unmatched' && it.fid) return
     if (f === 'manual' && !it._manual) return
+    if (f === 'review' && !it.review_required) return
+    if (f === 'trash' && it.action_type !== 'trash') return
     if (q) {
       const hit =
         (it.original_name || '').toLowerCase().includes(q) ||
@@ -410,7 +416,7 @@ function confirmReset() {
     </div>
 
     <!-- Quick Filter Pills -->
-    <div v-if="collisionKeys.size || unmatchedCount || manualCount" class="flex items-center gap-1.5 flex-wrap text-xs">
+    <div v-if="collisionKeys.size || unmatchedCount || manualCount || reviewCount || trashCount" class="flex items-center gap-1.5 flex-wrap text-xs">
       <button class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'all' ? 'bg-accent/10 border-accent/35 text-accent font-semibold' : 'border-transparent text-ink-secondary hover:bg-subtle'" @click="quickFilter = 'all'">
         全部 ({{ items.length }})
       </button>
@@ -419,6 +425,12 @@ function confirmReset() {
       </button>
       <button v-if="unmatchedCount" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'unmatched' ? 'bg-amber-600 border-amber-600 text-white' : 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'" @click="quickFilter = 'unmatched'">
         未匹配 ({{ unmatchedCount }})
+      </button>
+      <button v-if="reviewCount" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'review' ? 'bg-amber-600 border-amber-600 text-white' : 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'" @click="quickFilter = 'review'">
+        待复核 ({{ reviewCount }})
+      </button>
+      <button v-if="trashCount" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'trash' ? 'bg-rose-600 border-rose-600 text-white' : 'bg-rose-500/10 border-rose-500/25 text-rose-600 dark:text-rose-400'" @click="quickFilter = 'trash'">
+        直删回收站 ({{ trashCount }})
       </button>
       <button v-if="manualCount" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'manual' ? 'bg-accent border-accent text-white' : 'bg-accent/10 border-accent/25 text-accent'" @click="quickFilter = 'manual'">
         已微调 ({{ manualCount }})
@@ -595,7 +607,7 @@ function confirmReset() {
                  !e.item.selected ? 'opacity-55' : ''
                ]">
             <div class="flex items-center gap-2.5 min-w-0">
-              <input type="checkbox" v-model="e.item.selected" :disabled="!e.item.fid" class="w-3.5 h-3.5 accent-blue-600 shrink-0 disabled:opacity-40" />
+              <input type="checkbox" v-model="e.item.selected" :disabled="!e.item.fid || e.item.locked" class="w-3.5 h-3.5 accent-blue-600 shrink-0 disabled:opacity-40" />
               <PluginIcon :icon="fileIconName(e.item)" class="w-[18px] h-[18px] shrink-0" :class="fileIconColor(e.item)" />
               <div class="flex-1 min-w-0 flex items-center gap-1.5">
                 <input v-if="editingKey === e.key"
@@ -609,6 +621,8 @@ function confirmReset() {
                        class="w-full h-7 px-2 rounded-md text-xs font-mono bg-surface border border-accent focus:outline-none" />
                 <span v-else class="text-[13px] text-ink truncate cursor-text" :title="e.item.original_path || e.item.original_name" @dblclick="startRename(e.key, e.item.proposed_name)">{{ e.item.proposed_name }}</span>
                 <span v-if="e.item._manual" class="w-1.5 h-1.5 rounded-full bg-accent shrink-0" title="已微调"></span>
+                <span v-if="e.item.action_type === 'trash'" class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10px] font-semibold shrink-0">直删</span>
+                <span v-if="e.item.locked" class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold shrink-0">活跃锁定</span>
                 <span v-if="e.item.atomic" class="text-[10px] text-amber-600 dark:text-amber-400 shrink-0">整目录</span>
                 <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold" @click="emit('extract', e.item)">
                   {{ extractingPickcode === e.item.pickcode ? '解压中' : '云解压' }}
@@ -666,7 +680,7 @@ function confirmReset() {
                        : 'hover:bg-subtle/70',
                  !e.item.selected ? 'opacity-55' : ''
                ]">
-            <input type="checkbox" v-model="e.item.selected" :disabled="!e.item.fid" class="absolute top-2 left-2 w-3.5 h-3.5 accent-blue-600 transition-opacity" :class="e.item.selected ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'" />
+            <input type="checkbox" v-model="e.item.selected" :disabled="!e.item.fid || e.item.locked" class="absolute top-2 left-2 w-3.5 h-3.5 accent-blue-600 transition-opacity" :class="e.item.selected ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'" />
             <div class="absolute top-1.5 right-1.5 flex items-center gap-0.5 bg-surface/95 border border-subtle rounded-lg p-0.5 shadow-sm transition-opacity opacity-100 md:opacity-0 md:group-hover:opacity-100">
               <button title="重命名" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key, e.item.proposed_name)">
                 <PluginIcon icon="edit" class="w-3.5 h-3.5" />
