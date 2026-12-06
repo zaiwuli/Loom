@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch, onMounted } from 'vue'
 import { api } from '../api/client'
+import ToggleSwitch from './ToggleSwitch.vue'
 
 const props = defineProps({
   pluginId: { type: String, required: true },
@@ -311,28 +312,28 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
 <template>
   <!-- 1. Sources -->
   <div v-if="pluginId === 'sources'" class="space-y-4">
-    <p class="text-xs text-slate-500">管理需要持续关注的 115 云端目录或本地 NAS 目录，便于快速进入工作台扫描与归档。</p>
+    <p class="text-xs text-ink-secondary">管理需要持续关注的 115 云端目录或本地 NAS 目录，便于快速进入工作台扫描与归档。</p>
     <div class="grid grid-cols-1 md:grid-cols-4 gap-2">
-      <select v-model="newSrc.kind" class="h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
+      <select v-model="newSrc.kind" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent">
         <option value="cloud_115">115 云目录</option>
         <option value="local_dir">本地 NAS 目录</option>
       </select>
-      <input v-model="newSrc.name" placeholder="来源名称（如 115 离线目录）" class="h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+      <input v-model="newSrc.name" placeholder="来源名称（如 115 离线目录）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       <div class="flex gap-1.5">
-        <input v-model="newSrc.target" :placeholder="newSrc.kind === 'cloud_115' ? '目录 CID' : '/data/watch'" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+        <input v-model="newSrc.target" :placeholder="newSrc.kind === 'cloud_115' ? '目录 CID' : '/data/watch'" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
         <button v-if="newSrc.kind === 'cloud_115'" class="shrink-0 h-10 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold" @click="pickSourceFolder">选目录</button>
       </div>
-      <button class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="addSourceItem">+ 添加来源</button>
+      <button class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-subtle" @click="addSourceItem">+ 添加来源</button>
     </div>
-    <div v-if="!sources.length" class="py-6 text-center text-xs text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">暂未配置监控来源</div>
+    <div v-if="!sources.length" class="py-6 text-center text-xs text-ink-muted border border-dashed border-subtle rounded-xl">暂未配置监控来源</div>
     <div v-else class="space-y-2">
-      <div v-for="(s, i) in sources" :key="s.id || i" class="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+      <div v-for="(s, i) in sources" :key="s.id || i" class="flex items-center justify-between gap-2 p-3 rounded-xl border border-subtle">
         <div class="flex items-center gap-2.5 min-w-0">
           <input type="checkbox" v-model="s.enabled" class="w-4 h-4 accent-blue-600" />
-          <span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 dark:bg-slate-800">{{ s.kind === 'cloud_115' ? '115 云端' : '本地目录' }}</span>
+          <span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-subtle">{{ s.kind === 'cloud_115' ? '115 云端' : '本地目录' }}</span>
           <div class="min-w-0">
             <div class="text-sm font-semibold truncate">{{ s.name }}</div>
-            <div class="text-xs font-mono text-slate-400 truncate">{{ s.target }}</div>
+            <div class="text-xs font-mono text-ink-muted truncate">{{ s.target }}</div>
           </div>
         </div>
         <button class="text-xs text-rose-500 font-semibold shrink-0" @click="removeSourceItem(i)">删除</button>
@@ -344,12 +345,12 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
   <!-- 2. Year Rules -->
   <div v-else-if="pluginId === 'year_rules'" class="space-y-4">
     <div>
-      <label class="block text-xs font-semibold text-slate-500 mb-1.5">旧资源年份阈值（早于该年份的资源归入待清理/低优先级）</label>
-      <input v-model.number="yearForm.delete_before_year" type="number" min="1990" max="2035" class="w-40 h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">旧资源年份阈值（早于该年份的资源归入待清理/低优先级）</label>
+      <input v-model.number="yearForm.delete_before_year" type="number" min="1990" max="2035" class="w-40 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
     <div>
-      <label class="block text-xs font-semibold text-slate-500 mb-1.5">指定目录强制年份映射（每行一条，格式：目录名=年份，如 2024合集=2024）</label>
-      <textarea v-model="yearForm.overridesText" rows="5" placeholder="经典收藏=2023&#10;年度精选=2025" class="w-full p-3 rounded-xl text-sm font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"></textarea>
+      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">指定目录强制年份映射（每行一条，格式：目录名=年份，如 2024合集=2024）</label>
+      <textarea v-model="yearForm.overridesText" rows="5" placeholder="经典收藏=2023&#10;年度精选=2025" class="w-full p-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"></textarea>
     </div>
     <button class="h-10 px-5 rounded-xl bg-accent text-white text-sm font-semibold" @click="saveYearRules">保存年份规则</button>
   </div>
@@ -358,16 +359,16 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
   <div v-else-if="pluginId === 'junk'" class="space-y-4">
     <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
       <div>
-        <label class="block text-xs font-semibold text-slate-500 mb-1.5">小视频过滤阈值（MB）</label>
-        <input v-model.number="junkForm.small_video_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">小视频过滤阈值（MB）</label>
+        <input v-model.number="junkForm.small_video_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
       <div>
-        <label class="block text-xs font-semibold text-slate-500 mb-1.5">含广告词文件体积上限（MB）</label>
-        <input v-model.number="junkForm.ad_keyword_max_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">含广告词文件体积上限（MB）</label>
+        <input v-model.number="junkForm.ad_keyword_max_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
       <div>
-        <label class="block text-xs font-semibold text-slate-500 mb-1.5">同 SHA1 查重保留策略</label>
-        <select v-model="junkForm.dedup_keep_policy" class="w-full h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">同 SHA1 查重保留策略</label>
+        <select v-model="junkForm.dedup_keep_policy" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent">
           <option value="cleanest">保留命名最干净的</option>
           <option value="newest">保留最新上传的</option>
           <option value="oldest">保留最早上传的</option>
@@ -375,27 +376,27 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
       </div>
     </div>
     <div>
-      <label class="block text-xs font-semibold text-slate-500 mb-1.5">广告/垃圾文件后缀（逗号分隔）</label>
-      <input v-model="junkForm.ad_exts_text" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">广告/垃圾文件后缀（逗号分隔）</label>
+      <input v-model="junkForm.ad_exts_text" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
     <div>
-      <label class="block text-xs font-semibold text-slate-500 mb-1.5">广告关键词（每行一个或逗号分隔）</label>
-      <textarea v-model="junkForm.ad_keywords_text" rows="5" class="w-full p-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"></textarea>
+      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">广告关键词（每行一个或逗号分隔）</label>
+      <textarea v-model="junkForm.ad_keywords_text" rows="5" class="w-full p-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"></textarea>
     </div>
     <button class="h-10 px-5 rounded-xl bg-accent text-white text-sm font-semibold" @click="saveJunkRules">保存过滤与查重策略</button>
   </div>
 
   <!-- 4. Media Extensions -->
   <div v-else-if="pluginId === 'media_exts'" class="space-y-3.5">
-    <p class="text-xs text-slate-500">逗号分隔，需带英文句点（如 `.mp4, .mkv`），决定扫描时的资源类型识别与套包绑定。</p>
+    <p class="text-xs text-ink-secondary">逗号分隔，需带英文句点（如 `.mp4, .mkv`），决定扫描时的资源类型识别与套包绑定。</p>
     <div v-for="field in [
       { key: 'video', label: '视频扩展名' },
       { key: 'image', label: '图片扩展名' },
       { key: 'archive', label: '压缩包扩展名' },
       { key: 'subtitle', label: '字幕/伴随文件扩展名' }
     ]" :key="field.key">
-      <label class="block text-xs font-semibold text-slate-500 mb-1">{{ field.label }}</label>
-      <input v-model="mediaForm[field.key]" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+      <label class="block text-xs font-semibold text-ink-secondary mb-1">{{ field.label }}</label>
+      <input v-model="mediaForm[field.key]" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
     <button class="h-10 px-5 rounded-xl bg-accent text-white text-sm font-semibold" @click="saveMediaExts">保存文件类型白名单</button>
   </div>
@@ -403,25 +404,25 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
   <!-- 5. Schedules -->
   <div v-else-if="pluginId === 'schedules'" class="space-y-4">
     <div class="flex items-center justify-between gap-2">
-      <p class="text-xs text-slate-500">按 Cron 计划定期扫描指定 115 目录，默认「仅生成预览方案」确保安全。</p>
+      <p class="text-xs text-ink-secondary">按 Cron 计划定期扫描指定 115 目录，默认「仅生成预览方案」确保安全。</p>
       <button class="shrink-0 h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold" @click="addSchedule">+ 新建计划</button>
     </div>
-    <div v-if="!schedules.length" class="py-6 text-center text-xs text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">暂无定时归档计划</div>
-    <div v-for="(sc, i) in schedules" :key="sc.id || i" class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+    <div v-if="!schedules.length" class="py-6 text-center text-xs text-ink-muted border border-dashed border-subtle rounded-xl">暂无定时归档计划</div>
+    <div v-for="(sc, i) in schedules" :key="sc.id || i" class="p-3.5 rounded-xl border border-subtle space-y-2.5">
       <div class="flex items-center justify-between gap-2">
         <label class="flex items-center gap-2 text-xs font-semibold">
           <input type="checkbox" v-model="sc.enabled" class="w-4 h-4 accent-blue-600" />
-          <input v-model="sc.name" class="h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold" />
+          <input v-model="sc.name" class="h-8 px-2 rounded-lg border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent text-xs font-semibold" />
         </label>
         <button class="text-xs text-rose-500 font-semibold" @click="removeSchedule(i)">删除</button>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
-        <input v-model="sc.cron_expr" placeholder="Cron（如 0 3 * * *）" class="h-9 px-2.5 rounded-lg font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+        <input v-model="sc.cron_expr" placeholder="Cron（如 0 3 * * *）" class="h-9 px-2.5 rounded-lg font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
         <div class="flex gap-1">
-          <input v-model="sc.target_cid" placeholder="源目录 CID" class="flex-1 min-w-0 h-9 px-2.5 rounded-lg font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+          <input v-model="sc.target_cid" placeholder="源目录 CID" class="flex-1 min-w-0 h-9 px-2.5 rounded-lg font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
           <button class="shrink-0 px-2 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold" @click="pickScheduleTarget(i)">选目录</button>
         </div>
-        <select v-model="sc.policy" class="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
+        <select v-model="sc.policy" class="h-9 px-2.5 rounded-lg border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent">
           <option value="plan_only">仅扫描预览（推荐）</option>
           <option value="auto_safe_only">自动安全执行（≤50项）</option>
         </select>
@@ -433,28 +434,28 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
   <!-- 6. Folding -->
   <div v-else-if="pluginId === 'folding'" class="space-y-4">
     <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
-      <input type="checkbox" v-model="folding.enabled" class="w-4 h-4 accent-blue-600" />
+      <ToggleSwitch v-model="folding.enabled" />
       <span>启用日期目录自动折叠（将过期 `YYYY-MM-DD` 目录收纳进历史归档）</span>
     </label>
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
       <div>
-        <label class="block text-xs font-semibold text-slate-500 mb-1.5">保留最近几天不折叠</label>
-        <input v-model.number="folding.keep_days" type="number" min="1" max="365" class="w-full h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">保留最近几天不折叠</label>
+        <input v-model.number="folding.keep_days" type="number" min="1" max="365" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
       <div>
-        <label class="block text-xs font-semibold text-slate-500 mb-1.5">归档收纳目录名</label>
-        <input v-model="folding.archive_title" placeholder="历史归档" class="w-full h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">归档收纳目录名</label>
+        <input v-model="folding.archive_title" placeholder="历史归档" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </div>
     <div>
-      <label class="block text-xs font-semibold text-slate-500 mb-1.5">作用父目录</label>
+      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">作用父目录</label>
       <div class="flex gap-2">
-        <input v-model="folding.parent_cid" placeholder="选择需要整理日期壳的父目录 CID" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+        <input v-model="folding.parent_cid" placeholder="选择需要整理日期壳的父目录 CID" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
         <button class="shrink-0 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold" @click="pickFoldingParent">选目录</button>
       </div>
-      <div v-if="folding.parent_name" class="text-xs text-slate-400 mt-1">当前目录：{{ folding.parent_name }}</div>
+      <div v-if="folding.parent_name" class="text-xs text-ink-muted mt-1">当前目录：{{ folding.parent_name }}</div>
     </div>
-    <label class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+    <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
       <input type="checkbox" v-model="folding.clean_empty" class="w-4 h-4 accent-blue-600" />
       <span>归档完成后自动清理遗留的空日期外壳目录</span>
     </label>
@@ -463,15 +464,15 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
 
   <!-- 7. AI Helper -->
   <div v-else-if="pluginId === 'ai'" class="space-y-4">
-    <p class="text-xs text-slate-500 leading-relaxed">
+    <p class="text-xs text-ink-secondary leading-relaxed">
       Loom 使用无密码脱敏编码（<code>LOOM1:</code>）导出目录清单，你可以将清单交给任意外部 AI 按 <code>loom-plans/PROMPT.md</code> 生成整理方案，再推送到 Git 仓库或直接导入工作台预览微调。
     </p>
     <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-      <input v-model="gitPlanCfg.repo" placeholder="GitHub 仓库（如 zaiwuli/loom-plans）" class="h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-      <input v-model="gitPlanCfg.branch" placeholder="分支（main）" class="h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-      <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录（plans）" class="h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+      <input v-model="gitPlanCfg.repo" placeholder="GitHub 仓库（如 zaiwuli/loom-plans）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      <input v-model="gitPlanCfg.branch" placeholder="分支（main）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录（plans）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
-    <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已加密保存只读 Token（留空保持不变）' : '私有仓库只读 Token（公开库留空）'" class="w-full h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+    <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已加密保存只读 Token（留空保持不变）' : '私有仓库只读 Token（公开库留空）'" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     <div class="flex items-center gap-2 flex-wrap">
       <button class="h-10 px-5 rounded-xl bg-accent text-white text-sm font-semibold" @click="emit('save-git')">保存仓库配置</button>
       <button class="h-10 px-4 rounded-xl border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-300 text-sm font-semibold" @click="emit('jump-workbench')">前往工作台使用 AI 方案 →</button>
@@ -481,17 +482,17 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
   <!-- 8. Telegram -->
   <div v-else-if="pluginId === 'telegram'" class="space-y-4">
     <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
-      <input type="checkbox" v-model="tg.enabled" class="w-4 h-4 accent-blue-600" />
+      <ToggleSwitch v-model="tg.enabled" />
       <span>启用 Telegram 机器人推送通知</span>
     </label>
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
       <div>
-        <label class="block text-xs font-semibold text-slate-500 mb-1.5">Bot Token（AES-256-GCM 加密保存）</label>
-        <input v-model="tg.bot_token" type="password" :placeholder="tg.has_token ? '已加密保存（留空保持不变，输入则更新）' : '123456:ABC-DEF...'" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">Bot Token（AES-256-GCM 加密保存）</label>
+        <input v-model="tg.bot_token" type="password" :placeholder="tg.has_token ? '已加密保存（留空保持不变，输入则更新）' : '123456:ABC-DEF...'" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
       <div>
-        <label class="block text-xs font-semibold text-slate-500 mb-1.5">Chat ID</label>
-        <input v-model="tg.chat_id" placeholder="个人或群组会话 ID" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">Chat ID</label>
+        <input v-model="tg.chat_id" placeholder="个人或群组会话 ID" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </div>
     <div class="flex items-center gap-4 flex-wrap text-xs">
@@ -509,13 +510,13 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
   <!-- 9. Webhook -->
   <div v-else-if="pluginId === 'webhook'" class="space-y-4">
     <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
-      <input type="checkbox" v-model="wh.enabled" class="w-4 h-4 accent-blue-600" />
+      <ToggleSwitch v-model="wh.enabled" />
       <span>启用 Webhook 通用回调通知</span>
     </label>
     <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
       <div>
-        <label class="block text-xs font-semibold text-slate-500 mb-1.5">推送渠道模板</label>
-        <select v-model="wh.preset" class="w-full h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">推送渠道模板</label>
+        <select v-model="wh.preset" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent">
           <option value="bark">Bark (iOS 推送)</option>
           <option value="wecom">企业微信机器人</option>
           <option value="feishu">飞书自定义机器人</option>
@@ -523,8 +524,8 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
         </select>
       </div>
       <div class="md:col-span-2">
-        <label class="block text-xs font-semibold text-slate-500 mb-1.5">回调 URL</label>
-        <input v-model="wh.url" placeholder="https://api.day.app/<your_key>/ 或企微/飞书 Webhook URL" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">回调 URL</label>
+        <input v-model="wh.url" placeholder="https://api.day.app/<your_key>/ 或企微/飞书 Webhook URL" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </div>
     <div class="flex items-center gap-4 flex-wrap text-xs">
@@ -540,9 +541,9 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
 
   <!-- 10. API Tokens -->
   <div v-else-if="pluginId === 'api'" class="space-y-4">
-    <p class="text-xs text-slate-500">生成独立访问令牌用于 iOS 快捷指令、浏览器扩展或 NAS 自动化脚本向 Loom 提交离线任务。</p>
+    <p class="text-xs text-ink-secondary">生成独立访问令牌用于 iOS 快捷指令、浏览器扩展或 NAS 自动化脚本向 Loom 提交离线任务。</p>
     <div class="flex gap-2">
-      <input v-model="newTokenName" placeholder="令牌备注名（如 iPhone 快捷指令）" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+      <input v-model="newTokenName" placeholder="令牌备注名（如 iPhone 快捷指令）" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       <button :disabled="saving" class="shrink-0 h-10 px-4 rounded-xl bg-accent text-white text-xs font-semibold disabled:opacity-50" @click="createToken">生成新令牌</button>
     </div>
     <div v-if="createdPlainToken" class="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-2">
@@ -552,22 +553,22 @@ const sampleCurl = `curl -X POST http://<NAS_IP>:5656/api/v1/tasks/magnet \\
         <button class="shrink-0 h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold" @click="copyVal(createdPlainToken, '已复制新令牌')">复制</button>
       </div>
     </div>
-    <div v-if="!tokens.length" class="py-5 text-center text-xs text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">暂无外部访问令牌</div>
+    <div v-if="!tokens.length" class="py-5 text-center text-xs text-ink-muted border border-dashed border-subtle rounded-xl">暂无外部访问令牌</div>
     <div v-else class="space-y-2">
-      <div v-for="t in tokens" :key="t.id" class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
+      <div v-for="t in tokens" :key="t.id" class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-subtle">
         <div>
           <div class="text-sm font-semibold">{{ t.name }}</div>
-          <div class="text-xs font-mono text-slate-400">{{ t.prefix }}</div>
+          <div class="text-xs font-mono text-ink-muted">{{ t.prefix }}</div>
         </div>
         <button class="text-xs text-rose-500 font-semibold" @click="deleteToken(t.id)">吊销</button>
       </div>
     </div>
-    <div class="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3 space-y-2">
-      <div class="flex items-center justify-between text-xs font-semibold text-slate-500">
+    <div class="rounded-xl bg-subtle/60 border border-subtle p-3 space-y-2">
+      <div class="flex items-center justify-between text-xs font-semibold text-ink-secondary">
         <span>外部提交离线示例（curl / 快捷指令）</span>
         <button class="text-accent hover:underline" @click="copyVal(sampleCurl, '已复制 curl 示例')">复制示例</button>
       </div>
-      <pre class="text-[11px] font-mono overflow-x-auto text-slate-600 dark:text-slate-300">{{ sampleCurl }}</pre>
+      <pre class="text-[11px] font-mono overflow-x-auto text-ink-secondary">{{ sampleCurl }}</pre>
     </div>
   </div>
 </template>

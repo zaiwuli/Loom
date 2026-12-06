@@ -3,12 +3,76 @@
 @tailwind utilities;
 
 @layer base {
-  input, select, textarea {
-    font-size: 16px;
+  :root,
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg-canvas: 244 246 250;
+    --bg-surface: 255 255 255;
+    --bg-subtle: 238 242 248;
+    --bg-elevated: 255 255 255;
+    --text-primary: 15 23 42;
+    --text-secondary: 71 85 105;
+    --text-muted: 132 146 166;
+    --accent: 37 99 235;
+    --accent-hover: 29 78 216;
+    --accent-fg: 255 255 255;
+    --border-subtle: rgba(15, 23, 42, 0.08);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --rim-light: rgba(255, 255, 255, 0.9);
   }
+
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --bg-canvas: 13 17 23;
+    --bg-surface: 22 27 34;
+    --bg-subtle: 33 38 45;
+    --bg-elevated: 42 49 59;
+    --text-primary: 240 246 252;
+    --text-secondary: 156 163 175;
+    --text-muted: 110 118 129;
+    --accent: 59 130 246;
+    --accent-hover: 96 165 250;
+    --accent-fg: 255 255 255;
+    --border-subtle: rgba(240, 246, 252, 0.10);
+    --border-strong: rgba(240, 246, 252, 0.20);
+    --rim-light: rgba(255, 255, 255, 0.05);
+  }
+
+  html {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: rgb(var(--bg-canvas));
+    color: rgb(var(--text-primary));
+  }
+
+  input, select, textarea { font-size: 16px; }
   @media (min-width: 768px) {
-    input, select, textarea {
-      font-size: 14px;
-    }
+    input, select, textarea { font-size: 13px; }
   }
+}
+
+@layer utilities {
+  .border-subtle { border-color: var(--border-subtle); }
+  .border-strong { border-color: var(--border-strong); }
+  .num-tabular { font-variant-numeric: tabular-nums; }
+  .loom-card {
+    background-color: rgb(var(--bg-surface));
+    border: 1px solid var(--border-subtle);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), inset 0 1px 0 0 var(--rim-light);
+  }
+  .loom-card-hover:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-1px);
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06), inset 0 1px 0 0 var(--rim-light);
+  }
+  [data-theme="dark"] .loom-card-hover:hover {
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35), inset 0 1px 0 0 rgba(255, 255, 255, 0.1);
+  }
+  .loom-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+  .loom-scroll::-webkit-scrollbar-track { background: transparent; }
+  .loom-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 9999px; }
 }
