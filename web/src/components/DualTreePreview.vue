@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import PluginIcon from './PluginIcon.vue'
 
 const props = defineProps({
   items: { type: Array, required: true },
@@ -12,8 +13,11 @@ const emit = defineEmits(['reset', 'extract', 'select-all'])
 const mobilePane = ref('target') // target | source
 const searchQuery = ref('')
 const quickFilter = ref('all') // all | conflict | unmatched | manual
-const expandedSource = ref(new Set(['']))
-const expandedTarget = ref(new Set(['']))
+const srcView = ref('list') // list | grid
+const dstView = ref('list') // list | grid
+const srcDir = ref('')
+const dstDir = ref('')
+const editingKey = ref('')
 const highlightedKey = ref('')
 const highlightedTargetKey = ref('')
 const lastLocatedKey = ref('')
@@ -24,9 +28,21 @@ const dragOverDir = ref(null)
 const customDirs = ref([])
 const newFolderInput = ref('')
 const showNewFolderBox = ref(false)
-const dirLimits = ref({})
 const undoStack = ref([])
 const confirmResetOpen = ref(false)
+
+try {
+  const sv = localStorage.getItem('loom_wb_dst_view')
+  if (sv === 'list' || sv === 'grid') {
+    dstView.value = sv
+    srcView.value = sv
+  }
+} catch {}
+
+function setDstView(v) {
+  dstView.value = v
+  try { localStorage.setItem('loom_wb_dst_view', v) } catch {}
+}
 
 function itemKey(it, idx) {
   return it._uid || it.fid || it.original_path || `${it.original_name}_${idx}`
@@ -42,10 +58,41 @@ function targetDirOf(it) {
   return String(it.target_subdir || '').replace(/^\/+|\/+$/g, '')
 }
 
+function parentOf(dir) {
+  if (!dir) return ''
+  const i = dir.lastIndexOf('/')
+  return i >= 0 ? dir.slice(0, i) : ''
+}
+
+function extOf(name, isDir) {
+  if (isDir) return 'DIR'
+  const s = String(name || '')
+  const i = s.lastIndexOf('.')
+  if (i <= 0 || i === s.length - 1) return 'FILE'
+  return s.slice(i + 1, i + 5).toUpperCase()
+}
+
+function fileIconName(it) {
+  if (it.is_dir) return 'folder'
+  const k = it.bundle_kind || ''
+  if (k === 'single_video' || k === 'multi_video' || k === 'optical_disc') return 'film'
+  if (k === 'gallery' || k === 'photo_set') return 'image'
+  if (k === 'archive') return 'box'
+  return 'file'
+}
+
+function fileIconColor(it) {
+  if (it.is_dir) return 'text-amber-500'
+  const k = it.bundle_kind || ''
+  if (k === 'single_video' || k === 'multi_video' || k === 'optical_disc') return 'text-blue-500'
+  if (k === 'gallery' || k === 'photo_set') return 'text-teal-500'
+  if (k === 'archive') return 'text-violet-500'
+  return 'text-ink-muted'
+}
+
 const failedSet = computed(() => new Set(props.failedIds || []))
 const clipboardSet = computed(() => new Set(clipboardKeys.value))
 
-// Detect target filename collisions within the same target directory among selected items.
 const collisionKeys = computed(() => {
   const seen = new Map()
   const bad = new Set()
@@ -65,43 +112,12 @@ const collisionKeys = computed(() => {
 
 const unmatchedCount = computed(() => props.items.filter((it) => !it.fid).length)
 const manualCount = computed(() => props.items.filter((it) => it._manual).length)
+const isFlatFilter = computed(() => !!searchQuery.value.trim() || quickFilter.value !== 'all')
 
 defineExpose({
   collisionCount: computed(() => collisionKeys.value.size),
   unmatchedCount
 })
-
-function buildGroups(list, dirGetter) {
-  const map = new Map()
-  const ensureDir = (d) => {
-    const clean = String(d || '').replace(/^\/+|\/+$/g, '')
-    if (!map.has(clean)) map.set(clean, [])
-    if (clean) {
-      const parts = clean.split('/')
-      for (let i = 1; i < parts.length; i++) {
-        const parent = parts.slice(0, i).join('/')
-        if (!map.has(parent)) map.set(parent, [])
-      }
-    }
-    return clean
-  }
-  ensureDir('')
-  for (const d of customDirs.value) {
-    if (dirGetter === targetDirOf) ensureDir(d)
-  }
-  list.forEach(({ item, idx, key }) => {
-    const d = ensureDir(dirGetter(item))
-    map.get(d).push({ item, idx, key })
-  })
-  return Array.from(map.entries())
-    .sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))
-    .map(([dir, entries]) => ({
-      dir,
-      label: dir || '根目录',
-      depth: dir ? dir.split('/').length : 0,
-      entries
-    }))
-}
 
 const filteredEntries = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
@@ -125,38 +141,51 @@ const filteredEntries = computed(() => {
   return out
 })
 
-const sourceGroups = computed(() => buildGroups(filteredEntries.value, sourceDirOf))
-const targetGroups = computed(() => buildGroups(filteredEntries.value, targetDirOf))
-
-function toggleExpand(setRef, dir) {
-  const next = new Set(setRef.value)
-  if (next.has(dir)) next.delete(dir)
-  else next.add(dir)
-  setRef.value = next
-}
-
-function expandAllDirs(flag) {
-  if (!flag) {
-    expandedSource.value = new Set([''])
-    expandedTarget.value = new Set([''])
-    return
+function buildOpenListView(entries, curDir, dirGetter, includeCustom) {
+  if (isFlatFilter.value) {
+    return { folders: [], files: entries }
   }
-  expandedSource.value = new Set(sourceGroups.value.map((g) => g.dir))
-  expandedTarget.value = new Set(targetGroups.value.map((g) => g.dir))
+  const folderMap = new Map()
+  const files = []
+  const addFolderSegment = (fullDir, hasConflict) => {
+    if (!fullDir) return
+    if (!curDir || fullDir.startsWith(curDir + '/')) {
+      const rest = curDir ? fullDir.slice(curDir.length + 1) : fullDir
+      const seg = rest.split('/')[0]
+      if (!seg) return
+      const childPath = curDir ? `${curDir}/${seg}` : seg
+      if (!folderMap.has(childPath)) {
+        folderMap.set(childPath, { name: seg, path: childPath, count: 0, conflicts: 0 })
+      }
+      const rec = folderMap.get(childPath)
+      if (hasConflict !== null) {
+        rec.count++
+        if (hasConflict) rec.conflicts++
+      }
+    }
+  }
+  if (includeCustom) {
+    for (const d of customDirs.value) addFolderSegment(d, null)
+  }
+  for (const e of entries) {
+    const d = dirGetter(e.item)
+    if (d === curDir) {
+      files.push(e)
+    } else {
+      addFolderSegment(d, collisionKeys.value.has(e.key))
+    }
+  }
+  const folders = Array.from(folderMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+  return { folders, files }
 }
 
-function isExpanded(setRef, dir) {
-  if (searchQuery.value.trim() || quickFilter.value !== 'all') return true
-  return setRef.value.has(dir)
-}
+const srcViewData = computed(() => buildOpenListView(filteredEntries.value, srcDir.value, sourceDirOf, false))
+const dstViewData = computed(() => buildOpenListView(filteredEntries.value, dstDir.value, targetDirOf, true))
+const srcCrumbs = computed(() => (srcDir.value ? srcDir.value.split('/') : []))
+const dstCrumbs = computed(() => (dstDir.value ? dstDir.value.split('/') : []))
 
-function visibleEntries(dir, entries) {
-  const lim = dirLimits.value[dir] || 200
-  return entries.slice(0, lim)
-}
-
-function loadMore(dir) {
-  dirLimits.value = { ...dirLimits.value, [dir]: (dirLimits.value[dir] || 200) + 200 }
+function crumbPath(crumbs, idx) {
+  return crumbs.slice(0, idx + 1).join('/')
 }
 
 function pushUndoSnapshot() {
@@ -202,26 +231,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKeyDown))
 
 function focusConflicts() {
   quickFilter.value = 'conflict'
-  expandedTarget.value = new Set(targetGroups.value.map((g) => g.dir))
 }
 
 async function locateSource(entry) {
-  const dir = sourceDirOf(entry.item)
-  const next = new Set(expandedSource.value)
-  next.add('')
-  if (dir) {
-    const parts = dir.split('/')
-    for (let i = 1; i <= parts.length; i++) next.add(parts.slice(0, i).join('/'))
-  }
-  expandedSource.value = next
-  const grp = sourceGroups.value.find((g) => g.dir === dir)
-  if (grp) {
-    const pos = grp.entries.findIndex((x) => x.key === entry.key)
-    const lk = 'src:' + dir
-    if (pos >= (dirLimits.value[lk] || 200)) {
-      dirLimits.value = { ...dirLimits.value, [lk]: pos + 50 }
-    }
-  }
+  srcDir.value = sourceDirOf(entry.item)
   highlightedKey.value = entry.key
   lastLocatedKey.value = entry.key
   if (window.innerWidth < 768) {
@@ -234,22 +247,7 @@ async function locateSource(entry) {
 }
 
 async function locateTarget(entry) {
-  const dir = targetDirOf(entry.item)
-  const next = new Set(expandedTarget.value)
-  next.add('')
-  if (dir) {
-    const parts = dir.split('/')
-    for (let i = 1; i <= parts.length; i++) next.add(parts.slice(0, i).join('/'))
-  }
-  expandedTarget.value = next
-  const grp = targetGroups.value.find((g) => g.dir === dir)
-  if (grp) {
-    const pos = grp.entries.findIndex((x) => x.key === entry.key)
-    const lk = 'dst:' + dir
-    if (pos >= (dirLimits.value[lk] || 200)) {
-      dirLimits.value = { ...dirLimits.value, [lk]: pos + 50 }
-    }
-  }
+  dstDir.value = targetDirOf(entry.item)
   highlightedTargetKey.value = entry.key
   if (window.innerWidth < 768) {
     mobilePane.value = 'target'
@@ -278,12 +276,11 @@ async function returnToTargetPane() {
 }
 
 function addNewFolder() {
-  const clean = newFolderInput.value.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').trim()
-  if (!clean || clean.split('/').includes('..')) return
-  if (!customDirs.value.includes(clean)) customDirs.value.push(clean)
-  const next = new Set(expandedTarget.value)
-  next.add(clean)
-  expandedTarget.value = next
+  const seg = newFolderInput.value.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').trim()
+  if (!seg || seg.split('/').includes('..')) return
+  const full = dstDir.value ? `${dstDir.value}/${seg}` : seg
+  if (!customDirs.value.includes(full)) customDirs.value.push(full)
+  dstDir.value = full
   newFolderInput.value = ''
   showNewFolderBox.value = false
 }
@@ -300,9 +297,6 @@ function moveEntryToDir(key, destDir, recordUndo = true) {
   if (recordUndo) pushUndoSnapshot()
   it.target_subdir = cleanDest
   it._manual = true
-  const next = new Set(expandedTarget.value)
-  next.add(cleanDest)
-  expandedTarget.value = next
 }
 
 function onDragStart(e, key) {
@@ -342,8 +336,20 @@ function pasteInto(destDir) {
   clipboardKeys.value = []
 }
 
-function onRenameFocus() {
+async function startRename(key) {
   pushUndoSnapshot()
+  editingKey.value = key
+  await nextTick()
+  const inp = document.querySelector(`[data-rename-input="${CSS.escape(key)}"]`)
+  if (inp) {
+    inp.focus()
+    inp.select()
+  }
+}
+
+function finishRename(item) {
+  item._manual = true
+  editingKey.value = ''
 }
 
 function confirmReset() {
@@ -352,196 +358,333 @@ function confirmReset() {
   clipboardKeys.value = []
   undoStack.value = []
   quickFilter.value = 'all'
+  srcDir.value = ''
+  dstDir.value = ''
+  editingKey.value = ''
   emit('reset')
 }
 </script>
 
 <template>
-  <div class="space-y-3 pb-16 md:pb-4">
-    <!-- Toolbar -->
+  <div class="space-y-3 pb-16 md:pb-2">
+    <!-- Compact Toolbar -->
     <div class="flex items-center justify-between gap-2 flex-wrap">
       <div class="flex items-center gap-2 flex-1 min-w-[200px]">
-        <input v-model="searchQuery" placeholder="搜索文件名或目录..." class="flex-1 min-w-0 max-w-xs h-9 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-        <button class="shrink-0 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="showNewFolderBox = !showNewFolderBox">+ 新建目录</button>
+        <div class="relative flex-1 max-w-xs">
+          <PluginIcon icon="search" class="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input v-model="searchQuery" placeholder="搜索文件名或目录..." class="w-full h-8 pl-8 pr-3 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/15" />
+        </div>
+        <button class="shrink-0 h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink transition" @click="showNewFolderBox = !showNewFolderBox">+ 新建目录</button>
       </div>
       <div class="flex items-center gap-1.5 flex-wrap text-xs">
-        <button class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold text-slate-600 dark:text-slate-300" @click="expandAllDirs(true)">全展开</button>
-        <button class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold text-slate-600 dark:text-slate-300" @click="expandAllDirs(false)">全折叠</button>
-        <button v-if="undoStack.length" class="h-8 px-2.5 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 font-semibold" @click="undoLast">撤销 ({{ undoStack.length }})</button>
-        <button class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold text-accent dark:text-blue-400" @click="emit('select-all', true)">全选有效</button>
-        <button class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold text-slate-500" @click="emit('select-all', false)">清空勾选</button>
-        <button class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold text-slate-500" @click="confirmResetOpen = true">重置方案</button>
+        <button v-if="undoStack.length" class="h-8 px-2.5 rounded-lg border border-amber-400/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold" @click="undoLast">撤销 ({{ undoStack.length }})</button>
+        <button class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-accent" @click="emit('select-all', true)">全选有效</button>
+        <button class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-ink-secondary" @click="emit('select-all', false)">清空勾选</button>
+        <button class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-ink-secondary" @click="confirmResetOpen = true">重置</button>
       </div>
     </div>
 
     <!-- Quick Filter Pills -->
-    <div class="flex items-center gap-1.5 flex-wrap text-xs">
-      <button class="h-7 px-2.5 rounded-full font-semibold transition" :class="quickFilter === 'all' ? 'bg-accent text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'" @click="quickFilter = 'all'">
+    <div v-if="collisionKeys.size || unmatchedCount || manualCount" class="flex items-center gap-1.5 flex-wrap text-xs">
+      <button class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'all' ? 'bg-accent/10 border-accent/35 text-accent font-semibold' : 'border-transparent text-ink-secondary hover:bg-subtle'" @click="quickFilter = 'all'">
         全部 ({{ items.length }})
       </button>
-      <button v-if="collisionKeys.size" class="h-7 px-2.5 rounded-full font-semibold transition" :class="quickFilter === 'conflict' ? 'bg-rose-600 text-white' : 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'" @click="quickFilter = 'conflict'">
+      <button v-if="collisionKeys.size" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'conflict' ? 'bg-rose-600 border-rose-600 text-white' : 'bg-rose-500/10 border-rose-500/25 text-rose-600 dark:text-rose-400'" @click="quickFilter = 'conflict'">
         重名冲突 ({{ collisionKeys.size }})
       </button>
-      <button v-if="unmatchedCount" class="h-7 px-2.5 rounded-full font-semibold transition" :class="quickFilter === 'unmatched' ? 'bg-amber-600 text-white' : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'" @click="quickFilter = 'unmatched'">
+      <button v-if="unmatchedCount" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'unmatched' ? 'bg-amber-600 border-amber-600 text-white' : 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'" @click="quickFilter = 'unmatched'">
         未匹配 ({{ unmatchedCount }})
       </button>
-      <button v-if="manualCount" class="h-7 px-2.5 rounded-full font-semibold transition" :class="quickFilter === 'manual' ? 'bg-blue-600 text-white' : 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'" @click="quickFilter = 'manual'">
+      <button v-if="manualCount" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'manual' ? 'bg-accent border-accent text-white' : 'bg-accent/10 border-accent/25 text-accent'" @click="quickFilter = 'manual'">
         已微调 ({{ manualCount }})
       </button>
     </div>
 
     <!-- New Folder Inline Box -->
-    <div v-if="showNewFolderBox" class="flex items-center gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-      <input v-model="newFolderInput" placeholder="输入新目录相对路径，例如 电影/2026" class="flex-1 min-w-0 h-9 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" @keyup.enter="addNewFolder" />
-      <button class="shrink-0 h-9 px-3.5 rounded-lg bg-accent text-white text-xs font-semibold" @click="addNewFolder">创建</button>
+    <div v-if="showNewFolderBox" class="flex items-center gap-2 p-2.5 rounded-xl bg-subtle/70 border border-subtle">
+      <input v-model="newFolderInput" placeholder="在当前路径下新建子目录，例如 电影/2026" class="flex-1 min-w-0 h-8 px-3 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" @keyup.enter="addNewFolder" />
+      <button class="shrink-0 h-8 px-3.5 rounded-lg bg-accent text-white text-xs font-semibold" @click="addNewFolder">创建</button>
     </div>
 
-    <!-- Collision Warning (Clickable to Locate) -->
-    <div v-if="collisionKeys.size" class="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap text-xs text-rose-700 dark:text-rose-300 font-medium">
-      <span>检测到 {{ collisionKeys.size }} 项目标路径重名冲突（已标红），请改名或移到不同目录后再执行。</span>
-      <button class="shrink-0 px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold" @click="focusConflicts">定位冲突项</button>
+    <!-- Collision Warning -->
+    <div v-if="collisionKeys.size" class="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap text-xs text-rose-600 dark:text-rose-300 font-medium">
+      <span>检测到 {{ collisionKeys.size }} 项目标路径重名冲突，请改名或移动目录后再执行。</span>
+      <button class="shrink-0 h-7 px-2.5 rounded-lg bg-rose-600 text-white font-semibold" @click="focusConflicts">定位冲突项</button>
     </div>
 
     <!-- Mobile Sticky Pane Switcher -->
-    <div class="md:hidden sticky top-0 z-20 -mx-1 px-1 py-1.5 bg-slate-100/95 dark:bg-slate-950/95 backdrop-blur">
+    <div class="md:hidden sticky top-12 z-20 -mx-1 px-1 py-1.5 bg-canvas/95 backdrop-blur">
       <div class="flex items-center gap-1.5">
-        <div class="flex-1 grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-200/80 dark:bg-slate-800">
-          <button class="h-9 rounded-lg text-xs font-semibold transition" :class="mobilePane === 'target' ? 'bg-white dark:bg-slate-900 shadow text-accent dark:text-blue-400' : 'text-slate-500'" @click="returnToTargetPane">新路径预览</button>
-          <button class="h-9 rounded-lg text-xs font-semibold transition" :class="mobilePane === 'source' ? 'bg-white dark:bg-slate-900 shadow text-accent dark:text-blue-400' : 'text-slate-500'" @click="mobilePane = 'source'">原路径参照</button>
+        <div class="flex-1 grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-subtle border border-subtle">
+          <button class="h-8 rounded-lg text-xs font-semibold transition" :class="mobilePane === 'target' ? 'bg-accent text-white shadow-sm' : 'text-ink-secondary'" @click="returnToTargetPane">目标预览</button>
+          <button class="h-8 rounded-lg text-xs font-semibold transition" :class="mobilePane === 'source' ? 'bg-accent text-white shadow-sm' : 'text-ink-secondary'" @click="mobilePane = 'source'">原目录</button>
         </div>
-        <button v-if="showReturnBtn && mobilePane === 'source'" class="shrink-0 h-11 px-3 rounded-xl bg-accent text-white text-xs font-semibold shadow" @click="returnToTargetPane">← 返回</button>
+        <button v-if="showReturnBtn && mobilePane === 'source'" class="shrink-0 h-9 px-3 rounded-xl bg-accent text-white text-xs font-semibold shadow" @click="returnToTargetPane">← 返回</button>
       </div>
     </div>
 
-    <!-- Dual Pane Split View -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-start">
-      <!-- LEFT PANE: Original 115 Tree (Read-Only Reference, Clickable to Reverse-Locate) -->
-      <div :class="mobilePane === 'source' ? 'block' : 'hidden md:block'"
-           class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-        <div class="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-bold text-slate-600 dark:text-slate-300">
-          <span>原路径目录（点击可反向定位）</span>
-          <span class="font-normal text-slate-400">{{ filteredEntries.length }} 项</span>
-        </div>
-        <div class="md:max-h-[65vh] md:overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
-          <div v-for="g in sourceGroups" :key="'src-' + g.dir">
-            <button class="w-full py-2.5 pr-3.5 flex items-center justify-between gap-2 text-left text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/50"
-                    :style="{ paddingLeft: (14 + Math.min(g.depth, 5) * 14) + 'px' }"
-                    @click="toggleExpand(expandedSource, g.dir)">
-              <span class="truncate">
-                <span class="inline-block w-4 text-slate-400">{{ isExpanded(expandedSource, g.dir) ? '▼' : '▶' }}</span>
-                📁 {{ g.label }}
-              </span>
-              <span class="shrink-0 text-[11px] text-slate-400">{{ g.entries.length }}</span>
+    <!-- Symmetric OpenList Dual-Pane Browser -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:h-[calc(100vh-14rem)] md:min-h-[440px]">
+      <!-- LEFT PANE: Read-Only OpenList Source Browser -->
+      <div :class="mobilePane === 'source' ? 'flex' : 'hidden md:flex'"
+           class="loom-card rounded-xl overflow-hidden flex-col min-h-[340px] md:min-h-0 md:h-full">
+        <div class="h-10 px-3 border-b border-subtle flex items-center justify-between gap-2 text-xs shrink-0">
+          <div class="flex items-center gap-1.5 min-w-0 overflow-x-auto whitespace-nowrap">
+            <button v-if="srcDir && !isFlatFilter" title="返回上级" class="w-6 h-6 rounded-md bg-subtle hover:bg-accent/15 hover:text-accent flex items-center justify-center shrink-0 transition" @click="srcDir = parentOf(srcDir)">
+              <PluginIcon icon="arrowLeft" class="w-3.5 h-3.5" />
             </button>
-            <div v-if="isExpanded(expandedSource, g.dir)" class="pl-5 pr-3 pb-2 space-y-1">
-              <div v-for="e in visibleEntries('src:' + g.dir, g.entries)" :key="e.key"
-                   :data-src-key="e.key"
-                   @click="locateTarget(e)"
-                   class="px-2.5 py-2 rounded-lg text-xs cursor-pointer transition-colors duration-300"
-                   :class="highlightedKey === e.key ? 'bg-amber-200/90 dark:bg-amber-700/60 ring-2 ring-amber-400 font-semibold' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40'">
-                <div class="break-all">{{ e.item.is_dir ? '📁' : '📄' }} {{ e.item.original_name }}</div>
-                <div class="text-[11px] text-slate-400 truncate">→ {{ targetDirOf(e.item) ? targetDirOf(e.item) + '/' : '' }}{{ e.item.proposed_name }}</div>
-              </div>
-              <button v-if="g.entries.length > (dirLimits['src:' + g.dir] || 200)" class="text-xs text-accent font-semibold px-2 py-1.5" @click="loadMore('src:' + g.dir)">加载更多...</button>
-            </div>
+            <button class="font-semibold transition" :class="srcDir ? 'text-ink-muted hover:text-accent' : 'text-ink'" @click="srcDir = ''">原目录</button>
+            <template v-if="!isFlatFilter" v-for="(c, idx) in srcCrumbs" :key="'sc-' + idx">
+              <span class="text-ink-muted">/</span>
+              <button class="transition" :class="idx === srcCrumbs.length - 1 ? 'font-semibold text-ink' : 'text-ink-muted hover:text-accent'" @click="srcDir = crumbPath(srcCrumbs, idx)">{{ c }}</button>
+            </template>
           </div>
+          <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle shrink-0">
+            <button title="列表视图" class="w-6 h-6 rounded-md flex items-center justify-center transition" :class="srcView === 'list' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="srcView = 'list'">
+              <PluginIcon icon="list" class="w-3.5 h-3.5" />
+            </button>
+            <button title="图标网格视图" class="w-6 h-6 rounded-md flex items-center justify-center transition" :class="srcView === 'grid' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="srcView = 'grid'">
+              <PluginIcon icon="grid" class="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <!-- Left List View -->
+        <div v-if="srcView === 'list'" class="flex-1 overflow-y-auto loom-scroll divide-y divide-[var(--border-subtle)]">
+          <button v-for="f in srcViewData.folders" :key="'sf-' + f.path"
+                  class="w-full h-10 px-3.5 flex items-center justify-between gap-2 text-left hover:bg-subtle/60 transition"
+                  @click="srcDir = f.path">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <PluginIcon icon="folder" class="w-[18px] h-[18px] text-amber-500 shrink-0" />
+              <span class="text-[13px] font-medium text-ink truncate">{{ f.name }}</span>
+            </div>
+            <span class="text-[11px] font-mono num-tabular text-ink-muted shrink-0">{{ f.count }} 项</span>
+          </button>
+          <button v-for="e in srcViewData.files" :key="'s-' + e.key" :data-src-key="e.key"
+                  class="w-full text-left px-3.5 h-10 flex items-center gap-2.5 transition"
+                  :class="highlightedKey === e.key ? 'bg-accent/12 ring-1 ring-inset ring-accent/40 font-medium' : 'hover:bg-subtle/60'"
+                  @click="locateTarget(e)">
+            <PluginIcon :icon="fileIconName(e.item)" class="w-[18px] h-[18px] shrink-0" :class="fileIconColor(e.item)" />
+            <span class="text-[13px] text-ink truncate flex-1">{{ e.item.original_name }}</span>
+            <span class="text-[11px] text-ink-muted truncate max-w-[140px] hidden sm:inline">→ {{ targetDirOf(e.item) || '根目录' }}</span>
+          </button>
+          <div v-if="!srcViewData.folders.length && !srcViewData.files.length" class="py-12 text-center text-xs text-ink-muted">当前目录为空</div>
+        </div>
+
+        <!-- Left Grid View -->
+        <div v-else class="flex-1 overflow-y-auto loom-scroll p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 content-start">
+          <button v-for="f in srcViewData.folders" :key="'sfg-' + f.path"
+                  class="p-3 rounded-xl hover:bg-subtle/70 flex flex-col items-center gap-2 transition"
+                  @click="srcDir = f.path">
+            <div class="relative text-amber-500">
+              <PluginIcon icon="folder" class="w-10 h-10" />
+              <span class="absolute -bottom-1 -right-1.5 px-1.5 rounded-full bg-surface border border-subtle text-[10px] font-mono num-tabular text-ink-secondary">{{ f.count }}</span>
+            </div>
+            <span class="text-xs font-medium text-ink text-center line-clamp-2 break-all">{{ f.name }}</span>
+          </button>
+          <button v-for="e in srcViewData.files" :key="'sg-' + e.key" :data-src-key="e.key"
+                  class="p-3 rounded-xl flex flex-col items-center gap-2 transition"
+                  :class="highlightedKey === e.key ? 'ring-2 ring-accent bg-accent/12' : 'hover:bg-subtle/70'"
+                  @click="locateTarget(e)">
+            <div class="relative" :class="fileIconColor(e.item)">
+              <PluginIcon :icon="fileIconName(e.item)" class="w-10 h-10" />
+              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-[9px] font-mono text-ink-muted">{{ extOf(e.item.original_name, e.item.is_dir) }}</span>
+            </div>
+            <span class="text-xs text-ink text-center line-clamp-2 break-all leading-snug" :title="e.item.original_name">{{ e.item.original_name }}</span>
+          </button>
         </div>
       </div>
 
-      <!-- RIGHT PANE: Target Preview Tree (Interactive Drag Handle / Cut-Paste / Rename) -->
-      <div :class="mobilePane === 'target' ? 'block' : 'hidden md:block'"
-           class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-        <div class="px-4 py-2.5 bg-blue-50/70 dark:bg-blue-950/30 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-bold text-accent dark:text-blue-300">
-          <span>新路径预览（可改名 / 剪贴移动）</span>
-          <span class="hidden md:inline font-normal text-slate-500">拖动左侧手柄可移入目录</span>
-        </div>
-        <div class="md:max-h-[65vh] md:overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
-          <div v-for="g in targetGroups" :key="'dst-' + g.dir"
-               @dragover.prevent="dragOverDir = g.dir"
-               @dragleave="onDragLeaveDir(g.dir)"
-               @drop.prevent="onDropDir(g.dir)"
-               :class="dragOverDir === g.dir ? 'bg-blue-50 dark:bg-blue-900/30 ring-2 ring-inset ring-accent' : ''">
-            <div class="py-2 pr-3 flex items-center justify-between gap-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/50"
-                 :style="{ paddingLeft: (14 + Math.min(g.depth, 5) * 14) + 'px' }">
-              <button class="flex-1 min-w-0 text-left truncate py-1" @click="toggleExpand(expandedTarget, g.dir)">
-                <span class="inline-block w-4 text-slate-400">{{ isExpanded(expandedTarget, g.dir) ? '▼' : '▶' }}</span>
-                📁 {{ g.label }} <span class="font-normal text-slate-400">({{ g.entries.length }})</span>
+      <!-- RIGHT PANE: Interactive OpenList Target Browser -->
+      <div :class="mobilePane === 'target' ? 'flex' : 'hidden md:flex'"
+           class="loom-card rounded-xl overflow-hidden flex-col min-h-[340px] md:min-h-0 md:h-full">
+        <div class="h-10 px-3 border-b border-subtle flex items-center justify-between gap-2 text-xs shrink-0">
+          <div class="flex items-center gap-1.5 min-w-0 overflow-x-auto whitespace-nowrap">
+            <button v-if="dstDir && !isFlatFilter" title="返回上级" class="w-6 h-6 rounded-md bg-subtle hover:bg-accent/15 hover:text-accent flex items-center justify-center shrink-0 transition" @click="dstDir = parentOf(dstDir)">
+              <PluginIcon icon="arrowLeft" class="w-3.5 h-3.5" />
+            </button>
+            <button class="font-semibold transition"
+                    :class="dstDir ? 'text-ink-muted hover:text-accent' : 'text-ink'"
+                    @dragover.prevent="dragOverDir = ''"
+                    @dragleave="onDragLeaveDir('')"
+                    @drop.prevent="onDropDir('')"
+                    @click="dstDir = ''">目标预览</button>
+            <template v-if="!isFlatFilter" v-for="(c, idx) in dstCrumbs" :key="'dc-' + idx">
+              <span class="text-ink-muted">/</span>
+              <button class="transition"
+                      :class="idx === dstCrumbs.length - 1 ? 'font-semibold text-ink' : 'text-ink-muted hover:text-accent'"
+                      @dragover.prevent="dragOverDir = crumbPath(dstCrumbs, idx)"
+                      @dragleave="onDragLeaveDir(crumbPath(dstCrumbs, idx))"
+                      @drop.prevent="onDropDir(crumbPath(dstCrumbs, idx))"
+                      @click="dstDir = crumbPath(dstCrumbs, idx)">{{ c }}</button>
+            </template>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button v-if="clipboardKeys.length" class="h-7 px-2.5 rounded-md bg-accent text-white text-[11px] font-semibold" @click="pasteInto(dstDir)">粘贴到此 ({{ clipboardKeys.length }})</button>
+            <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle">
+              <button title="列表视图" class="w-6 h-6 rounded-md flex items-center justify-center transition" :class="dstView === 'list' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="setDstView('list')">
+                <PluginIcon icon="list" class="w-3.5 h-3.5" />
               </button>
-              <button v-if="clipboardKeys.length" class="shrink-0 h-8 md:h-6 px-3 md:px-2 rounded-lg bg-accent text-white text-xs md:text-[11px] font-semibold" @click="pasteInto(g.dir)">粘贴到此</button>
+              <button title="图标网格视图" class="w-6 h-6 rounded-md flex items-center justify-center transition" :class="dstView === 'grid' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="setDstView('grid')">
+                <PluginIcon icon="grid" class="w-3.5 h-3.5" />
+              </button>
             </div>
-            <div v-if="isExpanded(expandedTarget, g.dir)" class="pl-3.5 pr-3 pb-2.5 space-y-2">
-              <div v-for="e in visibleEntries('dst:' + g.dir, g.entries)" :key="e.key"
-                   :data-dst-key="e.key"
-                   class="p-2.5 rounded-xl border transition space-y-1.5"
-                   :class="[
-                     collisionKeys.has(e.key) || (e.item.fid && failedSet.has(e.item.fid))
-                       ? 'border-rose-400 bg-rose-50/70 dark:bg-rose-950/30'
-                       : clipboardSet.has(e.key)
-                         ? 'border-dashed border-2 border-blue-500 bg-blue-50/60 dark:bg-blue-950/30'
-                         : highlightedTargetKey === e.key
-                           ? 'border-amber-400 ring-2 ring-amber-400/70 bg-amber-50/50 dark:bg-amber-950/20'
-                           : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40',
-                     !e.item.selected ? 'opacity-60' : ''
-                   ]">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-                    <!-- Desktop Drag Handle -->
-                    <span draggable="true"
-                          @dragstart="onDragStart($event, e.key)"
-                          @dragend="draggingKey = ''; dragOverDir = null"
-                          title="按住拖动到目标目录"
-                          class="hidden md:inline-flex items-center justify-center w-5 h-6 rounded cursor-grab active:cursor-grabbing text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 select-none">⋮⋮</span>
-                    <label class="inline-flex items-center justify-center w-7 h-7 md:w-5 md:h-5 -ml-1 cursor-pointer shrink-0">
-                      <input type="checkbox" v-model="e.item.selected" :disabled="!e.item.fid" class="w-4 h-4 accent-blue-600 disabled:opacity-40" />
-                    </label>
-                    <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">{{ bundleLabels[e.item.bundle_kind] || e.item.bundle_kind }}</span>
-                    <span v-if="e.item.atomic" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">整目录移动</span>
-                    <span v-if="!e.item.fid" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300">未匹配文件</span>
-                    <span v-if="e.item.fid && failedSet.has(e.item.fid)" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-600 text-white">上次失败</span>
-                    <span v-if="e.item._manual" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">已微调</span>
-                  </div>
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    <button class="h-8 md:h-6 px-3 md:px-2 rounded-lg md:rounded-md border border-slate-200 dark:border-slate-700 text-xs md:text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:border-accent hover:text-accent" title="在原路径目录中定位" @click="locateSource(e)">定位</button>
-                    <button class="h-8 md:h-6 px-3 md:px-2 rounded-lg md:rounded-md border text-xs md:text-[11px] font-semibold transition"
-                            :class="clipboardSet.has(e.key) ? 'border-blue-500 bg-blue-600 text-white' : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-accent hover:text-accent'"
-                            @click="toggleCutSingle(e.key)">
-                      {{ clipboardSet.has(e.key) ? '已剪贴' : '剪贴' }}
-                    </button>
-                  </div>
-                </div>
-                <input v-model="e.item.proposed_name" @focus="onRenameFocus" @change="e.item._manual = true" class="w-full h-9 px-2.5 rounded-lg text-base md:text-xs font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
-                <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <span class="truncate select-text">原：{{ e.item.original_path || e.item.original_name }}</span>
-                  <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 h-7 md:h-6 px-2.5 md:px-2 rounded bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300 font-semibold disabled:opacity-50" @click="emit('extract', e.item)">
-                    {{ extractingPickcode === e.item.pickcode ? '解压中...' : '云解压' }}
-                  </button>
-                </div>
-                <div v-if="e.item.reason" class="text-[11px] leading-snug px-2 py-1 rounded-lg"
-                     :class="!e.item.fid ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300' : 'bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'">
-                  {{ e.item.reason }}
-                </div>
+          </div>
+        </div>
+
+        <!-- Right List View -->
+        <div v-if="dstView === 'list'" class="flex-1 overflow-y-auto loom-scroll divide-y divide-[var(--border-subtle)]">
+          <div v-for="f in dstViewData.folders" :key="'df-' + f.path"
+               class="h-10 px-3.5 flex items-center justify-between gap-2 cursor-pointer transition"
+               :class="dragOverDir === f.path ? 'bg-accent/15 ring-1 ring-inset ring-accent' : 'hover:bg-subtle/60'"
+               @dragover.prevent="dragOverDir = f.path"
+               @dragleave="onDragLeaveDir(f.path)"
+               @drop.prevent="onDropDir(f.path)"
+               @click="dstDir = f.path">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <PluginIcon icon="folder" class="w-[18px] h-[18px] text-amber-500 shrink-0" />
+              <span class="text-[13px] font-medium text-ink truncate">{{ f.name }}</span>
+              <span v-if="f.conflicts" class="w-2 h-2 rounded-full bg-rose-500 shrink-0" title="目录内含重名冲突"></span>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <button v-if="clipboardKeys.length" class="h-6 px-2 rounded bg-accent text-white text-[11px] font-semibold" @click.stop="pasteInto(f.path)">粘贴</button>
+              <span class="text-[11px] font-mono num-tabular text-ink-muted">{{ f.count }} 项</span>
+            </div>
+          </div>
+
+          <div v-for="e in dstViewData.files" :key="'d-' + e.key" :data-dst-key="e.key"
+               draggable="true"
+               @dragstart="onDragStart($event, e.key)"
+               @dragend="draggingKey = ''; dragOverDir = null"
+               class="group px-3.5 flex flex-col justify-center transition"
+               :class="[
+                 e.item.reason || isFlatFilter ? 'py-2' : 'h-10',
+                 collisionKeys.has(e.key) || (e.item.fid && failedSet.has(e.item.fid))
+                   ? 'border-l-[3px] border-l-rose-500 bg-rose-500/[0.06]'
+                   : clipboardSet.has(e.key)
+                     ? 'bg-accent/[0.08]'
+                     : highlightedTargetKey === e.key
+                       ? 'bg-amber-500/15 ring-1 ring-inset ring-amber-400'
+                       : 'hover:bg-subtle/50',
+                 !e.item.selected ? 'opacity-55' : ''
+               ]">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <input type="checkbox" v-model="e.item.selected" :disabled="!e.item.fid" class="w-3.5 h-3.5 accent-blue-600 shrink-0 disabled:opacity-40" />
+              <PluginIcon :icon="fileIconName(e.item)" class="w-[18px] h-[18px] shrink-0" :class="fileIconColor(e.item)" />
+              <div class="flex-1 min-w-0 flex items-center gap-1.5">
+                <input v-if="editingKey === e.key"
+                       :data-rename-input="e.key"
+                       v-model="e.item.proposed_name"
+                       draggable="false"
+                       @dragstart.stop.prevent
+                       @blur="finishRename(e.item)"
+                       @keyup.enter="finishRename(e.item)"
+                       @keyup.esc="editingKey = ''"
+                       class="w-full h-7 px-2 rounded-md text-xs font-mono bg-surface border border-accent focus:outline-none" />
+                <span v-else class="text-[13px] text-ink truncate cursor-text" :title="e.item.original_path || e.item.original_name" @dblclick="startRename(e.key)">{{ e.item.proposed_name }}</span>
+                <span v-if="e.item._manual" class="w-1.5 h-1.5 rounded-full bg-accent shrink-0" title="已微调"></span>
+                <span v-if="e.item.atomic" class="text-[10px] text-amber-600 dark:text-amber-400 shrink-0">整目录</span>
+                <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold" @click="emit('extract', e.item)">
+                  {{ extractingPickcode === e.item.pickcode ? '解压中' : '云解压' }}
+                </button>
               </div>
-              <button v-if="g.entries.length > (dirLimits['dst:' + g.dir] || 200)" class="text-xs text-accent font-semibold px-2 py-1.5" @click="loadMore('dst:' + g.dir)">加载更多...</button>
+              <div class="flex items-center gap-0.5 shrink-0 transition-opacity"
+                   :class="clipboardSet.has(e.key) || collisionKeys.has(e.key) ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'">
+                <button title="重命名" class="w-7 h-7 rounded-md hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key)">
+                  <PluginIcon icon="edit" class="w-3.5 h-3.5" />
+                </button>
+                <button title="定位原文件" class="w-7 h-7 rounded-md hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center" @click="locateSource(e)">
+                  <PluginIcon icon="crosshair" class="w-3.5 h-3.5" />
+                </button>
+                <button title="剪贴移动" class="w-7 h-7 rounded-md flex items-center justify-center" :class="clipboardSet.has(e.key) ? 'bg-accent text-white' : 'hover:bg-subtle text-ink-secondary hover:text-ink'" @click="toggleCutSingle(e.key)">
+                  <PluginIcon icon="scissors" class="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
+            <div v-if="isFlatFilter && targetDirOf(e.item)" class="pl-11 pt-0.5 text-[11px] text-ink-muted truncate">目标目录：{{ targetDirOf(e.item) }}</div>
+            <div v-if="e.item.reason" class="pl-11 pt-0.5 text-[11px]" :class="!e.item.fid ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'">{{ e.item.reason }}</div>
+          </div>
+          <div v-if="!dstViewData.folders.length && !dstViewData.files.length" class="py-12 text-center text-xs text-ink-muted">当前目录为空</div>
+        </div>
+
+        <!-- Right Icon Grid View -->
+        <div v-else class="flex-1 overflow-y-auto loom-scroll p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 content-start">
+          <div v-for="f in dstViewData.folders" :key="'dfg-' + f.path"
+               class="relative p-3 rounded-xl flex flex-col items-center gap-2 cursor-pointer transition"
+               :class="dragOverDir === f.path ? 'ring-2 ring-accent bg-accent/15 scale-[1.02]' : 'hover:bg-subtle/70'"
+               @dragover.prevent="dragOverDir = f.path"
+               @dragleave="onDragLeaveDir(f.path)"
+               @drop.prevent="onDropDir(f.path)"
+               @click="dstDir = f.path">
+            <div class="relative text-amber-500">
+              <PluginIcon icon="folder" class="w-10 h-10" />
+              <span v-if="f.conflicts" class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-surface" title="含重名冲突"></span>
+              <span class="absolute -bottom-1 -right-1.5 px-1.5 rounded-full bg-surface border border-subtle text-[10px] font-mono num-tabular text-ink-secondary">{{ f.count }}</span>
+            </div>
+            <span class="text-xs font-medium text-ink text-center line-clamp-2 break-all">{{ f.name }}</span>
+          </div>
+
+          <div v-for="e in dstViewData.files" :key="'dg-' + e.key" :data-dst-key="e.key"
+               draggable="true"
+               @dragstart="onDragStart($event, e.key)"
+               @dragend="draggingKey = ''; dragOverDir = null"
+               class="group relative p-3 rounded-xl flex flex-col items-center gap-2 transition"
+               :class="[
+                 collisionKeys.has(e.key) || (e.item.fid && failedSet.has(e.item.fid))
+                   ? 'ring-1 ring-rose-500 bg-rose-500/[0.06]'
+                   : clipboardSet.has(e.key)
+                     ? 'ring-1 ring-accent bg-accent/[0.08]'
+                     : highlightedTargetKey === e.key
+                       ? 'ring-2 ring-amber-400 bg-amber-500/15'
+                       : 'hover:bg-subtle/70',
+                 !e.item.selected ? 'opacity-55' : ''
+               ]">
+            <input type="checkbox" v-model="e.item.selected" :disabled="!e.item.fid" class="absolute top-2 left-2 w-3.5 h-3.5 accent-blue-600 transition-opacity" :class="e.item.selected ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'" />
+            <div class="absolute top-1.5 right-1.5 flex items-center gap-0.5 bg-surface/95 border border-subtle rounded-lg p-0.5 shadow-sm transition-opacity opacity-100 md:opacity-0 md:group-hover:opacity-100">
+              <button title="重命名" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key)">
+                <PluginIcon icon="edit" class="w-3.5 h-3.5" />
+              </button>
+              <button title="定位原文件" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center" @click="locateSource(e)">
+                <PluginIcon icon="crosshair" class="w-3.5 h-3.5" />
+              </button>
+              <button title="剪贴" class="w-6 h-6 rounded flex items-center justify-center" :class="clipboardSet.has(e.key) ? 'bg-accent text-white' : 'hover:bg-subtle text-ink-secondary'" @click="toggleCutSingle(e.key)">
+                <PluginIcon icon="scissors" class="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div class="relative mt-2" :class="fileIconColor(e.item)">
+              <PluginIcon :icon="fileIconName(e.item)" class="w-10 h-10" />
+              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-[9px] font-mono text-ink-muted">{{ extOf(e.item.proposed_name, e.item.is_dir) }}</span>
+            </div>
+            <input v-if="editingKey === e.key"
+                   :data-rename-input="e.key"
+                   v-model="e.item.proposed_name"
+                   draggable="false"
+                   @dragstart.stop.prevent
+                   @blur="finishRename(e.item)"
+                   @keyup.enter="finishRename(e.item)"
+                   @keyup.esc="editingKey = ''"
+                   class="w-full h-7 px-2 rounded-md text-xs font-mono bg-surface border border-accent focus:outline-none text-center" />
+            <span v-else class="text-xs text-ink text-center line-clamp-2 break-all leading-snug" :title="e.item.proposed_name" @dblclick="startRename(e.key)">{{ e.item.proposed_name }}</span>
+            <span v-if="!e.item.fid" class="text-[10px] text-rose-500 font-medium">未匹配</span>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- Sticky Bottom Clipboard Bar (Always visible when cutting items) -->
-    <div v-if="clipboardKeys.length" class="fixed bottom-[calc(4.4rem+env(safe-area-inset-bottom))] md:bottom-5 inset-x-4 md:left-1/2 md:-translate-x-1/2 md:inset-x-auto md:min-w-[420px] z-40 rounded-2xl bg-blue-600 text-white px-4 py-2.5 flex items-center justify-between gap-3 text-xs shadow-2xl">
-      <span>已剪贴 <strong>{{ clipboardKeys.length }}</strong> 项 — 点目标目录旁的「粘贴到此」移动</span>
+    <!-- Sticky Bottom Clipboard Bar -->
+    <div v-if="clipboardKeys.length" class="fixed bottom-[calc(4.4rem+env(safe-area-inset-bottom))] md:bottom-5 inset-x-4 md:left-1/2 md:-translate-x-1/2 md:inset-x-auto md:min-w-[400px] z-40 rounded-xl bg-accent text-white px-4 py-2.5 flex items-center justify-between gap-3 text-xs shadow-2xl">
+      <span>已剪贴 <strong>{{ clipboardKeys.length }}</strong> 项 — 进入目标目录点「粘贴到此」</span>
       <button class="shrink-0 px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 font-semibold" @click="clipboardKeys = []">取消</button>
     </div>
 
     <!-- Confirm Reset Modal -->
-    <div v-if="confirmResetOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-sm p-4" @click.self="confirmResetOpen = false">
-      <div class="w-full max-w-xs rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-2xl">
-        <h3 class="font-bold text-base">确认重置当前方案？</h3>
-        <p class="text-xs text-slate-500 leading-relaxed">将清空本次所有的手工改名、移动和新建目录调整，恢复到刚扫描/导入时的状态。</p>
+    <div v-if="confirmResetOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4" @click.self="confirmResetOpen = false">
+      <div class="w-full max-w-xs loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
+        <h3 class="font-bold text-base text-ink">确认重置当前方案？</h3>
+        <p class="text-xs text-ink-secondary leading-relaxed">将清空本次所有的手工改名、移动和新建目录调整，恢复到初始状态。</p>
         <div class="flex justify-end gap-2">
-          <button class="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold" @click="confirmResetOpen = false">取消</button>
-          <button class="h-9 px-4 rounded-lg bg-rose-600 text-white text-xs font-semibold" @click="confirmReset">确认重置</button>
+          <button class="h-8 px-3 rounded-lg border border-subtle text-xs font-semibold text-ink-secondary" @click="confirmResetOpen = false">取消</button>
+          <button class="h-8 px-4 rounded-lg bg-rose-600 text-white text-xs font-semibold" @click="confirmReset">确认重置</button>
         </div>
       </div>
     </div>
