@@ -1308,6 +1308,58 @@ func verifyBreadcrumb(raw any, cid string) bool {
 	return len(parts) > 0 && parts[len(parts)-1] == cid
 }
 
+type PathSegment struct {
+	CID  string `json:"cid"`
+	Name string `json:"name"`
+}
+
+func extractBreadcrumbSegments(raw any) []PathSegment {
+	list, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]PathSegment, 0, len(list))
+	for _, item := range list {
+		if m, ok := item.(map[string]any); ok {
+			id := firstString(m, "cid", "file_id")
+			if id == "" {
+				continue
+			}
+			name := firstString(m, "name")
+			if name == "" {
+				if id == "0" {
+					name = "115 根目录"
+				} else {
+					name = id
+				}
+			}
+			out = append(out, PathSegment{CID: id, Name: name})
+		}
+	}
+	return out
+}
+
+func (c *Client) DirectoryBreadcrumbs(ctx context.Context, cid string) ([]PathSegment, error) {
+	if err := c.gov.CircuitErr(time.Now()); err != nil {
+		return nil, err
+	}
+	resp, err := c.fetchFilesJSON(ctx, cid, 0, 1)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := verifyCIDResponse(resp, cid); err != nil {
+		return nil, err
+	}
+	segs := extractBreadcrumbSegments(resp["path"])
+	if len(segs) == 0 {
+		if cid == "0" {
+			return []PathSegment{{CID: "0", Name: "115 根目录"}}, nil
+		}
+		return []PathSegment{{CID: "0", Name: "115 根目录"}, {CID: cid, Name: cid}}, nil
+	}
+	return segs, nil
+}
+
 func extractBreadcrumb(raw any) []string {
 	list, ok := raw.([]any)
 	if !ok {
