@@ -389,6 +389,9 @@ func (s *Server) handleRetryFailedTasks(w http.ResponseWriter, r *http.Request) 
 		if err := client.SubmitOffline(r.Context(), []string{t.SourceURI}, t.TargetCID); err != nil {
 			_, _ = s.store.TransitionTaskStatus(r.Context(), t.ID, []string{"queued"}, "failed", "offline_submit", "重试提交失败："+err.Error())
 			failed++
+			if p115.IsFatalRiskError(err) {
+				break
+			}
 			continue
 		}
 		_, _ = s.store.TransitionTaskStatus(r.Context(), t.ID, []string{"queued"}, "running", "offline_poll", "已重新提交至 115 云端离线")

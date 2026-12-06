@@ -245,3 +245,71 @@ func TestClientDirectoryBreadcrumbs(t *testing.T) {
 		t.Fatalf("unexpected breadcrumbs: %+v", segs)
 	}
 }
+
+func TestClientHTMLWAFTripsCircuitBreaker(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<!DOCTYPE html><html><body>请完成安全验证 captcha</body></html>"))
+	}))
+	defer ts.Close()
+
+	gov := NewGovernor(100)
+	c, err := NewClient("UID=12345_A1_1", gov)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.webAPIBase = ts.URL
+	c.minInterval = 0
+
+	_, err = c.Files(t.Context(), "0", 0)
+	if !IsFatalRiskError(err) {
+		t.Fatalf("expected fatal risk error for HTML WAF page, got %v", err)
+	}
+	if cerr := gov.CircuitErr(time.Now()); cerr == nil {
+		t.Fatal("expected governor circuit to be open after HTML WAF page")
+	}
+}
+
+func TestClientNatsortCacheAndInlineBreadcrumbs(t *testing.T) {
+	const targetCID = "9876543210987654321"
+	webCalls := 0
+	natsortCalls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/files" {
+			webCalls++
+			_, _ = w.Write([]byte(`{"state":false,"errNo":20130827,"error":"natural sort"}`))
+			return
+		}
+		if r.URL.Path == "/natsort/files.php" {
+			natsortCalls++
+			_, _ = w.Write([]byte(`{"state":true,"count":0,"path":[{"cid":0,"name":"根目录"},{"cid":9876543210987654321,"name":"合集"}],"data":[]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+
+	c, err := NewClient("UID=12345_A1_1", NewGovernor(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.webAPIBase = ts.URL
+	c.natsortBase = ts.URL
+	c.minInterval = 0
+
+	page1, err := c.Files(t.Context(), targetCID, 0)
+	if err != nil {
+		t.Fatalf("first Files call failed: %v", err)
+	}
+	if len(page1.Breadcrumbs) != 2 || page1.Breadcrumbs[1].Name != "合集" {
+		t.Fatalf("expected inline breadcrumbs from Files, got %+v", page1.Breadcrumbs)
+	}
+	// Second call with different offset should go straight to natsort without hitting /files again
+	_, err = c.Files(t.Context(), targetCID, 100)
+	if err != nil {
+		t.Fatalf("second Files call failed: %v", err)
+	}
+	if webCalls != 1 || natsortCalls != 2 {
+		t.Fatalf("expected webCalls=1 natsortCalls=2 (cached natsort), got web=%d natsort=%d", webCalls, natsortCalls)
+	}
+}
