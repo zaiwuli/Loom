@@ -22,6 +22,7 @@ import (
 const maxFolderPeeks = 30
 
 type UnpackConfig struct {
+	AutoExtractOffline  *bool    `json:"auto_extract_offline"`
 	OutputDateDir       *bool    `json:"output_date_dir"`
 	SquashRoot          *bool    `json:"squash_root"`
 	OriginalAction      string   `json:"original_action"`      // archive | keep | delete
@@ -45,19 +46,24 @@ type WorkbenchPlanItem struct {
 	OriginalPath string             `json:"original_path,omitempty"`
 	OriginalName string             `json:"original_name"`
 	ProposedName string             `json:"proposed_name"`
-	Size         int64              `json:"size"`
-	Pickcode     string             `json:"pickcode,omitempty"`
-	BundleKind   archive.BundleKind `json:"bundle_kind"`
-	Atomic       bool               `json:"atomic"`
-	Category     string             `json:"category"`
-	TargetSubdir string             `json:"target_subdir"`
-	Reason       string             `json:"reason"`
-	ExtractRoute extract.RouteKind  `json:"extract_route,omitempty"`
-	Selected     bool               `json:"selected"`
+	Size           int64              `json:"size"`
+	SHA1           string             `json:"sha1,omitempty"`
+	Pickcode       string             `json:"pickcode,omitempty"`
+	BundleKind     archive.BundleKind `json:"bundle_kind"`
+	Atomic         bool               `json:"atomic"`
+	ActionType     string             `json:"action_type,omitempty"` // move | trash | delete
+	Category       string             `json:"category"`
+	TargetSubdir   string             `json:"target_subdir"`
+	Reason         string             `json:"reason"`
+	ReviewRequired bool               `json:"review_required,omitempty"`
+	Locked         bool               `json:"locked,omitempty"`
+	ExtractRoute   extract.RouteKind  `json:"extract_route,omitempty"`
+	Selected       bool               `json:"selected"`
 }
 
 func (s *Server) loadUnpackConfig(ctx context.Context) UnpackConfig {
 	cfg := UnpackConfig{
+		AutoExtractOffline:  boolPtr(true),
 		OutputDateDir:       boolPtr(true),
 		SquashRoot:          boolPtr(true),
 		OriginalAction:      "archive",
@@ -66,6 +72,9 @@ func (s *Server) loadUnpackConfig(ctx context.Context) UnpackConfig {
 		Passwords:           []string{},
 	}
 	_, _ = s.store.GetJSON(ctx, "unpack_config", &cfg)
+	if cfg.AutoExtractOffline == nil {
+		cfg.AutoExtractOffline = boolPtr(true)
+	}
 	if cfg.OutputDateDir == nil {
 		cfg.OutputDateDir = boolPtr(true)
 	}
@@ -126,6 +135,12 @@ func (s *Server) saveUnpackConfig(ctx context.Context, req UnpackConfig) error {
 	if origArchCID == "" {
 		origArchCID = existing.OriginalArchiveCID
 	}
+	if req.AutoExtractOffline == nil {
+		req.AutoExtractOffline = existing.AutoExtractOffline
+	}
+	if req.AutoExtractOffline == nil {
+		req.AutoExtractOffline = boolPtr(true)
+	}
 	if req.OutputDateDir == nil {
 		req.OutputDateDir = boolPtr(true)
 	}
@@ -143,6 +158,7 @@ func (s *Server) saveUnpackConfig(ctx context.Context, req UnpackConfig) error {
 		req.CloudFailureAction = "confirm_local"
 	}
 	persisted := UnpackConfig{
+		AutoExtractOffline:  req.AutoExtractOffline,
 		OutputDateDir:       req.OutputDateDir,
 		SquashRoot:          req.SquashRoot,
 		OriginalAction:      req.OriginalAction,
@@ -177,15 +193,20 @@ func (s *Server) handlePutUnpack(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "unpack": saved})
 }
 
-func matchCategory(name, relPath string, size int64, isDir bool, cfg archive.RuleConfig) (string, string) {
+func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archive.RuleConfig, junkSHA1 map[string]string) (string, string, string, bool) {
 	lower := strings.ToLower(name)
 	ext := strings.ToLower(filepath.Ext(name))
 
-	// 1. Junk / Ad filtering (non-dir)
+	// 1. Confirmed junk -> action_type="trash" (direct 115 recycle bin with confirm_trash gate)
 	if !isDir {
+		if s := strings.ToLower(strings.TrimSpace(sha1)); s != "" && junkSHA1 != nil {
+			if _, hit := junkSHA1[s]; hit {
+				return archive.CatCleanup, archive.CatCleanup, "trash", false
+			}
+		}
 		for _, ae := range cfg.AdExts {
 			if ext != "" && strings.EqualFold(strings.TrimSpace(ae), ext) {
-				return archive.CatCleanup, archive.CatCleanup
+				return archive.CatCleanup, archive.CatCleanup, "trash", false
 			}
 		}
 		maxAdBytes := int64(cfg.AdKeywordMaxMB * 1024 * 1024)
@@ -193,29 +214,29 @@ func matchCategory(name, relPath string, size int64, isDir bool, cfg archive.Rul
 			for _, kw := range cfg.AdKeywords {
 				kw = strings.TrimSpace(strings.ToLower(kw))
 				if kw != "" && strings.Contains(lower, kw) {
-					return archive.CatCleanup, archive.CatCleanup
+					return archive.CatCleanup, archive.CatCleanup, "trash", false
 				}
 			}
 		}
 		if cfg.SmallVideoMB > 0 && size > 0 && size < int64(cfg.SmallVideoMB*1024*1024) {
 			if cfg.EffectiveVideoExts()[ext] {
-				return archive.CatCleanup, archive.CatCleanup + "/低质小视频"
+				return archive.CatCleanup, archive.CatCleanup + "/低质小视频", "trash", false
 			}
 		}
 	}
 
-	// 2. Old year quarantine
+	// 2. Old year quarantine -> action_type="delete" (move to 待删除/)
 	if cfg.DeleteBeforeYear > 1990 {
 		yr := cfg.MatchFolderYearOverride(relPath)
 		if yr == 0 {
 			yr = extractYearFromName(name)
 		}
 		if yr > 1990 && yr < cfg.DeleteBeforeYear {
-			return archive.CatDelete, fmt.Sprintf("%s/%d年前旧资源", archive.CatDelete, cfg.DeleteBeforeYear)
+			return archive.CatDelete, fmt.Sprintf("%s/%d年前旧资源", archive.CatDelete, cfg.DeleteBeforeYear), "delete", false
 		}
 	}
 
-	// 3. Priority-sorted enabled categories (supporting SubRules, Keywords, Extensions)
+	// 3. Priority-sorted enabled categories (SubRules, Keywords, Extensions, Date-Tree YYYY年/YYYY-MM)
 	cats := make([]archive.CategoryRule, 0, len(cfg.Categories))
 	for _, c := range cfg.Categories {
 		if c.Enabled {
@@ -224,8 +245,15 @@ func matchCategory(name, relPath string, size int64, isDir bool, cfg archive.Rul
 	}
 	sort.SliceStable(cats, func(i, j int) bool { return cats[i].Priority < cats[j].Priority })
 
-	for _, cat := range cats {
+	var dateTreeCat *archive.CategoryRule
+	for i := range cats {
+		cat := cats[i]
 		if cat.Mode == "fallback" || cat.Mode == "junk" || cat.Mode == "quarantine" {
+			continue
+		}
+		if cat.Mode == "date_tree" && dateTreeCat == nil {
+			cCopy := cat
+			dateTreeCat = &cCopy
 			continue
 		}
 		baseTarget := strings.Trim(cat.TargetPath, "/")
@@ -239,9 +267,9 @@ func matchCategory(name, relPath string, size int64, isDir bool, cfg archive.Rul
 					if kw != "" && strings.Contains(lower, kw) {
 						sub := strings.Trim(sr.Folder, "/")
 						if sub != "" {
-							return cat.Name, baseTarget + "/" + sub
+							return cat.Name, baseTarget + "/" + sub, "move", false
 						}
-						return cat.Name, baseTarget
+						return cat.Name, baseTarget, "move", false
 					}
 				}
 			}
@@ -249,14 +277,60 @@ func matchCategory(name, relPath string, size int64, isDir bool, cfg archive.Rul
 		for _, kw := range cat.Keywords {
 			kw = strings.TrimSpace(strings.ToLower(kw))
 			if kw != "" && strings.Contains(lower, kw) {
-				return cat.Name, baseTarget
+				return cat.Name, baseTarget, "move", false
 			}
 		}
 		if !isDir && hasExtMatch(ext, cat.Extensions) {
-			return cat.Name, baseTarget
+			return cat.Name, baseTarget, "move", false
 		}
 	}
-	return "默认归档", ""
+
+	// 4. Date-Tree classification (YYYY年/YYYY-MM or undated review bucket)
+	if dateTreeCat != nil {
+		baseTarget := strings.Trim(dateTreeCat.TargetPath, "/")
+		if baseTarget == "" {
+			baseTarget = dateTreeCat.Name
+		}
+		yr, mo := extractYearMonthFromName(name)
+		if yr == 0 {
+			yr = cfg.MatchFolderYearOverride(relPath)
+		}
+		if yr > 1990 && mo >= 1 && mo <= 12 {
+			return dateTreeCat.Name, fmt.Sprintf("%s/%d年/%04d-%02d", baseTarget, yr, yr, mo), "move", false
+		}
+		if yr > 1990 {
+			return dateTreeCat.Name, fmt.Sprintf("%s/%d年/未标注月份", baseTarget, yr), "move", false
+		}
+		return dateTreeCat.Name, baseTarget + "/未标注日期/未标注年份_有文字描述", "move", true
+	}
+
+	return "默认归档", "", "move", false
+}
+
+func extractYearMonthFromName(name string) (int, int) {
+	yr := extractYearFromName(name)
+	if yr == 0 {
+		return 0, 0
+	}
+	yrStr := fmt.Sprintf("%d", yr)
+	idx := strings.Index(name, yrStr)
+	if idx >= 0 && idx+4 < len(name) {
+		rest := name[idx+4:]
+		if len(rest) >= 3 && (rest[0] == '-' || rest[0] == '.' || rest[0] == '_' || rest[0] == '/') {
+			if rest[1] >= '0' && rest[1] <= '9' && rest[2] >= '0' && rest[2] <= '9' {
+				m := int(rest[1]-'0')*10 + int(rest[2]-'0')
+				if m >= 1 && m <= 12 {
+					return yr, m
+				}
+			}
+		} else if len(rest) >= 2 && rest[0] >= '0' && rest[0] <= '1' && rest[1] >= '0' && rest[1] <= '9' {
+			m := int(rest[0]-'0')*10 + int(rest[1]-'0')
+			if m >= 1 && m <= 12 {
+				return yr, m
+			}
+		}
+	}
+	return yr, 0
 }
 
 func hasExtMatch(ext string, list []string) bool {
@@ -308,6 +382,16 @@ func (s *Server) scanWorkbenchItems(ctx context.Context, rawCID string) ([]Workb
 		return nil, err
 	}
 	unpackCfg := s.loadUnpackConfig(ctx)
+	junkSHA1 := map[string]string{}
+	_, _ = s.store.GetJSON(ctx, "junk_sha1_blacklist", &junkSHA1)
+	lockedCIDs := map[string]bool{}
+	if activeTasks, aerr := s.store.ListActiveOfflineTasks(ctx); aerr == nil {
+		for _, at := range activeTasks {
+			if tc := strings.TrimSpace(at.TargetCID); tc != "" {
+				lockedCIDs[tc] = true
+			}
+		}
+	}
 
 	listDir := func(dirCID string) ([]p115.CloudFile, error) {
 		var out []p115.CloudFile
@@ -378,21 +462,29 @@ func (s *Server) scanWorkbenchItems(ctx context.Context, rawCID string) ([]Workb
 			cleanName = f.Name
 		}
 		cleanName = archive.SafeTruncateFilename(cleanName, archive.DefaultMaxFilenameBytes)
-		catName, targetSub := matchCategory(f.Name, origPath, f.Size, f.IsDir, rulesCfg)
+		catName, targetSub, actType, revReq := matchCategory(f.Name, origPath, f.SHA1, f.Size, f.IsDir, rulesCfg, junkSHA1)
+		isLocked := lockedCIDs[ent.parentCID] || (f.IsDir && lockedCIDs[f.FID])
 
 		item := WorkbenchPlanItem{
-			FID:          f.FID,
-			CID:          f.FID,
-			SourceCID:    ent.parentCID,
-			IsDir:        f.IsDir,
-			OriginalPath: origPath,
-			OriginalName: f.Name,
-			ProposedName: cleanName,
-			Size:         f.Size,
-			Pickcode:     f.Pickcode,
-			Category:     catName,
-			TargetSubdir: targetSub,
-			Selected:     true,
+			FID:            f.FID,
+			CID:            f.FID,
+			SourceCID:      ent.parentCID,
+			IsDir:          f.IsDir,
+			OriginalPath:   origPath,
+			OriginalName:   f.Name,
+			ProposedName:   cleanName,
+			Size:           f.Size,
+			SHA1:           f.SHA1,
+			Pickcode:       f.Pickcode,
+			ActionType:     actType,
+			Category:       catName,
+			TargetSubdir:   targetSub,
+			ReviewRequired: revReq,
+			Locked:         isLocked,
+			Selected:       !isLocked,
+		}
+		if isLocked {
+			item.Reason = "该目录有活跃离线/解压任务，已自动锁定防误搬"
 		}
 
 		if f.IsDir && f.FID != "" {
@@ -491,11 +583,12 @@ func callWithBusyRetry(ctx context.Context, fn func() error) error {
 
 func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		SourceCID   string              `json:"source_cid"`
-		OutputCID   string              `json:"output_cid"`
-		Canary      bool                `json:"canary"`
-		CanaryLimit int                 `json:"canary_limit"`
-		Items       []WorkbenchPlanItem `json:"items"`
+		SourceCID    string              `json:"source_cid"`
+		OutputCID    string              `json:"output_cid"`
+		Canary       bool                `json:"canary"`
+		CanaryLimit  int                 `json:"canary_limit"`
+		ConfirmTrash bool                `json:"confirm_trash"`
+		Items        []WorkbenchPlanItem `json:"items"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -620,12 +713,99 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 		})
 	}
 
+	// Phase 0: Direct 115 Recycle Bin Trash (with confirm_trash gate + automatic SHA1 blacklist writeback)
+	trashBySrc := make(map[string][]WorkbenchPlanItem)
+	nonTrash := make([]WorkbenchPlanItem, 0, len(toRun))
+	for _, it := range toRun {
+		if it.Locked {
+			continue
+		}
+		if it.ActionType == "trash" {
+			src := strings.TrimSpace(it.SourceCID)
+			if src == "" {
+				src = strings.TrimSpace(req.SourceCID)
+			}
+			trashBySrc[src] = append(trashBySrc[src], it)
+		} else {
+			nonTrash = append(nonTrash, it)
+		}
+	}
+	if len(trashBySrc) > 0 && !req.ConfirmTrash {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "包含直删 115 回收站的垃圾文件，请先勾选二次确认后再执行"})
+		return
+	}
+	if len(trashBySrc) > 0 {
+		junkSHA1 := map[string]string{}
+		_, _ = s.store.GetJSON(r.Context(), "junk_sha1_blacklist", &junkSHA1)
+		shaChanged := false
+		for src, list := range trashBySrc {
+			for start := 0; start < len(list); start += batchLimit {
+				end := start + batchLimit
+				if end > len(list) {
+					end = len(list)
+				}
+				chunk := list[start:end]
+				fids := make([]string, 0, len(chunk))
+				for _, it := range chunk {
+					if strings.TrimSpace(it.FID) != "" {
+						fids = append(fids, it.FID)
+					}
+				}
+				if len(fids) == 0 {
+					continue
+				}
+				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+					failed += len(fids)
+					failedIDs = append(failedIDs, fids...)
+					errs = append(errs, "直删垃圾被限流："+err.Error())
+					continue
+				}
+				if err := client.BatchDelete(r.Context(), src, fids); err != nil {
+					failed += len(fids)
+					failedIDs = append(failedIDs, fids...)
+					errs = append(errs, fmt.Sprintf("直删 %d 个垃圾文件失败：%v", len(fids), err))
+					continue
+				}
+				succeeded += len(fids)
+				doneIDs = append(doneIDs, fids...)
+				for _, it := range chunk {
+					if s := strings.ToLower(strings.TrimSpace(it.SHA1)); s != "" {
+						if _, ok := junkSHA1[s]; !ok {
+							junkSHA1[s] = it.OriginalName
+							shaChanged = true
+						}
+					}
+				}
+			}
+		}
+		if shaChanged {
+			_ = s.store.SetJSON(r.Context(), "junk_sha1_blacklist", junkSHA1)
+		}
+	}
+
+	// Sort non-trash items deepest-first so nested child folders move before parents.
+	sort.SliceStable(nonTrash, func(i, j int) bool {
+		di := strings.Count(nonTrash[i].OriginalPath, "/")
+		dj := strings.Count(nonTrash[j].OriginalPath, "/")
+		return di > dj
+	})
+
+	// Track touched old YYYY-MM-DD source folders for Phase 4 safe empty-shell cleanup.
+	touchedDateShells := map[string]string{} // dateCID -> YYYY-MM-DD
+	todayStr := time.Now().Format("2006-01-02")
+
 	// Step 1: Resolve destination folder CIDs (supporting TargetSubdir even when outputRoot is empty) & group moves.
 	type moveGroupKey struct{ srcCID, destCID string }
 	moveGroups := make(map[moveGroupKey][]WorkbenchPlanItem)
 	renameOnly := make([]WorkbenchPlanItem, 0)
 
-	for _, it := range toRun {
+	for _, it := range nonTrash {
+		if idx := strings.Index(it.OriginalPath, "/"); idx > 0 {
+			prefix := it.OriginalPath[:idx]
+			if reStrictDateDir.MatchString(prefix) && prefix < todayStr && strings.TrimSpace(it.SourceCID) != "" {
+				touchedDateShells[strings.TrimSpace(it.SourceCID)] = prefix
+			}
+		}
 		if r.Context().Err() != nil {
 			break
 		}
@@ -819,6 +999,23 @@ moveLoop:
 					for _, it := range chunk {
 						doneIDs = append(doneIDs, it.FID)
 						appendRollback(it, src)
+					}
+				}
+			}
+		}
+	}
+
+	// Phase 4: Safely delete emptied old YYYY-MM-DD date shells (< today) if auto_clean_empty_date_shells is enabled.
+	if rulesCfg.ShouldAutoCleanEmptyDateShells() && len(touchedDateShells) > 0 && strings.TrimSpace(req.SourceCID) != "" && failed == 0 {
+		for dateCID, dateName := range touchedDateShells {
+			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+				break
+			}
+			page, err := client.Files(r.Context(), dateCID, 0)
+			if err == nil && len(page.Files) == 0 {
+				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err == nil {
+					if derr := client.BatchDelete(r.Context(), strings.TrimSpace(req.SourceCID), []string{dateCID}); derr == nil {
+						s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("Phase 4 已自动清理搬空的旧日期壳：%s", dateName))
 					}
 				}
 			}

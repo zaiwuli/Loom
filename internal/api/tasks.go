@@ -26,16 +26,91 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Text      string `json:"text"`
-		TargetCID string `json:"target_cid"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+	idempKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if cached, ok := s.idemp.Get(idempKey); ok {
+		writeJSON(w, http.StatusOK, cached)
 		return
 	}
 
-	extracted, parseErrs, err := links.Extract(req.Text)
+	rawText := ""
+	reqTargetCID := strings.TrimSpace(r.URL.Query().Get("target_cid"))
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+
+	switch {
+	case strings.Contains(ct, "multipart/form-data"):
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解析上传表单失败"})
+			return
+		}
+		if v := strings.TrimSpace(r.FormValue("target_cid")); v != "" {
+			reqTargetCID = v
+		}
+		var parts []string
+		for _, k := range []string{"text", "urls", "url", "links"} {
+			if v := strings.TrimSpace(r.FormValue(k)); v != "" {
+				parts = append(parts, v)
+			}
+		}
+		if r.MultipartForm != nil {
+			for _, fhs := range r.MultipartForm.File {
+				for _, fh := range fhs {
+					f, err := fh.Open()
+					if err != nil {
+						continue
+					}
+					data, _ := io.ReadAll(io.LimitReader(f, 2<<20))
+					f.Close()
+					if strings.HasSuffix(strings.ToLower(fh.Filename), ".torrent") {
+						if ti, err := links.ParseTorrent(data); err == nil && ti.Magnet != "" {
+							parts = append(parts, ti.Magnet)
+						}
+					} else {
+						parts = append(parts, string(data))
+					}
+				}
+			}
+		}
+		rawText = strings.Join(parts, "\n")
+	case strings.Contains(ct, "application/x-www-form-urlencoded"):
+		_ = r.ParseForm()
+		if v := strings.TrimSpace(r.FormValue("target_cid")); v != "" {
+			reqTargetCID = v
+		}
+		rawText = strings.Join([]string{r.FormValue("text"), r.FormValue("urls"), r.FormValue("url"), r.FormValue("links")}, "\n")
+	case strings.Contains(ct, "text/plain"):
+		data, _ := io.ReadAll(io.LimitReader(r.Body, 512*1024))
+		rawText = string(data)
+	default:
+		var req struct {
+			Text      string   `json:"text"`
+			URL       string   `json:"url"`
+			URLs      []string `json:"urls"`
+			Links     []string `json:"links"`
+			TargetCID string   `json:"target_cid"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if strings.TrimSpace(req.TargetCID) != "" {
+			reqTargetCID = strings.TrimSpace(req.TargetCID)
+		}
+		var parts []string
+		if req.Text != "" {
+			parts = append(parts, req.Text)
+		}
+		if req.URL != "" {
+			parts = append(parts, req.URL)
+		}
+		parts = append(parts, req.URLs...)
+		parts = append(parts, req.Links...)
+		rawText = strings.Join(parts, "\n")
+	}
+
+	var req struct{ TargetCID string }
+	req.TargetCID = reqTargetCID
+
+	extracted, parseErrs, err := links.Extract(rawText)
 	if err != nil || len(extracted) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未识别到有效的磁力链、电驴或下载链接"})
 		return
@@ -43,7 +118,10 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.RLock()
 	client := s.client
-	defaultCID := s.p115.CloudRootCID
+	defaultCID := strings.TrimSpace(s.p115.OfflineCID)
+	if defaultCID == "" {
+		defaultCID = s.p115.CloudRootCID
+	}
 	s.mu.RUnlock()
 
 	targetCID := strings.TrimSpace(req.TargetCID)
@@ -151,13 +229,15 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 	s.store.AppendLog(r.Context(), "tasks", "info", msg)
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: msg})
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	respPayload := map[string]any{
 		"ok":           true,
 		"created":      len(created),
 		"submitted":    submitted,
 		"skipped":      skipped,
 		"parse_errors": len(parseErrs),
-	})
+	}
+	s.idemp.Set(idempKey, respPayload)
+	writeJSON(w, http.StatusOK, respPayload)
 }
 
 func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {

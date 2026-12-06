@@ -44,6 +44,8 @@ type TelegramConfig struct {
 	BotTokenSealed string `json:"bot_token_sealed,omitempty"`
 	HasToken       bool   `json:"has_token"`
 	ChatID         string `json:"chat_id"`
+	APIBase        string `json:"api_base,omitempty"`
+	ProxyURL       string `json:"proxy_url,omitempty"`
 	BotMenu        bool   `json:"bot_menu"`
 	NotifyDone     bool   `json:"notify_done"`
 	NotifyFailed   bool   `json:"notify_failed"`
@@ -225,9 +227,23 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 	if t := strings.TrimSpace(req.BotToken); t != "" {
 		tokenToSave = t
 	}
+	apiBase, baseErr := validateHTTPURL(req.APIBase)
+	if baseErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Telegram 反代地址无效：" + baseErr.Error()})
+		return
+	}
+	proxyURL := strings.TrimSpace(req.ProxyURL)
+	if proxyURL != "" {
+		if pu, err := url.Parse(proxyURL); err != nil || (pu.Scheme != "http" && pu.Scheme != "https" && pu.Scheme != "socks5") || pu.Host == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "代理地址仅支持 http://、https:// 或 socks5://"})
+			return
+		}
+	}
 	save := TelegramConfig{
 		Enabled:       req.Enabled,
 		ChatID:        strings.TrimSpace(req.ChatID),
+		APIBase:       apiBase,
+		ProxyURL:      proxyURL,
 		BotMenu:       req.BotMenu,
 		NotifyDone:    req.NotifyDone,
 		NotifyFailed:  req.NotifyFailed,
@@ -261,8 +277,8 @@ func (s *Server) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
 		"chat_id": cfg.ChatID,
 		"text":    "Loom 测试通知：Telegram 机器人连接正常，后续将按配置推送任务与归档状态。",
 	})
-	endpoint := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", url.PathEscape(token))
-	hc := &http.Client{Timeout: 12 * time.Second}
+	endpoint := telegramSendEndpoint(cfg.APIBase, token)
+	hc := buildProxyHTTPClient(cfg.ProxyURL, 12*time.Second)
 	resp, err := hc.Post(endpoint, "application/json", bytes.NewReader(payload))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "连接 Telegram 失败：" + err.Error()})
@@ -465,10 +481,27 @@ func (s *Server) notifyEvent(ctx context.Context, category, title, text string) 
 				"chat_id": tgCfg.ChatID,
 				"text":    title + "\n" + text,
 			})
-			endpoint := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", url.PathEscape(tgToken))
-			hc := &http.Client{Timeout: 12 * time.Second}
-			if resp, err := hc.Post(endpoint, "application/json", bytes.NewReader(payload)); err == nil {
-				resp.Body.Close()
+			endpoint := telegramSendEndpoint(tgCfg.APIBase, tgToken)
+			hc := buildProxyHTTPClient(tgCfg.ProxyURL, 12*time.Second)
+			var lastErr error
+			for attempt, wait := range []time.Duration{0, 2 * time.Second, 6 * time.Second} {
+				if attempt > 0 {
+					time.Sleep(wait)
+				}
+				resp, err := hc.Post(endpoint, "application/json", bytes.NewReader(payload))
+				if err == nil {
+					resp.Body.Close()
+					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+						lastErr = nil
+						break
+					}
+					lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+				} else {
+					lastErr = err
+				}
+			}
+			if lastErr != nil {
+				s.store.AppendLog(context.Background(), "notify", "warn", "Telegram 通知发送失败（已重试）："+lastErr.Error())
 			}
 		}
 
@@ -504,4 +537,22 @@ func (s *Server) notifyEvent(ctx context.Context, category, title, text string) 
 			}
 		}
 	}()
+}
+
+func telegramSendEndpoint(apiBase, token string) string {
+	base := strings.TrimRight(strings.TrimSpace(apiBase), "/")
+	if base == "" {
+		base = "https://api.telegram.org"
+	}
+	return fmt.Sprintf("%s/bot%s/sendMessage", base, url.PathEscape(token))
+}
+
+func buildProxyHTTPClient(proxyRaw string, timeout time.Duration) *http.Client {
+	hc := &http.Client{Timeout: timeout}
+	if p := strings.TrimSpace(proxyRaw); p != "" {
+		if pu, err := url.Parse(p); err == nil {
+			hc.Transport = &http.Transport{Proxy: http.ProxyURL(pu)}
+		}
+	}
+	return hc
 }

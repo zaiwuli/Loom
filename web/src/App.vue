@@ -57,7 +57,7 @@ const taskPage = ref(1)
 const taskPageSize = ref(20)
 const confirmClearTasksOpen = ref(false)
 const busyTaskIds = ref({})
-const unpackForm = ref({ output_date_dir: true, squash_root: true, original_action: 'archive', cloud_failure_action: 'confirm_local', extract_output_cid: '', keep_original_archive: true, passwords: [] })
+const unpackForm = ref({ auto_extract_offline: true, output_date_dir: true, squash_root: true, original_action: 'archive', cloud_failure_action: 'confirm_local', extract_output_cid: '', keep_original_archive: true, passwords: [] })
 const passwordLines = ref('')
 const stripPrefixLines = ref('')
 const wbScanCid = ref('')
@@ -93,6 +93,7 @@ const wbErrors = ref([])
 const wbScanning = ref(false)
 const wbExecuting = ref(false)
 const confirmExecOpen = ref(false)
+const wbConfirmTrash = ref(false)
 const extractingPickcode = ref('')
 const pwdModalItem = ref(null)
 const pwdModalInput = ref('')
@@ -176,6 +177,7 @@ async function loadAll(includeLogs = true) {
   if (results[5].status === 'fulfilled') {
     const u = results[5].value
     unpackForm.value = {
+      auto_extract_offline: u.auto_extract_offline !== false,
       output_date_dir: u.output_date_dir !== false,
       squash_root: u.squash_root !== false,
       original_action: u.original_action || (u.keep_original_archive === false ? 'delete' : 'archive'),
@@ -456,16 +458,21 @@ const wbExecStats = computed(() => {
   const outRoot = (wbOutputCid.value || rules.value?.default_output_root_cid || '').trim()
   let moveCount = 0
   let renameOnlyCount = 0
+  let trashCount = 0
   const dirs = new Set()
   for (const it of wbItems.value) {
-    if (!it.selected || !it.fid) continue
+    if (!it.selected || !it.fid || it.locked) continue
+    if (it.action_type === 'trash') {
+      trashCount++
+      continue
+    }
     const sub = String(it.target_subdir || '').replace(/^\/+|\/+$/g, '')
     if (sub) dirs.add(sub)
     const willMove = !!sub || (outRoot && outRoot !== (it.source_cid || wbScanCid.value || ''))
     if (willMove) moveCount++
     else if ((it.proposed_name || '').trim() && it.proposed_name !== it.original_name) renameOnlyCount++
   }
-  return { moveCount, renameOnlyCount, newDirCount: dirs.size, hasOutputRoot: !!outRoot }
+  return { moveCount, renameOnlyCount, trashCount, newDirCount: dirs.size, hasOutputRoot: !!outRoot }
 })
 
 function openPluginById(id) {
@@ -809,6 +816,7 @@ async function executeWorkbench(runCanary = wbCanaryMode.value, retryFailedOnly 
           output_cid: wbOutputCid.value,
           canary: true,
           canary_limit: wbCanaryLimit.value,
+          confirm_trash: wbConfirmTrash.value,
           items: selected
         },
         timeoutMs: 120000
@@ -840,6 +848,7 @@ async function executeWorkbench(runCanary = wbCanaryMode.value, retryFailedOnly 
           source_cid: srcRoot,
           output_cid: wbOutputCid.value,
           canary: false,
+          confirm_trash: wbConfirmTrash.value,
           items: chunk
         },
         timeoutMs: 120000
@@ -1193,6 +1202,13 @@ onUnmounted(() => {
                 <input v-model="unpackForm.extract_output_cid" placeholder="留空则解压至源目录" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
                 <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openPicker(f => unpackForm.extract_output_cid = f.cid)">选目录</button>
               </div>
+            </div>
+            <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+              <div>
+                <div class="text-[13px] font-medium text-ink">离线完成后自动接力云解压</div>
+                <div class="text-xs text-ink-muted mt-0.5">默认开启，115 离线任务完成后自动扫描落盘目录并提交压缩包云解压</div>
+              </div>
+              <ToggleSwitch v-model="unpackForm.auto_extract_offline" />
             </div>
             <div class="px-4 py-3.5 flex items-center justify-between gap-4">
               <div>
@@ -1553,7 +1569,7 @@ onUnmounted(() => {
                   <button :disabled="wbScanning" class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold disabled:opacity-50" @click="scanWorkbench">
                     {{ wbScanning ? '扫描中...' : '扫描预览' }}
                   </button>
-                  <button :disabled="wbExecuting || !selectedWbCount || wbCollisionCount > 0" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm shadow-blue-500/20 disabled:opacity-45" @click="confirmExecOpen = true">
+                  <button :disabled="wbExecuting || !selectedWbCount || wbCollisionCount > 0" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm shadow-blue-500/20 disabled:opacity-45" @click="wbConfirmTrash = false; confirmExecOpen = true">
                     {{ wbExecuting ? (wbExecProgress.total ? `执行中 ${wbExecProgress.done}/${wbExecProgress.total}` : '执行中...') : `执行归档 (${selectedWbCount})` }}
                   </button>
                 </div>
@@ -1822,9 +1838,13 @@ onUnmounted(() => {
             <button class="px-2 py-0.5 rounded-md border font-semibold" :class="wbCanaryLimit === 50 ? 'border-accent bg-accent text-white' : 'border-subtle'" @click="wbCanaryLimit = 50">50 项</button>
           </div>
         </div>
+        <label v-if="wbExecStats.trashCount > 0" class="flex items-start gap-2 rounded-xl bg-rose-500/10 border border-rose-500/25 p-3 text-xs text-rose-600 dark:text-rose-300 cursor-pointer">
+          <input type="checkbox" v-model="wbConfirmTrash" class="w-4 h-4 mt-0.5 accent-rose-600 shrink-0" />
+          <span>确认将 <strong>{{ wbExecStats.trashCount }}</strong> 个广告/垃圾文件直接移入 115 回收站（同时加入 SHA1 黑名单，不进入回滚方案）</span>
+        </label>
         <div class="flex justify-end gap-2">
           <button class="h-8 px-3.5 rounded-lg border border-subtle text-xs font-semibold text-ink-secondary" @click="confirmExecOpen = false">取消</button>
-          <button class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="executeWorkbench(wbCanaryMode)">确认执行</button>
+          <button :disabled="wbExecStats.trashCount > 0 && !wbConfirmTrash" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-45" @click="executeWorkbench(wbCanaryMode)">确认执行</button>
         </div>
       </div>
     </div>

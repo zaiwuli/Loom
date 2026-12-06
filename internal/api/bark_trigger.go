@@ -302,7 +302,11 @@ func (s *Server) fireBarkWindow(winID string) {
 		return
 	}
 	count := s.barkWin.activeCount
-	pathCount := len(s.barkWin.activePaths)
+	paths := make([]string, 0, len(s.barkWin.activePaths))
+	for p := range s.barkWin.activePaths {
+		paths = append(paths, p)
+	}
+	pathCount := len(paths)
 	s.barkWin.activeWinID = ""
 	s.barkWin.activeCount = 0
 	s.barkWin.activePaths = nil
@@ -326,9 +330,31 @@ func (s *Server) fireBarkWindow(winID string) {
 		scanCID = "0"
 	}
 
-	items, err := s.scanWorkbenchItems(ctx, scanCID)
-	if err != nil {
-		summary := fmt.Sprintf("Bark 窗口触发扫描失败（合并 %d 条）：%v", count, err)
+	// Directional sub-path scan: resolve reported Bark paths to specific subdir CIDs to minimize API calls.
+	targetCIDs := make([]string, 0, len(paths)+1)
+	seenCID := map[string]bool{}
+	for _, rp := range paths {
+		if resolved := s.resolveSubdirByPath(ctx, scanCID, rp); resolved != "" && !seenCID[resolved] {
+			seenCID[resolved] = true
+			targetCIDs = append(targetCIDs, resolved)
+		}
+	}
+	if len(targetCIDs) == 0 {
+		targetCIDs = append(targetCIDs, scanCID)
+	}
+
+	var items []WorkbenchPlanItem
+	var lastErr error
+	for _, tcid := range targetCIDs {
+		part, err := s.scanWorkbenchItems(ctx, tcid)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		items = append(items, part...)
+	}
+	if len(items) == 0 && lastErr != nil {
+		summary := fmt.Sprintf("Bark 窗口触发扫描失败（合并 %d 条）：%v", count, lastErr)
 		s.barkWin.mu.Lock()
 		s.barkWin.lastSummary = summary
 		s.barkWin.mu.Unlock()
@@ -454,4 +480,51 @@ func (s *Server) submitCloudExtractAuto(ctx context.Context, it WorkbenchPlanIte
 		TargetCID: targetCID,
 	})
 	return nil
+}
+
+func (s *Server) resolveSubdirByPath(ctx context.Context, rootCID, rawPath string) string {
+	s.mu.RLock()
+	client := s.client
+	s.mu.RUnlock()
+	if client == nil {
+		return ""
+	}
+	segs := strings.Split(strings.Trim(rawPath, "/"), "/")
+	if len(segs) == 0 {
+		return ""
+	}
+	if len(segs) > 6 {
+		segs = segs[:6]
+	}
+	cur := rootCID
+	matchedAny := false
+	for _, seg := range segs {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+			break
+		}
+		page, err := client.Files(ctx, cur, 0)
+		if err != nil {
+			break
+		}
+		found := ""
+		for _, f := range page.Files {
+			if f.IsDir && strings.EqualFold(f.Name, seg) {
+				found = f.FID
+				break
+			}
+		}
+		if found == "" {
+			break
+		}
+		cur = found
+		matchedAny = true
+	}
+	if !matchedAny {
+		return ""
+	}
+	return cur
 }
