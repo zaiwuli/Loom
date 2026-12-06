@@ -32,7 +32,7 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 		}()
 
 		// Enforce Bearer token auth on /api/v1/* when tokens exist and caller is external (or sent Authorization).
-		if strings.HasPrefix(r.URL.Path, "/api/v1/") && r.URL.Path != "/api/v1/health" {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") && r.URL.Path != "/api/v1/health" && !strings.HasPrefix(r.URL.Path, "/api/v1/bark/") {
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 			var tokens []APITokenRecord
 			_, _ = s.store.GetJSON(r.Context(), "api_tokens", &tokens)

@@ -62,6 +62,7 @@ type Server struct {
 	ocrClient        *ocr.Client
 	cloudExtractMu   sync.Mutex
 	workbenchExecMu  sync.Mutex
+	barkWin          barkWindowState
 	mux              *http.ServeMux
 }
 
@@ -215,6 +216,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/settings/folding", s.handleGetFolding)
 	s.mux.HandleFunc("PUT /api/v1/settings/folding", s.handlePutFolding)
 	s.mux.HandleFunc("POST /api/v1/folding/run", s.handleRunFolding)
+	s.mux.HandleFunc("GET /api/v1/settings/bark-trigger", s.handleGetBarkTrigger)
+	s.mux.HandleFunc("PUT /api/v1/settings/bark-trigger", s.handlePutBarkTrigger)
+	s.mux.HandleFunc("POST /api/v1/settings/bark-trigger/test", s.handleTestBarkTrigger)
+	s.mux.HandleFunc("POST /api/v1/bark/push", s.handleBarkPush)
+	s.mux.HandleFunc("GET /api/v1/bark/{device_key}", s.handleBarkKey)
+	s.mux.HandleFunc("POST /api/v1/bark/{device_key}", s.handleBarkKey)
+	s.mux.HandleFunc("GET /api/v1/bark/{device_key}/{rest...}", s.handleBarkWildcard)
+	s.mux.HandleFunc("POST /api/v1/bark/{device_key}/{rest...}", s.handleBarkWildcard)
 	s.mux.HandleFunc("GET /api/v1/settings/telegram", s.handleGetTelegram)
 	s.mux.HandleFunc("PUT /api/v1/settings/telegram", s.handlePutTelegram)
 	s.mux.HandleFunc("POST /api/v1/settings/telegram/test", s.handleTestTelegram)
@@ -354,6 +363,13 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 		statuses["api"] = map[string]string{"state": "active", "label": fmt.Sprintf("%d 枚令牌", len(toks))}
 	} else {
 		statuses["api"] = map[string]string{"state": "idle", "label": "局域网免鉴权"}
+	}
+
+	barkCfg := s.loadBarkTriggerConfig(ctx)
+	if barkCfg.Enabled {
+		statuses["bark_trigger"] = map[string]string{"state": "active", "label": fmt.Sprintf("已启用 · %ds窗口", barkCfg.WindowSec)}
+	} else {
+		statuses["bark_trigger"] = map[string]string{"state": "off", "label": "未启用"}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"plugins": plugins.Catalog(), "statuses": statuses})
