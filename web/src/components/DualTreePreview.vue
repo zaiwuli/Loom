@@ -313,6 +313,10 @@ function onDragStart(e, key) {
   }
 }
 
+function onDragLeaveDir(dir) {
+  if (dragOverDir.value === dir) dragOverDir.value = null
+}
+
 function onDropDir(destDir) {
   if (draggingKey.value) {
     moveEntryToDir(draggingKey.value, destDir, true)
@@ -454,7 +458,7 @@ function confirmReset() {
         <div class="md:max-h-[65vh] md:overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
           <div v-for="g in targetGroups" :key="'dst-' + g.dir"
                @dragover.prevent="dragOverDir = g.dir"
-               @dragleave="if (dragOverDir === g.dir) dragOverDir = null"
+               @dragleave="onDragLeaveDir(g.dir)"
                @drop.prevent="onDropDir(g.dir)"
                :class="dragOverDir === g.dir ? 'bg-blue-50 dark:bg-blue-900/30 ring-2 ring-inset ring-accent' : ''">
             <div class="py-2 pr-3 flex items-center justify-between gap-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/50"
