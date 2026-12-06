@@ -111,6 +111,7 @@ const toastMsg = ref('')
 const iconMissing = ref(false)
 const pickerOpen = ref(false)
 const pickerTarget = ref(null)
+const pickerOpts = ref({ mode: 'cloud_115', allowSwitch: true, initialCid: '', initialPath: '' })
 
 let sse = null
 let sseRetryTimer = null
@@ -1032,8 +1033,19 @@ async function refreshLogs() {
   } catch (e) { showToast(e.message) }
 }
 
-function openPicker(cb) {
-  pickerTarget.value = cb
+function openPicker(cbOrOpts) {
+  if (typeof cbOrOpts === 'function') {
+    pickerTarget.value = cbOrOpts
+    pickerOpts.value = { mode: 'cloud_115', allowSwitch: false, initialCid: p115Form.value.cloud_root_cid || '0', initialPath: '' }
+  } else if (cbOrOpts && typeof cbOrOpts === 'object') {
+    pickerTarget.value = cbOrOpts.onSelect || null
+    pickerOpts.value = {
+      mode: cbOrOpts.mode === 'local' ? 'local' : 'cloud_115',
+      allowSwitch: cbOrOpts.allowSwitch !== false,
+      initialCid: cbOrOpts.initialCid || p115Form.value.cloud_root_cid || '0',
+      initialPath: cbOrOpts.initialPath || ''
+    }
+  }
   pickerOpen.value = true
 }
 function onPicked(folder) {
@@ -1206,7 +1218,7 @@ onUnmounted(() => {
 
       <!-- Full-Page Plugin Detail Sheet (macOS Grouped Settings Style) -->
       <main v-if="activePlugin" class="flex-1 overflow-y-auto loom-scroll p-4 sm:p-6 bg-canvas/35 dark:bg-canvas/20">
-        <div class="max-w-3xl mx-auto space-y-5">
+        <div class="max-w-4xl mx-auto space-y-5">
           <!-- Hero Identity Card -->
           <div class="loom-card rounded-2xl p-4 sm:p-5 flex items-start sm:items-center justify-between gap-4 flex-wrap">
             <div class="flex items-center gap-3.5 min-w-0">
@@ -1905,128 +1917,174 @@ onUnmounted(() => {
     </nav>
 
     <!-- Confirm Execute Modal -->
-    <div v-if="confirmExecOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto" @click.self="confirmExecOpen = false">
-      <div class="w-full max-w-sm loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
-        <h3 class="font-bold text-base text-ink">确认执行安全归档？</h3>
-        <div class="grid grid-cols-3 gap-2 text-center">
-          <div class="p-2 rounded-xl bg-subtle">
-            <div class="text-base font-bold font-mono num-tabular text-accent">{{ wbExecStats.moveCount }}</div>
-            <div class="text-[11px] text-ink-muted">移动文件</div>
+    <div v-if="confirmExecOpen" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/65 backdrop-blur-sm p-0 sm:p-6 overflow-y-auto" @click.self="confirmExecOpen = false">
+      <div class="w-full sm:max-w-xl loom-card rounded-t-2xl sm:rounded-2xl border border-subtle shadow-2xl overflow-hidden">
+        <div class="px-6 py-4 border-b border-subtle flex items-center justify-between gap-3 bg-surface">
+          <div>
+            <h3 class="font-bold text-base text-ink">确认执行安全归档</h3>
+            <p class="text-xs text-ink-muted mt-0.5">按每批 ≤ 50 项限速执行，支持服务端一键撤回</p>
           </div>
-          <div class="p-2 rounded-xl bg-subtle">
-            <div class="text-base font-bold font-mono num-tabular text-ink">{{ wbExecStats.renameOnlyCount }}</div>
-            <div class="text-[11px] text-ink-muted">仅改名</div>
-          </div>
-          <div class="p-2 rounded-xl bg-subtle">
-            <div class="text-base font-bold font-mono num-tabular text-ink">{{ wbExecStats.newDirCount }}</div>
-            <div class="text-[11px] text-ink-muted">涉及目录</div>
-          </div>
+          <button class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmExecOpen = false">关闭</button>
         </div>
-        <p class="text-xs text-ink-secondary leading-relaxed">
-          将对已勾选的 <strong>{{ selectedWbCount }}</strong> 项按每批 ≤ 50 项限速安全执行；目标位置：<strong>{{ wbOutputName || (wbOutputCid ? `目录 #${wbOutputCid}` : (rules?.default_output_root_cid ? `默认归档分类库 #${rules.default_output_root_cid}` : '在源目录下按预览结构整理')) }}</strong>。
-        </p>
-        <div v-if="selectedWbCount > 10" class="space-y-2 rounded-xl bg-subtle/70 p-3 text-xs">
-          <label class="flex items-center gap-2 font-medium text-ink cursor-pointer">
-            <input type="checkbox" v-model="wbCanaryMode" class="w-4 h-4 accent-blue-600" />
-            <span>分批试跑：先动前几项核对后再继续</span>
+        <div class="p-6 space-y-4">
+          <div class="grid grid-cols-3 gap-3 text-center">
+            <div class="p-3 rounded-xl bg-subtle/70 border border-subtle">
+              <div class="text-lg font-bold font-mono num-tabular text-accent">{{ wbExecStats.moveCount }}</div>
+              <div class="text-xs text-ink-muted mt-0.5">移动文件</div>
+            </div>
+            <div class="p-3 rounded-xl bg-subtle/70 border border-subtle">
+              <div class="text-lg font-bold font-mono num-tabular text-ink">{{ wbExecStats.renameOnlyCount }}</div>
+              <div class="text-xs text-ink-muted mt-0.5">仅改名</div>
+            </div>
+            <div class="p-3 rounded-xl bg-subtle/70 border border-subtle">
+              <div class="text-lg font-bold font-mono num-tabular text-ink">{{ wbExecStats.newDirCount }}</div>
+              <div class="text-xs text-ink-muted mt-0.5">涉及目录</div>
+            </div>
+          </div>
+          <div class="rounded-xl bg-subtle/50 border border-subtle px-4 py-3 text-xs text-ink-secondary leading-relaxed">
+            将对已勾选的 <strong class="text-ink">{{ selectedWbCount }}</strong> 项安全执行；目标位置：<strong class="text-ink">{{ wbOutputName || (wbOutputCid ? `目录 #${wbOutputCid}` : (rules?.default_output_root_cid ? `默认归档分类库 #${rules.default_output_root_cid}` : '在源目录下按预览结构整理')) }}</strong>。
+          </div>
+          <div v-if="selectedWbCount > 10" class="space-y-2.5 rounded-xl bg-subtle/60 border border-subtle p-4 text-xs">
+            <label class="flex items-center gap-2.5 font-medium text-ink cursor-pointer">
+              <input type="checkbox" v-model="wbCanaryMode" class="w-4 h-4 accent-blue-600" />
+              <span>分批试跑：先动前几项核对效果后再继续全量执行</span>
+            </label>
+            <div v-if="wbCanaryMode" class="flex items-center gap-2 pl-6">
+              <span class="text-ink-muted">首批试跑数量：</span>
+              <button class="px-3 py-1 rounded-lg border text-xs font-semibold transition" :class="wbCanaryLimit === 10 ? 'border-accent bg-accent text-white' : 'border-subtle bg-surface text-ink-secondary'" @click="wbCanaryLimit = 10">10 项</button>
+              <button class="px-3 py-1 rounded-lg border text-xs font-semibold transition" :class="wbCanaryLimit === 50 ? 'border-accent bg-accent text-white' : 'border-subtle bg-surface text-ink-secondary'" @click="wbCanaryLimit = 50">50 项</button>
+            </div>
+          </div>
+          <label v-if="wbExecStats.trashCount > 0" class="flex items-start gap-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 p-4 text-xs text-rose-600 dark:text-rose-300 cursor-pointer">
+            <input type="checkbox" v-model="wbConfirmTrash" class="w-4 h-4 mt-0.5 accent-rose-600 shrink-0" />
+            <span>确认将 <strong>{{ wbExecStats.trashCount }}</strong> 个广告/垃圾文件直接移入 115 回收站（同时加入 SHA1 黑名单，不进入回滚方案）</span>
           </label>
-          <div v-if="wbCanaryMode" class="flex items-center gap-2 pl-6">
-            <span class="text-ink-muted">首批数量：</span>
-            <button class="px-2 py-0.5 rounded-md border font-semibold" :class="wbCanaryLimit === 10 ? 'border-accent bg-accent text-white' : 'border-subtle'" @click="wbCanaryLimit = 10">10 项</button>
-            <button class="px-2 py-0.5 rounded-md border font-semibold" :class="wbCanaryLimit === 50 ? 'border-accent bg-accent text-white' : 'border-subtle'" @click="wbCanaryLimit = 50">50 项</button>
-          </div>
         </div>
-        <label v-if="wbExecStats.trashCount > 0" class="flex items-start gap-2 rounded-xl bg-rose-500/10 border border-rose-500/25 p-3 text-xs text-rose-600 dark:text-rose-300 cursor-pointer">
-          <input type="checkbox" v-model="wbConfirmTrash" class="w-4 h-4 mt-0.5 accent-rose-600 shrink-0" />
-          <span>确认将 <strong>{{ wbExecStats.trashCount }}</strong> 个广告/垃圾文件直接移入 115 回收站（同时加入 SHA1 黑名单，不进入回滚方案）</span>
-        </label>
-        <div class="flex justify-end gap-2">
-          <button class="h-8 px-3.5 rounded-lg border border-subtle text-xs font-semibold text-ink-secondary" @click="confirmExecOpen = false">取消</button>
-          <button :disabled="wbExecStats.trashCount > 0 && !wbConfirmTrash" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-45" @click="executeWorkbench(wbCanaryMode)">确认执行</button>
+        <div class="px-6 py-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
+          <button class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmExecOpen = false">取消</button>
+          <button :disabled="wbExecStats.trashCount > 0 && !wbConfirmTrash" class="h-9 px-5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm shadow-blue-500/20 disabled:opacity-45 transition" @click="executeWorkbench(wbCanaryMode)">确认执行</button>
         </div>
       </div>
     </div>
 
     <!-- Cloud Extract Password Modal -->
-    <div v-if="pwdModalItem" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto" @click.self="pwdModalItem = null">
-      <div class="w-full max-w-sm loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
-        <h3 class="font-bold text-base text-ink">输入压缩包解压密码</h3>
-        <p class="text-xs text-ink-muted break-all">{{ pwdModalItem.original_name }}</p>
-        <input v-model="pwdModalInput" type="text" placeholder="请输入解压密码" class="w-full h-10 px-3 rounded-xl text-xs bg-subtle border border-subtle focus:bg-surface focus:outline-none focus:border-accent" @keyup.enter="triggerCloudExtract(pwdModalItem, pwdModalInput)" />
-        <div class="flex justify-end gap-2">
-          <button class="h-8 px-3.5 rounded-lg border border-subtle text-xs font-semibold" @click="pwdModalItem = null">取消</button>
-          <button class="h-8 px-4 rounded-lg bg-accent text-white text-xs font-semibold" @click="triggerCloudExtract(pwdModalItem, pwdModalInput)">重试云解压</button>
+    <div v-if="pwdModalItem" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/65 backdrop-blur-sm p-0 sm:p-6 overflow-y-auto" @click.self="pwdModalItem = null">
+      <div class="w-full sm:max-w-lg loom-card rounded-t-2xl sm:rounded-2xl border border-subtle shadow-2xl overflow-hidden">
+        <div class="px-6 py-4 border-b border-subtle flex items-center justify-between gap-3 bg-surface">
+          <h3 class="font-bold text-base text-ink">输入压缩包解压密码</h3>
+          <button class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="pwdModalItem = null">关闭</button>
+        </div>
+        <div class="p-6 space-y-4">
+          <div class="rounded-xl bg-subtle/60 border border-subtle px-3.5 py-2.5 text-xs font-mono text-ink-secondary break-all">
+            {{ pwdModalItem.original_name }}
+          </div>
+          <div class="space-y-1.5">
+            <label class="text-xs font-medium text-ink">解压密码</label>
+            <input v-model="pwdModalInput" type="text" placeholder="请输入压缩包密码，按回车直接重试" class="w-full h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent text-ink" @keyup.enter="triggerCloudExtract(pwdModalItem, pwdModalInput)" />
+          </div>
+        </div>
+        <div class="px-6 py-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
+          <button class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="pwdModalItem = null">取消</button>
+          <button class="h-9 px-5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm shadow-blue-500/20 transition" @click="triggerCloudExtract(pwdModalItem, pwdModalInput)">重试云解压</button>
         </div>
       </div>
     </div>
 
     <!-- Git Plan Pull Modal -->
-    <div v-if="gitModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto" @click.self="gitModalOpen = false">
-      <div class="w-full max-w-md loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
-        <div class="flex items-center justify-between">
-          <h3 class="font-bold text-base text-ink">从 Git 仓库拉取执行方案</h3>
-          <button class="text-xs text-ink-muted hover:text-ink" @click="gitModalOpen = false">关闭</button>
-        </div>
-        <div class="rounded-xl bg-subtle/70 px-3 py-2 text-xs text-ink-secondary flex items-center justify-between gap-2">
-          <span class="truncate">匹配源目录：<strong>{{ wbScanName || (wbScanCid ? `目录 #${wbScanCid}` : '根目录（默认）') }}</strong></span>
-          <span v-if="gitPlanCfg.has_token" class="shrink-0 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold">Token 已保存</span>
-        </div>
-        <div class="space-y-2.5">
-          <input v-model="gitPlanCfg.repo" placeholder="仓库名，如 zaiwuli/loom-plans" class="w-full h-9 px-3 rounded-lg text-xs border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-          <div class="flex gap-2">
-            <input v-model="gitPlanCfg.branch" placeholder="分支 (main)" class="w-24 h-9 px-3 rounded-lg text-xs border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-            <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录 (plans)" class="flex-1 min-w-0 h-9 px-3 rounded-lg text-xs border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-            <button :disabled="gitLoading" class="shrink-0 h-9 px-3 rounded-lg bg-accent text-white text-xs font-semibold disabled:opacity-50" @click="saveGitPlanCfg">保存并刷新</button>
+    <div v-if="gitModalOpen" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/65 backdrop-blur-sm p-0 sm:p-6 overflow-y-auto" @click.self="gitModalOpen = false">
+      <div class="w-full sm:max-w-2xl max-h-[85vh] sm:max-h-[80vh] loom-card rounded-t-2xl sm:rounded-2xl border border-subtle shadow-2xl overflow-hidden flex flex-col">
+        <div class="px-6 py-4 border-b border-subtle flex items-center justify-between gap-3 shrink-0 bg-surface">
+          <div>
+            <h3 class="font-bold text-base text-ink">从 Git 仓库拉取执行方案</h3>
+            <p class="text-xs text-ink-muted mt-0.5">支持公开或私有仓库的 `.loom.plan` 与 `.json` 归档方案</p>
           </div>
-          <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空不变）' : '私有库只读 Token（公开库留空）'" class="w-full h-9 px-3 rounded-lg text-xs border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+          <button class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="gitModalOpen = false">关闭</button>
         </div>
-        <div class="border-t border-subtle pt-3 max-h-60 overflow-y-auto loom-scroll space-y-1.5">
-          <div v-if="gitLoading" class="py-6 text-center text-xs text-ink-muted">正在读取方案列表...</div>
-          <div v-else-if="!gitPlanFiles.length" class="py-6 text-center text-xs text-ink-muted">暂无 .loom.plan 或 .json 文件</div>
-          <div v-for="f in gitPlanFiles" :key="f.path" class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-subtle bg-subtle/30">
-            <span class="text-xs font-mono truncate">{{ f.name }}</span>
-            <button :disabled="gitPulling" class="shrink-0 h-7 px-2.5 rounded-lg bg-accent text-white text-xs font-semibold disabled:opacity-50" @click="pullGitPlan(f.path)">{{ gitPulling ? '拉取中...' : '拉取预览' }}</button>
+        <div class="p-6 space-y-4 overflow-y-auto loom-scroll flex-1">
+          <div class="rounded-xl bg-subtle/60 border border-subtle px-4 py-2.5 text-xs text-ink-secondary flex items-center justify-between gap-3">
+            <span class="truncate">匹配源目录：<strong class="text-ink">{{ wbScanName || (wbScanCid ? `目录 #${wbScanCid}` : '根目录（默认）') }}</strong></span>
+            <span v-if="gitPlanCfg.has_token" class="shrink-0 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-semibold">Token 已保存</span>
+          </div>
+          <div class="rounded-xl border border-subtle bg-subtle/25 p-4 space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <input v-model="gitPlanCfg.repo" placeholder="仓库名，如 zaiwuli/loom-plans" class="sm:col-span-6 h-10 px-3.5 rounded-xl text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
+              <input v-model="gitPlanCfg.branch" placeholder="分支 (main)" class="sm:col-span-3 h-10 px-3.5 rounded-xl text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
+              <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录 (plans)" class="sm:col-span-3 h-10 px-3.5 rounded-xl text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
+            </div>
+            <div class="flex flex-col sm:flex-row gap-2.5">
+              <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空不变）' : '私有库只读 Token（公开库留空）'" class="flex-1 h-10 px-3.5 rounded-xl text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
+              <button :disabled="gitLoading" class="shrink-0 h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50 transition" @click="saveGitPlanCfg">{{ gitLoading ? '刷新中...' : '保存并刷新列表' }}</button>
+            </div>
+          </div>
+          <div class="space-y-2 min-h-[200px]">
+            <div class="text-xs font-semibold text-ink-secondary">可用方案列表（{{ gitPlanFiles.length }}）</div>
+            <div v-if="gitLoading" class="py-12 text-center text-sm text-ink-muted">正在读取方案列表...</div>
+            <div v-else-if="!gitPlanFiles.length" class="py-12 text-center text-sm text-ink-muted rounded-xl border border-dashed border-subtle">暂无 .loom.plan 或 .json 方案文件</div>
+            <div v-else class="space-y-2">
+              <div v-for="f in gitPlanFiles" :key="f.path" class="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-subtle bg-surface hover:border-accent transition">
+                <span class="text-xs font-mono text-ink truncate">{{ f.name }}</span>
+                <button :disabled="gitPulling" class="shrink-0 h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50 transition" @click="pullGitPlan(f.path)">{{ gitPulling ? '拉取中...' : '拉取预览' }}</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
     </div>
 
     <!-- Confirm Clear All Tasks Modal -->
-    <div v-if="confirmClearTasksOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto" @click.self="confirmClearTasksOpen = false">
-      <div class="w-full max-w-xs loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
-        <h3 class="font-bold text-base text-ink">确认清空全部任务？</h3>
-        <p class="text-xs text-ink-secondary leading-relaxed">仅清空 Loom 本地的任务列表记录，不会删除 115 网盘文件。</p>
-        <div class="flex justify-end gap-2">
-          <button class="h-8 px-3.5 rounded-lg border border-subtle text-xs font-semibold text-ink-secondary" @click="confirmClearTasksOpen = false">取消</button>
-          <button class="h-8 px-4 rounded-lg bg-rose-600 text-white text-xs font-semibold" @click="clearTasks('all')">确认清空</button>
+    <div v-if="confirmClearTasksOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4 sm:p-6 overflow-y-auto" @click.self="confirmClearTasksOpen = false">
+      <div class="w-full max-w-md loom-card rounded-2xl border border-subtle shadow-2xl overflow-hidden">
+        <div class="px-6 py-4 border-b border-subtle flex items-center justify-between">
+          <h3 class="font-bold text-base text-ink">确认清空全部任务？</h3>
+          <button class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmClearTasksOpen = false">关闭</button>
+        </div>
+        <div class="p-6">
+          <p class="text-sm text-ink-secondary leading-relaxed">仅清空 Loom 本地的任务列表记录，不会删除 115 网盘或 NAS 本地硬盘中的任何文件。</p>
+        </div>
+        <div class="px-6 py-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
+          <button class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmClearTasksOpen = false">取消</button>
+          <button class="h-9 px-5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition" @click="clearTasks('all')">确认清空</button>
         </div>
       </div>
     </div>
 
     <!-- Server-Side Undo History Modal (B5) -->
-    <div v-if="undoModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto" @click.self="undoModalOpen = false">
-      <div class="w-full max-w-md loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
-        <div class="flex items-center justify-between">
-          <h3 class="font-bold text-base text-ink">服务端一键撤回历史（近 10 次）</h3>
-          <button class="text-xs text-ink-muted hover:text-ink" @click="undoModalOpen = false">关闭</button>
+    <div v-if="undoModalOpen" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/65 backdrop-blur-sm p-0 sm:p-6 overflow-y-auto" @click.self="undoModalOpen = false">
+      <div class="w-full sm:max-w-2xl max-h-[85vh] sm:max-h-[78vh] loom-card rounded-t-2xl sm:rounded-2xl border border-subtle shadow-2xl overflow-hidden flex flex-col">
+        <div class="px-6 py-4 border-b border-subtle flex items-center justify-between gap-3 shrink-0 bg-surface">
+          <div>
+            <h3 class="font-bold text-base text-ink">服务端一键撤回历史（近 10 次）</h3>
+            <p class="text-xs text-ink-muted mt-0.5">按执行批次记录改名与移动操作，可随时一键恢复至执行前位置</p>
+          </div>
+          <button class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="undoModalOpen = false">关闭</button>
         </div>
-        <div v-if="!undoRuns.length" class="py-8 text-center text-xs text-ink-muted">暂无可撤回的执行记录</div>
-        <div v-else class="space-y-2 max-h-72 overflow-y-auto loom-scroll">
-          <div v-for="u in undoRuns" :key="u.id" class="flex items-center justify-between gap-2 p-3 rounded-xl border border-subtle bg-subtle/30">
-            <div class="min-w-0">
-              <div class="text-xs font-semibold text-ink truncate">{{ u.summary }}</div>
-              <div class="text-[11px] text-ink-muted font-mono">{{ formatTimeShort(u.created_at) }} · {{ u.count }} 项</div>
+        <div class="p-6 overflow-y-auto loom-scroll flex-1 min-h-[240px]">
+          <div v-if="!undoRuns.length" class="py-14 text-center text-sm text-ink-muted rounded-xl border border-dashed border-subtle">暂无可撤回的执行记录</div>
+          <div v-else class="space-y-2.5">
+            <div v-for="u in undoRuns" :key="u.id" class="flex items-center justify-between gap-4 p-4 rounded-xl border border-subtle bg-surface hover:border-strong transition">
+              <div class="min-w-0 space-y-1">
+                <div class="text-sm font-semibold text-ink truncate">{{ u.summary }}</div>
+                <div class="text-xs text-ink-muted font-mono num-tabular">{{ formatTimeShort(u.created_at) }} · 共 {{ u.count }} 项</div>
+              </div>
+              <button v-if="!u.rolled_back" :disabled="!!undoBusyId" class="shrink-0 h-9 px-4 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50 transition" @click="rollbackUndoRun(u.id)">
+                {{ undoBusyId === u.id ? '撤回中...' : '一键撤回' }}
+              </button>
+              <span v-else class="shrink-0 px-2.5 py-1 rounded-full text-xs bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">已撤回</span>
             </div>
-            <button v-if="!u.rolled_back" :disabled="!!undoBusyId" class="shrink-0 h-7 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50" @click="rollbackUndoRun(u.id)">
-              {{ undoBusyId === u.id ? '撤回中...' : '一键撤回' }}
-            </button>
-            <span v-else class="shrink-0 text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">已撤回</span>
           </div>
         </div>
       </div>
     </div>
 
-    <FolderPickerModal :open="pickerOpen" :initial-cid="p115Form.cloud_root_cid || '0'" @close="pickerOpen = false" @select="onPicked" />
+    <FolderPickerModal
+      :open="pickerOpen"
+      :initial-mode="pickerOpts.mode"
+      :allow-switch="pickerOpts.allowSwitch"
+      :initial-cid="pickerOpts.initialCid || p115Form.cloud_root_cid || '0'"
+      :initial-path="pickerOpts.initialPath"
+      @close="pickerOpen = false"
+      @select="onPicked"
+    />
 
     <div v-if="toastMsg" class="fixed top-14 md:top-auto md:bottom-6 inset-x-4 md:inset-x-auto md:right-5 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium shadow-2xl text-center md:text-left">
       {{ toastMsg }}
