@@ -381,14 +381,16 @@ func (o CleanOptions) ShouldStripMeaningless() bool {
 
 type FolderYearOverride struct {
 	Keyword string `json:"keyword"`
+	Folder  string `json:"folder,omitempty"`
 	Year    int    `json:"year"`
 }
 
 type MediaExtensions struct {
-	Video   []string `json:"video,omitempty"`
-	Image   []string `json:"image,omitempty"`
-	Audio   []string `json:"audio,omitempty"`
-	Archive []string `json:"archive,omitempty"`
+	Video    []string `json:"video,omitempty"`
+	Image    []string `json:"image,omitempty"`
+	Audio    []string `json:"audio,omitempty"`
+	Archive  []string `json:"archive,omitempty"`
+	Subtitle []string `json:"subtitle,omitempty"`
 }
 
 func DefaultVideoExts() []string {
@@ -402,6 +404,9 @@ func DefaultAudioExts() []string {
 }
 func DefaultArchiveExts() []string {
 	return []string{".zip", ".rar", ".7z", ".tar", ".gz", ".001"}
+}
+func DefaultSubtitleExts() []string {
+	return []string{".srt", ".ass", ".ssa", ".vtt", ".sub", ".sup"}
 }
 
 func normalizeExtSlice(exts, fallback []string) []string {
@@ -655,6 +660,9 @@ func (cfg *RuleConfig) Normalize() {
 	validOverrides := make([]FolderYearOverride, 0)
 	for _, ov := range cfg.FolderYearOverrides {
 		kw := strings.TrimSpace(ov.Keyword)
+		if kw == "" {
+			kw = strings.TrimSpace(ov.Folder)
+		}
 		if kw != "" && ov.Year >= 1990 && ov.Year <= 2099 {
 			validOverrides = append(validOverrides, FolderYearOverride{Keyword: kw, Year: ov.Year})
 		}
@@ -665,6 +673,7 @@ func (cfg *RuleConfig) Normalize() {
 	cfg.MediaExtensions.Image = normalizeExtSlice(cfg.MediaExtensions.Image, DefaultImageExts())
 	cfg.MediaExtensions.Audio = normalizeExtSlice(cfg.MediaExtensions.Audio, DefaultAudioExts())
 	cfg.MediaExtensions.Archive = normalizeExtSlice(cfg.MediaExtensions.Archive, DefaultArchiveExts())
+	cfg.MediaExtensions.Subtitle = normalizeExtSlice(cfg.MediaExtensions.Subtitle, DefaultSubtitleExts())
 }
 
 func (cfg RuleConfig) EffectiveVideoExts() map[string]bool {

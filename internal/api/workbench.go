@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,6 +27,8 @@ type UnpackConfig struct {
 	OriginalAction      string   `json:"original_action"`      // archive | keep | delete
 	CloudFailureAction  string   `json:"cloud_failure_action"` // confirm_local | auto_local | move_failed
 	ExtractOutputCID    string   `json:"extract_output_cid"`
+	ExtractOutputName   string   `json:"extract_output_name,omitempty"`
+	OriginalArchiveCID  string   `json:"original_archive_cid,omitempty"`
 	KeepOriginalArchive bool     `json:"keep_original_archive"`
 	SplitPhotoSet       bool     `json:"split_photo_set,omitempty"`
 	Passwords           []string `json:"passwords"`
@@ -100,9 +103,14 @@ func (s *Server) loadUnpackConfig(ctx context.Context) UnpackConfig {
 }
 
 func (s *Server) saveUnpackConfig(ctx context.Context, req UnpackConfig) error {
-	cleaned := make([]string, 0, len(req.Passwords))
-	seen := make(map[string]bool, len(req.Passwords))
-	for _, p := range req.Passwords {
+	existing := s.loadUnpackConfig(ctx)
+	pwdsIn := req.Passwords
+	if pwdsIn == nil {
+		pwdsIn = existing.Passwords
+	}
+	cleaned := make([]string, 0, len(pwdsIn))
+	seen := make(map[string]bool, len(pwdsIn))
+	for _, p := range pwdsIn {
 		p = strings.TrimSpace(p)
 		if p != "" && !seen[p] {
 			seen[p] = true
@@ -113,6 +121,10 @@ func (s *Server) saveUnpackConfig(ctx context.Context, req UnpackConfig) error {
 	sealedPwds, sealErr := s.store.SealString(string(rawPwds))
 	if sealErr != nil {
 		return sealErr
+	}
+	origArchCID := strings.TrimSpace(req.OriginalArchiveCID)
+	if origArchCID == "" {
+		origArchCID = existing.OriginalArchiveCID
 	}
 	if req.OutputDateDir == nil {
 		req.OutputDateDir = boolPtr(true)
@@ -136,6 +148,8 @@ func (s *Server) saveUnpackConfig(ctx context.Context, req UnpackConfig) error {
 		OriginalAction:      req.OriginalAction,
 		CloudFailureAction:  req.CloudFailureAction,
 		ExtractOutputCID:    strings.TrimSpace(req.ExtractOutputCID),
+		ExtractOutputName:   strings.TrimSpace(req.ExtractOutputName),
+		OriginalArchiveCID:  origArchCID,
 		KeepOriginalArchive: req.OriginalAction != "delete",
 		SplitPhotoSet:       req.SplitPhotoSet,
 		PasswordsSealed:     sealedPwds,
@@ -163,47 +177,125 @@ func (s *Server) handlePutUnpack(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "unpack": saved})
 }
 
-func matchCategory(name string, cfg archive.RuleConfig) (string, string) {
+func matchCategory(name, relPath string, size int64, isDir bool, cfg archive.RuleConfig) (string, string) {
 	lower := strings.ToLower(name)
-	for _, cat := range cfg.Categories {
-		if !cat.Enabled || cat.Mode == "fallback" || cat.Mode == "junk" {
+	ext := strings.ToLower(filepath.Ext(name))
+
+	// 1. Junk / Ad filtering (non-dir)
+	if !isDir {
+		for _, ae := range cfg.AdExts {
+			if ext != "" && strings.EqualFold(strings.TrimSpace(ae), ext) {
+				return archive.CatCleanup, archive.CatCleanup
+			}
+		}
+		maxAdBytes := int64(cfg.AdKeywordMaxMB * 1024 * 1024)
+		if maxAdBytes > 0 && size > 0 && size <= maxAdBytes {
+			for _, kw := range cfg.AdKeywords {
+				kw = strings.TrimSpace(strings.ToLower(kw))
+				if kw != "" && strings.Contains(lower, kw) {
+					return archive.CatCleanup, archive.CatCleanup
+				}
+			}
+		}
+		if cfg.SmallVideoMB > 0 && size > 0 && size < int64(cfg.SmallVideoMB*1024*1024) {
+			if cfg.EffectiveVideoExts()[ext] {
+				return archive.CatCleanup, archive.CatCleanup + "/低质小视频"
+			}
+		}
+	}
+
+	// 2. Old year quarantine
+	if cfg.DeleteBeforeYear > 1990 {
+		yr := cfg.MatchFolderYearOverride(relPath)
+		if yr == 0 {
+			yr = extractYearFromName(name)
+		}
+		if yr > 1990 && yr < cfg.DeleteBeforeYear {
+			return archive.CatDelete, fmt.Sprintf("%s/%d年前旧资源", archive.CatDelete, cfg.DeleteBeforeYear)
+		}
+	}
+
+	// 3. Priority-sorted enabled categories (supporting SubRules, Keywords, Extensions)
+	cats := make([]archive.CategoryRule, 0, len(cfg.Categories))
+	for _, c := range cfg.Categories {
+		if c.Enabled {
+			cats = append(cats, c)
+		}
+	}
+	sort.SliceStable(cats, func(i, j int) bool { return cats[i].Priority < cats[j].Priority })
+
+	for _, cat := range cats {
+		if cat.Mode == "fallback" || cat.Mode == "junk" || cat.Mode == "quarantine" {
 			continue
+		}
+		baseTarget := strings.Trim(cat.TargetPath, "/")
+		if baseTarget == "" {
+			baseTarget = cat.Name
+		}
+		if len(cat.SubRules) > 0 && (cat.Mode == "keyword_sub" || (cat.Mode == "archive" && hasExtMatch(ext, cat.Extensions))) {
+			for _, sr := range cat.SubRules {
+				for _, kw := range sr.Keywords {
+					kw = strings.TrimSpace(strings.ToLower(kw))
+					if kw != "" && strings.Contains(lower, kw) {
+						sub := strings.Trim(sr.Folder, "/")
+						if sub != "" {
+							return cat.Name, baseTarget + "/" + sub
+						}
+						return cat.Name, baseTarget
+					}
+				}
+			}
 		}
 		for _, kw := range cat.Keywords {
 			kw = strings.TrimSpace(strings.ToLower(kw))
 			if kw != "" && strings.Contains(lower, kw) {
-				return cat.Name, strings.Trim(cat.TargetPath, "/")
+				return cat.Name, baseTarget
 			}
 		}
-		ext := strings.ToLower(filepath.Ext(name))
-		for _, e := range cat.Extensions {
-			if ext != "" && strings.EqualFold(strings.TrimSpace(e), ext) {
-				return cat.Name, strings.Trim(cat.TargetPath, "/")
-			}
+		if !isDir && hasExtMatch(ext, cat.Extensions) {
+			return cat.Name, baseTarget
 		}
 	}
 	return "默认归档", ""
 }
 
-func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		CID string `json:"cid"`
+func hasExtMatch(ext string, list []string) bool {
+	if ext == "" {
+		return false
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
-		return
+	for _, e := range list {
+		if strings.EqualFold(strings.TrimSpace(e), ext) {
+			return true
+		}
 	}
+	return false
+}
 
+func extractYearFromName(name string) int {
+	for i := 0; i+4 <= len(name); i++ {
+		sub := name[i : i+4]
+		if (sub[0] == '1' && sub[1] == '9') || (sub[0] == '2' && sub[1] == '0') {
+			if sub[2] >= '0' && sub[2] <= '9' && sub[3] >= '0' && sub[3] <= '9' {
+				yr := int(sub[0]-'0')*1000 + int(sub[1]-'0')*100 + int(sub[2]-'0')*10 + int(sub[3]-'0')
+				if yr >= 1995 && yr <= 2035 {
+					return yr
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func (s *Server) scanWorkbenchItems(ctx context.Context, rawCID string) ([]WorkbenchPlanItem, error) {
 	s.mu.RLock()
 	client := s.client
 	rootCID := s.p115.CloudRootCID
 	s.mu.RUnlock()
 	if client == nil {
-		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
-		return
+		return nil, fmt.Errorf("请先配置 115 Cookie")
 	}
 
-	scanCID := strings.TrimSpace(req.CID)
+	scanCID := strings.TrimSpace(rawCID)
 	if scanCID == "" {
 		scanCID = strings.TrimSpace(rootCID)
 	}
@@ -211,55 +303,89 @@ func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
 		scanCID = "0"
 	}
 
-	rulesCfg, err := s.store.LoadRules(r.Context())
+	rulesCfg, err := s.store.LoadRules(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
+		return nil, err
 	}
-	unpackCfg := s.loadUnpackConfig(r.Context())
+	unpackCfg := s.loadUnpackConfig(ctx)
 
-	var files []p115.CloudFile
-	offset := 0
-	for pageNum := 0; pageNum < 5; pageNum++ {
-		if r.Context().Err() != nil {
-			return
+	listDir := func(dirCID string) ([]p115.CloudFile, error) {
+		var out []p115.CloudFile
+		offset := 0
+		for pageNum := 0; pageNum < 5; pageNum++ {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
+				return out, err
+			}
+			page, err := client.Files(ctx, dirCID, offset)
+			if err != nil {
+				return out, err
+			}
+			out = append(out, page.Files...)
+			if page.NextOffset == nil || *page.NextOffset <= offset {
+				break
+			}
+			offset = *page.NextOffset
 		}
-		if err := s.gateway.Acquire(r.Context(), p115.P0Interactive); err != nil {
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
-			return
-		}
-		page, err := client.Files(r.Context(), scanCID, offset)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-			return
-		}
-		files = append(files, page.Files...)
-		if page.NextOffset == nil || *page.NextOffset <= offset {
-			break
-		}
-		offset = *page.NextOffset
+		return out, nil
 	}
 
-	items := make([]WorkbenchPlanItem, 0, len(files))
+	topFiles, err := listDir(scanCID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Auto-drill into YYYY-MM-DD date folders (e.g. under 解压输出) so date shells themselves are never moved as media.
+	type scannedEntry struct {
+		file      p115.CloudFile
+		parentCID string
+		relPrefix string
+	}
+	entries := make([]scannedEntry, 0, len(topFiles))
+	dateDrills := 0
+	for _, f := range topFiles {
+		if f.IsDir && f.FID != "" && reStrictDateDir.MatchString(f.Name) && dateDrills < 30 {
+			dateDrills++
+			if subFiles, serr := listDir(f.FID); serr == nil {
+				for _, sf := range subFiles {
+					entries = append(entries, scannedEntry{
+						file:      sf,
+						parentCID: f.FID,
+						relPrefix: f.Name,
+					})
+				}
+				continue
+			}
+		}
+		entries = append(entries, scannedEntry{file: f, parentCID: scanCID, relPrefix: ""})
+	}
+
+	items := make([]WorkbenchPlanItem, 0, len(entries))
 	peeks := 0
-	for _, f := range files {
-		if r.Context().Err() != nil {
-			return
+	for _, ent := range entries {
+		if ctx.Err() != nil {
+			return items, ctx.Err()
+		}
+		f := ent.file
+		origPath := f.Name
+		if ent.relPrefix != "" {
+			origPath = ent.relPrefix + "/" + f.Name
 		}
 		cleanName := archive.CleanNameWithOptions(f.Name, f.IsDir, "", rulesCfg.StripPrefixes, rulesCfg.CleanOptions)
 		if cleanName == "" {
 			cleanName = f.Name
 		}
 		cleanName = archive.SafeTruncateFilename(cleanName, archive.DefaultMaxFilenameBytes)
-		catName, targetSub := matchCategory(f.Name, rulesCfg)
+		catName, targetSub := matchCategory(f.Name, origPath, f.Size, f.IsDir, rulesCfg)
 
-		// Note: p115.Client.Files returns f.FID as the item's own ID (including folder CID) and f.CID as parent CID.
 		item := WorkbenchPlanItem{
 			FID:          f.FID,
 			CID:          f.FID,
-			SourceCID:    scanCID,
+			SourceCID:    ent.parentCID,
 			IsDir:        f.IsDir,
-			OriginalPath: f.Name,
+			OriginalPath: origPath,
 			OriginalName: f.Name,
 			ProposedName: cleanName,
 			Size:         f.Size,
@@ -277,8 +403,8 @@ func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
 			} else {
 				peeks++
 				var subEntries []archive.BundleEntry
-				if err := s.gateway.Acquire(r.Context(), p115.P0Interactive); err == nil {
-					if subPage, err := client.Files(r.Context(), f.FID, 0); err == nil {
+				if err := s.gateway.Acquire(ctx, p115.P0Interactive); err == nil {
+					if subPage, err := client.Files(ctx, f.FID, 0); err == nil {
 						for _, sf := range subPage.Files {
 							subEntries = append(subEntries, archive.BundleEntry{
 								RelPath: sf.Name,
@@ -311,7 +437,27 @@ func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
 
 		items = append(items, item)
 	}
+	return items, nil
+}
 
+func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CID string `json:"cid"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	items, err := s.scanWorkbenchItems(r.Context(), req.CID)
+	if err != nil {
+		code := http.StatusBadGateway
+		if strings.Contains(err.Error(), "Cookie") {
+			code = http.StatusPreconditionFailed
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	scanCID := strings.TrimSpace(req.CID)
 	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("扫描目录 CID %s 完成，共 %d 项待预览", scanCID, len(items)))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
@@ -704,6 +850,9 @@ moveLoop:
 	}
 	s.store.AppendLog(r.Context(), "workbench", "info", msg)
 	s.bus.Publish(events.Event{Type: "workbench_done", Topic: "workbench", Message: msg})
+	if !canaryPaused {
+		s.notifyEvent(r.Context(), "archive", "Loom 归档完成", msg)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                failed == 0,
 		"succeeded":         succeeded,
@@ -723,6 +872,9 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		Pickcode  string `json:"pickcode"`
 		OutputCID string `json:"output_cid"`
 		Password  string `json:"password"`
+		FileName  string `json:"file_name"`
+		FID       string `json:"fid"`
+		SourceCID string `json:"source_cid"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -730,8 +882,8 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Pickcode = strings.TrimSpace(req.Pickcode)
 	req.OutputCID = strings.TrimSpace(req.OutputCID)
-	if req.Pickcode == "" || req.OutputCID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pickcode 和 output_cid 不能为空"})
+	if req.Pickcode == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pickcode 不能为空"})
 		return
 	}
 
@@ -749,10 +901,11 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.cloudExtractMu.Unlock()
 
+	unpackCfg := s.loadUnpackConfig(r.Context())
+
 	// Build password attempts: explicit password first, else empty + up to 3 saved passwords.
 	attempts := []string{req.Password}
 	if req.Password == "" {
-		unpackCfg := s.loadUnpackConfig(r.Context())
 		for i, p := range unpackCfg.Passwords {
 			if i >= extract.Cloud115MaxPasswordTries {
 				break
@@ -773,7 +926,30 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "提交云解压预处理失败：" + err.Error()})
 			return
 		}
-		if st != "password" {
+		if st == "password" {
+			continue
+		}
+		for _, wait := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second} {
+			if st == "success" || st == "password" || st == "failed" {
+				break
+			}
+			select {
+			case <-r.Context().Done():
+				writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "请求已取消"})
+				return
+			case <-time.After(wait):
+			}
+			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+				writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
+				return
+			}
+			st, err = client.InspectExtract(r.Context(), req.Pickcode)
+			if err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"error": "查询云解压预处理状态失败：" + err.Error()})
+				return
+			}
+		}
+		if st == "success" || st == "failed" {
 			break
 		}
 	}
@@ -785,48 +961,19 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "115 云端解压预处理失败（格式不支持或包已损坏）", "status": st})
 		return
 	}
-
-	// Backoff wait for 115 server-side manifest indexing: 2s -> 4s -> 8s.
-	for _, wait := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second} {
-		if st == "success" {
-			break
-		}
-		select {
-		case <-r.Context().Done():
-			writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "请求已取消"})
-			return
-		case <-time.After(wait):
-		}
-		if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
-			return
-		}
-		st, err = client.InspectExtract(r.Context(), req.Pickcode)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "查询云解压预处理状态失败：" + err.Error()})
-			return
-		}
-		if st == "password" {
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "压缩包需要密码或密码错误", "status": st})
-			return
-		}
-		if st == "failed" {
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "115 云端解压预处理失败", "status": st})
-			return
-		}
-	}
-
 	if st != "success" {
 		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": "115 云端准备解压超时，请稍后重试", "status": st})
 		return
 	}
 
-	unpackCfg := s.loadUnpackConfig(r.Context())
 	targetCID := req.OutputCID
 	if targetCID == "" || targetCID == "0" {
 		if strings.TrimSpace(unpackCfg.ExtractOutputCID) != "" {
 			targetCID = strings.TrimSpace(unpackCfg.ExtractOutputCID)
 		}
+	}
+	if targetCID == "" {
+		targetCID = "0"
 	}
 	dateLabel := ""
 	if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
@@ -855,11 +1002,19 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 	if dateLabel != "" {
 		detailMsg = fmt.Sprintf("115 云端解压至 %s 日期目录，后台自动追踪进度", dateLabel)
 	}
+	taskTitle := strings.TrimSpace(req.FileName)
+	if taskTitle == "" {
+		taskTitle = req.Pickcode
+	}
+	sourceMeta := req.Pickcode
+	if strings.TrimSpace(req.FID) != "" && strings.TrimSpace(req.SourceCID) != "" {
+		sourceMeta = fmt.Sprintf("%s|%s|%s", req.Pickcode, strings.TrimSpace(req.FID), strings.TrimSpace(req.SourceCID))
+	}
 	_, _ = s.store.CreateTask(r.Context(), storage.Task{
 		Kind:      "extract",
-		SourceURI: req.Pickcode,
+		SourceURI: sourceMeta,
 		Identity:  extractID,
-		Title:     fmt.Sprintf("云端解压（%s）", req.Pickcode),
+		Title:     fmt.Sprintf("云端解压：%s", taskTitle),
 		Status:    "running",
 		Stage:     "extract_poll",
 		Detail:    detailMsg,

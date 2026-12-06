@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { api } from './api/client'
 import FolderPickerModal from './components/FolderPickerModal.vue'
 import DualTreePreview from './components/DualTreePreview.vue'
@@ -26,6 +26,9 @@ const health = ref({ version: 'v0.1.0', memory_mb: '--', p115_connected: false, 
 const loadError = ref('')
 const sseStatus = ref('connecting') // connected | reconnecting | offline
 const plugins = ref([])
+const pluginStatuses = ref({})
+const extraFormRef = ref(null)
+const wbSessionKey = ref(0)
 const pluginFilter = ref('all')
 const pluginQuery = ref('')
 const showUpcomingPlugins = ref(false)
@@ -105,9 +108,11 @@ let localLogSeq = 1
 let taskReqSeq = 0
 let taskRefreshTimer = null
 
+let toastTimer = null
 function showToast(msg) {
   toastMsg.value = msg
-  setTimeout(() => { if (toastMsg.value === msg) toastMsg.value = '' }, 3200)
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { toastMsg.value = ''; toastTimer = null }, 3200)
 }
 
 function updateThemeColorMeta(t) {
@@ -154,7 +159,7 @@ async function loadAll(includeLogs = true) {
   const results = await Promise.allSettled(reqs)
   const failed = results.filter((r) => r.status === 'rejected')
   if (results[0].status === 'fulfilled') health.value = results[0].value
-  if (results[1].status === 'fulfilled') plugins.value = results[1].value.plugins || []
+  if (results[1].status === 'fulfilled') { plugins.value = results[1].value.plugins || []; pluginStatuses.value = results[1].value.statuses || {} }
   if (results[2].status === 'fulfilled') {
     rules.value = results[2].value.rules
     stripPrefixLines.value = (rules.value?.strip_prefixes || []).join('\n')
@@ -162,6 +167,7 @@ async function loadAll(includeLogs = true) {
   if (results[3].status === 'fulfilled') {
     const p115 = results[3].value
     p115Form.value = { cookie: '', has_cookie: !!p115.has_cookie, cloud_root_cid: p115.cloud_root_cid || '', scan_depth: p115.scan_depth || 3 }
+    if (p115.offline_cid && !magnetTargetCid.value) { magnetTargetCid.value = p115.offline_cid; magnetTargetName.value = p115.offline_name || '离线下载' }
   }
   if (results[4].status === 'fulfilled') {
     const ocr = results[4].value
@@ -181,7 +187,7 @@ async function loadAll(includeLogs = true) {
     passwordLines.value = (unpackForm.value.passwords || []).join('\n')
     if (u.extract_output_cid && !wbScanCid.value) {
       wbScanCid.value = u.extract_output_cid
-      wbScanName.value = '解压输出'
+      wbScanName.value = u.extract_output_name || '解压输出'
     }
   }
   if (results[6].status === 'fulfilled') tasks.value = results[6].value.items || []
@@ -262,6 +268,7 @@ const filteredTasks = computed(() => {
 })
 
 const taskTotalPages = computed(() => Math.max(1, Math.ceil(filteredTasks.value.length / (Number(taskPageSize.value) || 20))))
+watch(taskTotalPages, (tp) => { if (taskPage.value > tp) taskPage.value = tp })
 const pagedTasks = computed(() => {
   const size = Number(taskPageSize.value) || 20
   const page = Math.min(Math.max(1, taskPage.value), taskTotalPages.value)
@@ -369,7 +376,7 @@ async function initCloudDirs() {
       if (!unpackForm.value.extract_output_cid) unpackForm.value.extract_output_cid = res.extract_cid
       if (!wbScanCid.value) {
         wbScanCid.value = res.extract_cid
-        wbScanName.value = '解压输出'
+        wbScanName.value = u.extract_output_name || '解压输出'
       }
     }
     showToast('已创建「离线下载 / 解压输出 / 归档区」，解压输出与日期折叠已自动关联')
@@ -424,6 +431,12 @@ function getPluginStatus(pl) {
   if (id === 'ai') {
     return gitPlanCfg.value.repo ? { state: 'active', label: gitPlanCfg.value.repo.split('/').pop() } : { state: 'idle', label: 'LOOM1 就绪' }
   }
+  if (id === 'media_exts') {
+    const me = rules.value?.media_extensions || {}
+    const cnt = (me.video?.length || 0) + (me.image?.length || 0) + (me.archive?.length || 0)
+    return cnt > 0 ? { state: 'active', label: `${cnt} 种格式` } : { state: 'idle', label: '默认白名单' }
+  }
+  if (pluginStatuses.value[id]) return pluginStatuses.value[id]
   return { state: 'idle', label: '已就绪' }
 }
 
@@ -610,6 +623,7 @@ async function scanWorkbench() {
     const res = await api('/api/v1/workbench/scan', { method: 'POST', body: { cid: wbScanCid.value }, timeoutMs: 60000 })
     wbItems.value = tagWbItems(res.items)
     wbOriginalSnapshot.value = JSON.parse(JSON.stringify(wbItems.value))
+    wbSessionKey.value++
     wbCanaryPausedCount.value = 0
     wbCanaryHadFailed.value = false
     showToast(`扫描完成，共 ${wbItems.value.length} 项`)
@@ -691,6 +705,7 @@ async function onUploadTxtEncode(ev) {
 function applyImportedPlanResponse(res, label) {
   wbItems.value = tagWbItems(res.items)
   wbOriginalSnapshot.value = JSON.parse(JSON.stringify(wbItems.value))
+  wbSessionKey.value++
   if (res.source_cid && res.source_cid !== wbScanCid.value) {
     wbScanCid.value = res.source_cid
     wbScanName.value = ''
@@ -733,7 +748,7 @@ async function saveGitPlanCfg() {
     if (res.config) gitPlanCfg.value = { ...res.config, token: '' }
     else gitPlanCfg.value.token = ''
     showToast('Git 仓库配置已保存')
-    await loadGitPlanList()
+    if (gitModalOpen.value) await loadGitPlanList()
   } catch (e) { showToast(e.message) }
 }
 
@@ -866,7 +881,7 @@ async function triggerCloudExtract(item, pwd = '') {
   try {
     await api('/api/v1/extract/cloud', {
       method: 'POST',
-      body: { pickcode: item.pickcode, output_cid: unpackForm.value.extract_output_cid || item.source_cid || '0', password: pwd },
+      body: { pickcode: item.pickcode, output_cid: unpackForm.value.extract_output_cid || item.source_cid || '0', password: pwd, file_name: item.original_name || '', fid: item.fid || '', source_cid: item.source_cid || '' },
       timeoutMs: 35000
     })
     pwdModalItem.value = null
@@ -1005,7 +1020,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="min-h-screen flex bg-canvas text-ink">
+  <div class="min-h-screen md:h-screen md:overflow-hidden flex bg-canvas text-ink">
     <!-- Desktop Sidebar (Seamless Canvas + Sapphire Accent Pill) -->
     <aside class="hidden md:flex flex-col w-52 shrink-0 bg-canvas px-3 py-3.5 gap-4 sticky top-0 h-screen select-none">
       <div class="flex items-center gap-2.5 px-2 py-1">
@@ -1108,6 +1123,7 @@ onUnmounted(() => {
               <button v-else-if="activePlugin.id === 'ocr'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveOCR">保存</button>
               <button v-else-if="activePlugin.id === 'unpack' || activePlugin.id === 'passwords'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveUnpack">保存</button>
               <button v-else-if="activePlugin.id === 'storage' || activePlugin.id === 'categories' || activePlugin.id === 'naming' || activePlugin.id === 'regex_rules'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveRules">保存</button>
+              <button v-else-if="activePlugin.id !== 'api'" :disabled="extraFormRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50" @click="extraFormRef?.save?.()">{{ extraFormRef?.saving ? '保存中...' : '保存' }}</button>
             </div>
           </div>
 
@@ -1297,7 +1313,7 @@ onUnmounted(() => {
               <div v-if="previewOutput" class="px-3 py-2 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono break-all">清洗结果：{{ previewOutput }}</div>
             </div>
             <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-              <div v-for="(rx, idx) in rules.clean_options.regex_rules" :key="rx.id || idx" class="p-4 space-y-2">
+              <div v-for="(rx, idx) in (rules.clean_options?.regex_rules || [])" :key="rx.id || idx" class="p-4 space-y-2">
                 <div class="flex items-center gap-2 flex-wrap">
                   <ToggleSwitch v-model="rx.enabled" />
                   <input v-model="rx.name" placeholder="规则名称" class="flex-1 min-w-[120px] h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -1315,6 +1331,8 @@ onUnmounted(() => {
           <!-- Extra 10 Plugins -->
           <div v-else class="loom-card rounded-2xl p-5">
             <PluginFormsExtra
+              ref="extraFormRef"
+              :key="activePlugin.id"
               :plugin-id="activePlugin.id"
               :rules="rules"
               :git-plan-cfg="gitPlanCfg"
@@ -1387,7 +1405,7 @@ onUnmounted(() => {
 
               <div v-if="!pagedTasks.length" class="py-14 text-center space-y-1.5">
                 <div class="text-sm font-medium text-ink-secondary">暂无匹配任务</div>
-                <div class="text-xs text-ink-muted">点击右上角「+ 新建离线」粘贴磁链或上传 .torrent 种子</div>
+                <div class="text-xs text-ink-muted">切换到「离线导入」粘贴磁链或上传 .torrent 种子</div>
               </div>
 
               <div v-else class="divide-y divide-[var(--border-subtle)]">
@@ -1507,7 +1525,7 @@ onUnmounted(() => {
                       <div class="text-xs font-semibold text-ink truncate">{{ wbScanName || (wbScanCid ? `目录 #${wbScanCid}` : '根目录（默认）') }}</div>
                     </div>
                   </div>
-                  <button class="shrink-0 h-7 px-2.5 rounded-md border border-subtle bg-surface hover:border-strong text-xs font-medium" @click="openPicker(f => { wbScanCid = f.cid; wbScanName = f.name })">选择</button>
+                  <button class="shrink-0 h-7 px-2.5 rounded-md border border-subtle bg-surface hover:border-strong text-xs font-medium" @click="openPicker(f => { wbScanCid = f.cid; wbScanName = f.name; wbItems = [] })">选择</button>
                 </div>
                 <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-subtle/60 border border-subtle">
                   <div class="flex items-center gap-2 min-w-0">
@@ -1609,7 +1627,7 @@ onUnmounted(() => {
             <div v-if="!wbItems.length" class="loom-card rounded-xl p-12 text-center text-sm text-ink-muted">
               选好源目录后点击「扫描预览」，或展开「AI 外部方案」拉取整理计划。
             </div>
-            <DualTreePreview v-else ref="dualTreeRef" :items="wbItems" :bundle-labels="BUNDLE_LABELS" :extracting-pickcode="extractingPickcode" :failed-ids="wbFailedIds" @reset="resetWorkbenchPlan" @extract="triggerCloudExtract" @select-all="setAllWbSelected" />
+            <DualTreePreview v-else :key="wbSessionKey" ref="dualTreeRef" :items="wbItems" :bundle-labels="BUNDLE_LABELS" :extracting-pickcode="extractingPickcode" :failed-ids="wbFailedIds" @reset="resetWorkbenchPlan" @extract="triggerCloudExtract" @select-all="setAllWbSelected" />
           </div>
         </template>
 
@@ -1773,7 +1791,7 @@ onUnmounted(() => {
     </nav>
 
     <!-- Confirm Execute Modal -->
-    <div v-if="confirmExecOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4" @click.self="confirmExecOpen = false">
+    <div v-if="confirmExecOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto" @click.self="confirmExecOpen = false">
       <div class="w-full max-w-sm loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
         <h3 class="font-bold text-base text-ink">确认执行安全归档？</h3>
         <div class="grid grid-cols-3 gap-2 text-center">
@@ -1812,7 +1830,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Cloud Extract Password Modal -->
-    <div v-if="pwdModalItem" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4" @click.self="pwdModalItem = null">
+    <div v-if="pwdModalItem" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto" @click.self="pwdModalItem = null">
       <div class="w-full max-w-sm loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
         <h3 class="font-bold text-base text-ink">输入压缩包解压密码</h3>
         <p class="text-xs text-ink-muted break-all">{{ pwdModalItem.original_name }}</p>
@@ -1825,7 +1843,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Git Plan Pull Modal -->
-    <div v-if="gitModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4" @click.self="gitModalOpen = false">
+    <div v-if="gitModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto" @click.self="gitModalOpen = false">
       <div class="w-full max-w-md loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
         <div class="flex items-center justify-between">
           <h3 class="font-bold text-base text-ink">从 Git 仓库拉取执行方案</h3>
@@ -1856,7 +1874,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Confirm Clear All Tasks Modal -->
-    <div v-if="confirmClearTasksOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4" @click.self="confirmClearTasksOpen = false">
+    <div v-if="confirmClearTasksOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto" @click.self="confirmClearTasksOpen = false">
       <div class="w-full max-w-xs loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
         <h3 class="font-bold text-base text-ink">确认清空全部任务？</h3>
         <p class="text-xs text-ink-secondary leading-relaxed">仅清空 Loom 本地的任务列表记录，不会删除 115 网盘文件。</p>
@@ -1869,7 +1887,7 @@ onUnmounted(() => {
 
     <FolderPickerModal :open="pickerOpen" :initial-cid="p115Form.cloud_root_cid || '0'" @close="pickerOpen = false" @select="onPicked" />
 
-    <div v-if="toastMsg" class="fixed bottom-[calc(4.6rem+env(safe-area-inset-bottom))] md:bottom-6 inset-x-4 md:inset-x-auto md:right-5 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium shadow-2xl text-center md:text-left">
+    <div v-if="toastMsg" class="fixed top-14 md:top-auto md:bottom-6 inset-x-4 md:inset-x-auto md:right-5 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium shadow-2xl text-center md:text-left">
       {{ toastMsg }}
     </div>
   </div>

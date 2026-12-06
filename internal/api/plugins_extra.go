@@ -313,10 +313,15 @@ func (s *Server) handlePutWebhook(w http.ResponseWriter, r *http.Request) {
 	if preset != "bark" && preset != "wecom" && preset != "feishu" && preset != "custom" {
 		preset = "bark"
 	}
+	cleanURL, urlErr := validateHTTPURL(req.URL)
+	if urlErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": urlErr.Error()})
+		return
+	}
 	save := WebhookConfig{
 		Enabled:       req.Enabled,
 		Preset:        preset,
-		URL:           strings.TrimSpace(req.URL),
+		URL:           cleanURL,
 		NotifyDone:    req.NotifyDone,
 		NotifyFailed:  req.NotifyFailed,
 		NotifyArchive: req.NotifyArchive,
@@ -439,4 +444,64 @@ func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+
+// notifyEvent dispatches real-time Telegram & Webhook alerts when enabled by user config.
+func (s *Server) notifyEvent(ctx context.Context, category, title, text string) {
+	go func() {
+		defer func() { _ = recover() }()
+		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		// 1. Telegram
+		tgCfg, tgToken := s.loadTelegramConfig(bgCtx)
+		tgAllow := tgCfg.Enabled && tgToken != "" && tgCfg.ChatID != "" &&
+			((category == "done" && tgCfg.NotifyDone) ||
+				(category == "failed" && tgCfg.NotifyFailed) ||
+				(category == "archive" && tgCfg.NotifyArchive))
+		if tgAllow {
+			payload, _ := json.Marshal(map[string]any{
+				"chat_id": tgCfg.ChatID,
+				"text":    title + "\n" + text,
+			})
+			endpoint := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", url.PathEscape(tgToken))
+			hc := &http.Client{Timeout: 12 * time.Second}
+			if resp, err := hc.Post(endpoint, "application/json", bytes.NewReader(payload)); err == nil {
+				resp.Body.Close()
+			}
+		}
+
+		// 2. Webhook
+		whCfg, whSec := s.loadWebhookConfig(bgCtx)
+		whAllow := whCfg.Enabled && whCfg.URL != "" &&
+			((category == "done" && whCfg.NotifyDone) ||
+				(category == "failed" && whCfg.NotifyFailed) ||
+				(category == "archive" && whCfg.NotifyArchive))
+		if whAllow {
+			if _, err := validateHTTPURL(whCfg.URL); err != nil {
+				return
+			}
+			var body []byte
+			switch whCfg.Preset {
+			case "wecom":
+				body, _ = json.Marshal(map[string]any{"msgtype": "text", "text": map[string]string{"content": title + "\n" + text}})
+			case "feishu":
+				body, _ = json.Marshal(map[string]any{"msg_type": "text", "content": map[string]string{"text": title + "\n" + text}})
+			default:
+				body, _ = json.Marshal(map[string]any{"title": title, "body": text, "source": "Loom"})
+			}
+			req, err := http.NewRequestWithContext(bgCtx, http.MethodPost, whCfg.URL, bytes.NewReader(body))
+			if err == nil {
+				req.Header.Set("Content-Type", "application/json")
+				if whSec != "" {
+					req.Header.Set("X-Webhook-Secret", whSec)
+				}
+				hc := &http.Client{Timeout: 12 * time.Second}
+				if resp, err := hc.Do(req); err == nil {
+					resp.Body.Close()
+				}
+			}
+		}
+	}()
 }
