@@ -94,6 +94,14 @@ const wbScanning = ref(false)
 const wbExecuting = ref(false)
 const confirmExecOpen = ref(false)
 const wbConfirmTrash = ref(false)
+const wbRecomputing = ref(false)
+const undoRuns = ref([])
+const undoModalOpen = ref(false)
+const undoBusyId = ref('')
+const outputIdxStats = ref({ indexed_count: 0, updated_at: 0 })
+const outputIdxSyncing = ref(false)
+const cacheStatus = ref({ sevenzip_available: false, cache_mb: '0.0', cache_files: 0 })
+const cacheClearing = ref(false)
 const extractingPickcode = ref('')
 const pwdModalItem = ref(null)
 const pwdModalInput = ref('')
@@ -199,7 +207,87 @@ async function loadAll(includeLogs = true) {
   if (failed.length) {
     loadError.value = failed[0].reason?.message || '部分数据加载失败，请点击重试'
   }
+  loadV2Meta()
   syncFromHash()
+}
+
+async function loadV2Meta() {
+  try {
+    const [uRes, iRes, cRes] = await Promise.allSettled([
+      api('/api/v1/workbench/undo-runs'),
+      api('/api/v1/output-index/stats'),
+      api('/api/v1/maintenance/cache')
+    ])
+    if (uRes.status === 'fulfilled') undoRuns.value = uRes.value.items || []
+    if (iRes.status === 'fulfilled') outputIdxStats.value = iRes.value
+    if (cRes.status === 'fulfilled') cacheStatus.value = cRes.value
+    if (!wbItems.value.length) {
+      const sRes = await api('/api/v1/workbench/snapshot')
+      if (sRes.has_snapshot && Array.isArray(sRes.items) && sRes.items.length) {
+        wbItems.value = tagWbItems(sRes.items)
+        wbOriginalSnapshot.value = JSON.parse(JSON.stringify(wbItems.value))
+        wbSessionKey.value++
+      }
+    }
+  } catch {}
+}
+
+async function recomputeWorkbench() {
+  if (wbRecomputing.value) return
+  wbRecomputing.value = true
+  try {
+    const res = await api('/api/v1/workbench/recompute', { method: 'POST' })
+    wbItems.value = tagWbItems(res.items)
+    wbOriginalSnapshot.value = JSON.parse(JSON.stringify(wbItems.value))
+    wbSessionKey.value++
+    showToast(`零请求重算完成（共 ${wbItems.value.length} 项）`)
+  } catch (e) { showToast(e.message) }
+  finally { wbRecomputing.value = false }
+}
+
+async function rollbackUndoRun(id) {
+  if (undoBusyId.value) return
+  undoBusyId.value = id
+  try {
+    const res = await api(`/api/v1/workbench/undo-runs/${id}/rollback`, { method: 'POST', timeoutMs: 120000 })
+    showToast(`撤回完成：已还原 ${res.restored || 0} 项，失败 ${res.failed || 0} 项`)
+    await loadV2Meta()
+  } catch (e) { showToast(e.message) }
+  finally { undoBusyId.value = '' }
+}
+
+async function syncOutputIndex() {
+  if (outputIdxSyncing.value) return
+  outputIdxSyncing.value = true
+  try {
+    const res = await api('/api/v1/output-index/sync', { method: 'POST', timeoutMs: 120000 })
+    outputIdxStats.value = res
+    showToast(`归档分类库指纹索引同步完成（已收录 ${res.indexed_count || 0} 条 SHA1）`)
+  } catch (e) { showToast(e.message) }
+  finally { outputIdxSyncing.value = false }
+}
+
+async function clearLocalCache() {
+  if (cacheClearing.value) return
+  cacheClearing.value = true
+  try {
+    const res = await api('/api/v1/maintenance/cache/clear', { method: 'POST' })
+    showToast(`已清理本地临时缓存（${res.removed || 0} 项）`)
+    await loadV2Meta()
+  } catch (e) { showToast(e.message) }
+  finally { cacheClearing.value = false }
+}
+
+async function triggerLocalExtract(item) {
+  if (!item.pickcode) return
+  try {
+    await api('/api/v1/extract/local', {
+      method: 'POST',
+      body: { pickcode: item.pickcode, file_name: item.original_name || '' }
+    })
+    showToast(`已启动本地 7z 流式兜底解压，可在「任务中心」查看进度`)
+    scheduleRefreshTasks()
+  } catch (e) { showToast(e.message) }
 }
 
 function syncFromHash() {
@@ -880,6 +968,7 @@ async function executeWorkbench(runCanary = wbCanaryMode.value, retryFailedOnly 
   } finally {
     wbExecuting.value = false
     wbExecProgress.value = { done: 0, total: 0 }
+    loadV2Meta()
   }
 }
 
@@ -1189,6 +1278,15 @@ onUnmounted(() => {
                 {{ initDirsBusy ? '创建中...' : '一键初始化目录' }}
               </button>
             </div>
+            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <div class="text-[13px] font-medium text-ink">归档分类库 SHA1 指纹索引（跨库查重）</div>
+                <div class="text-xs text-ink-muted mt-0.5">当前已收录 <span class="font-mono text-ink">{{ outputIdxStats.indexed_count || 0 }}</span> 条文件指纹，后续归档自动增量更新（0 额外请求）</div>
+              </div>
+              <button :disabled="outputIdxSyncing" class="shrink-0 h-9 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold transition disabled:opacity-50" @click="syncOutputIndex">
+                {{ outputIdxSyncing ? '同步中...' : '同步指纹索引' }}
+              </button>
+            </div>
           </div>
 
           <!-- Unpack Policy (Ark-aligned Extraction Only) -->
@@ -1245,6 +1343,15 @@ onUnmounted(() => {
                 <option value="auto_local">自动流式拉取本地 7-Zip 解压</option>
                 <option value="move_failed">移入归档区/异常待查</option>
               </select>
+            </div>
+            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <div class="text-[13px] font-medium text-ink">本地 7-Zip 流式兜底与临时缓存</div>
+                <div class="text-xs text-ink-muted mt-0.5">7-Zip 状态：{{ cacheStatus.sevenzip_available ? '已就绪' : '未检测到' }} · 当前临时缓存 {{ cacheStatus.cache_mb || '0.0' }} MB（解压完自动清理）</div>
+              </div>
+              <button :disabled="cacheClearing" class="shrink-0 h-9 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold transition disabled:opacity-50" @click="clearLocalCache">
+                {{ cacheClearing ? '清理中...' : '清理残留缓存' }}
+              </button>
             </div>
           </div>
 
@@ -1565,7 +1672,9 @@ onUnmounted(() => {
                   </button>
                   <button class="text-[11px] text-ink-muted hover:text-ink" @click="showRawCidInput = !showRawCidInput">{{ showRawCidInput ? '收起 CID' : '手动 CID' }}</button>
                 </div>
-                <div class="flex gap-2">
+                <div class="flex gap-2 flex-wrap">
+                  <button v-if="undoRuns.length" class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary" @click="undoModalOpen = true">撤回历史 ({{ undoRuns.length }})</button>
+                  <button v-if="wbItems.length" :disabled="wbRecomputing" class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-accent disabled:opacity-50" @click="recomputeWorkbench">{{ wbRecomputing ? '重算中...' : '0请求重算' }}</button>
                   <button :disabled="wbScanning" class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold disabled:opacity-50" @click="scanWorkbench">
                     {{ wbScanning ? '扫描中...' : '扫描预览' }}
                   </button>
@@ -1643,7 +1752,7 @@ onUnmounted(() => {
             <div v-if="!wbItems.length" class="loom-card rounded-xl p-12 text-center text-sm text-ink-muted">
               选好源目录后点击「扫描预览」，或展开「AI 外部方案」拉取整理计划。
             </div>
-            <DualTreePreview v-else :key="wbSessionKey" ref="dualTreeRef" :items="wbItems" :bundle-labels="BUNDLE_LABELS" :extracting-pickcode="extractingPickcode" :failed-ids="wbFailedIds" @reset="resetWorkbenchPlan" @extract="triggerCloudExtract" @select-all="setAllWbSelected" />
+            <DualTreePreview v-else :key="wbSessionKey" ref="dualTreeRef" :items="wbItems" :bundle-labels="BUNDLE_LABELS" :extracting-pickcode="extractingPickcode" :failed-ids="wbFailedIds" @reset="resetWorkbenchPlan" @extract="triggerCloudExtract" @local-extract="triggerLocalExtract" @select-all="setAllWbSelected" />
           </div>
         </template>
 
@@ -1901,6 +2010,29 @@ onUnmounted(() => {
         <div class="flex justify-end gap-2">
           <button class="h-8 px-3.5 rounded-lg border border-subtle text-xs font-semibold text-ink-secondary" @click="confirmClearTasksOpen = false">取消</button>
           <button class="h-8 px-4 rounded-lg bg-rose-600 text-white text-xs font-semibold" @click="clearTasks('all')">确认清空</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Server-Side Undo History Modal (B5) -->
+    <div v-if="undoModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto" @click.self="undoModalOpen = false">
+      <div class="w-full max-w-md loom-card rounded-2xl p-5 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-base text-ink">服务端一键撤回历史（近 10 次）</h3>
+          <button class="text-xs text-ink-muted hover:text-ink" @click="undoModalOpen = false">关闭</button>
+        </div>
+        <div v-if="!undoRuns.length" class="py-8 text-center text-xs text-ink-muted">暂无可撤回的执行记录</div>
+        <div v-else class="space-y-2 max-h-72 overflow-y-auto loom-scroll">
+          <div v-for="u in undoRuns" :key="u.id" class="flex items-center justify-between gap-2 p-3 rounded-xl border border-subtle bg-subtle/30">
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-ink truncate">{{ u.summary }}</div>
+              <div class="text-[11px] text-ink-muted font-mono">{{ formatTimeShort(u.created_at) }} · {{ u.count }} 项</div>
+            </div>
+            <button v-if="!u.rolled_back" :disabled="!!undoBusyId" class="shrink-0 h-7 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50" @click="rollbackUndoRun(u.id)">
+              {{ undoBusyId === u.id ? '撤回中...' : '一键撤回' }}
+            </button>
+            <span v-else class="shrink-0 text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">已撤回</span>
+          </div>
         </div>
       </div>
     </div>

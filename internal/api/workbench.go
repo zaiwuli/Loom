@@ -446,90 +446,64 @@ func (s *Server) scanWorkbenchItems(ctx context.Context, rawCID string) ([]Workb
 		entries = append(entries, scannedEntry{file: f, parentCID: scanCID, relPrefix: ""})
 	}
 
-	items := make([]WorkbenchPlanItem, 0, len(entries))
+	siblingsByParent := map[string][]string{}
+	for _, ent := range entries {
+		if !ent.file.IsDir {
+			siblingsByParent[ent.parentCID] = append(siblingsByParent[ent.parentCID], ent.file.Name)
+		}
+	}
+
+	rawEntries := make([]SnapshotRawEntry, 0, len(entries))
 	peeks := 0
 	for _, ent := range entries {
 		if ctx.Err() != nil {
-			return items, ctx.Err()
+			break
 		}
 		f := ent.file
 		origPath := f.Name
 		if ent.relPrefix != "" {
 			origPath = ent.relPrefix + "/" + f.Name
 		}
-		cleanName := archive.CleanNameWithOptions(f.Name, f.IsDir, "", rulesCfg.StripPrefixes, rulesCfg.CleanOptions)
-		if cleanName == "" {
-			cleanName = f.Name
+		rec := SnapshotRawEntry{
+			FID:       f.FID,
+			ParentCID: ent.parentCID,
+			IsDir:     f.IsDir,
+			Name:      f.Name,
+			OrigPath:  origPath,
+			Size:      f.Size,
+			SHA1:      f.SHA1,
+			Pickcode:  f.Pickcode,
 		}
-		cleanName = archive.SafeTruncateFilename(cleanName, archive.DefaultMaxFilenameBytes)
-		catName, targetSub, actType, revReq := matchCategory(f.Name, origPath, f.SHA1, f.Size, f.IsDir, rulesCfg, junkSHA1)
-		isLocked := lockedCIDs[ent.parentCID] || (f.IsDir && lockedCIDs[f.FID])
-
-		item := WorkbenchPlanItem{
-			FID:            f.FID,
-			CID:            f.FID,
-			SourceCID:      ent.parentCID,
-			IsDir:          f.IsDir,
-			OriginalPath:   origPath,
-			OriginalName:   f.Name,
-			ProposedName:   cleanName,
-			Size:           f.Size,
-			SHA1:           f.SHA1,
-			Pickcode:       f.Pickcode,
-			ActionType:     actType,
-			Category:       catName,
-			TargetSubdir:   targetSub,
-			ReviewRequired: revReq,
-			Locked:         isLocked,
-			Selected:       !isLocked,
-		}
-		if isLocked {
-			item.Reason = "该目录有活跃离线/解压任务，已自动锁定防误搬"
-		}
-
-		if f.IsDir && f.FID != "" {
-			if peeks >= maxFolderPeeks {
-				item.BundleKind = archive.BundleMixed
-				item.Atomic = true
-				item.Reason = "子目录数量超过单次探测上限（30），已保守按整目录保留"
-			} else {
-				peeks++
-				var subEntries []archive.BundleEntry
-				if err := s.gateway.Acquire(ctx, p115.P0Interactive); err == nil {
-					if subPage, err := client.Files(ctx, f.FID, 0); err == nil {
-						for _, sf := range subPage.Files {
-							subEntries = append(subEntries, archive.BundleEntry{
-								RelPath: sf.Name,
-								Size:    sf.Size,
-								IsDir:   sf.IsDir,
-							})
-						}
+		if f.IsDir && f.FID != "" && peeks < maxFolderPeeks {
+			peeks++
+			if err := s.gateway.Acquire(ctx, p115.P0Interactive); err == nil {
+				if subPage, err := client.Files(ctx, f.FID, 0); err == nil {
+					for _, sf := range subPage.Files {
+						rec.SubEntries = append(rec.SubEntries, archive.BundleEntry{
+							RelPath: sf.Name,
+							Size:    sf.Size,
+							IsDir:   sf.IsDir,
+						})
 					}
 				}
-				plan := archive.ClassifyBundle(subEntries, archive.ClassifyOptions{SplitPhotoSet: rulesCfg.SplitPhotoSet || unpackCfg.SplitPhotoSet})
-				item.BundleKind = plan.Kind
-				item.Atomic = plan.Atomic
-				item.Reason = plan.Reason
 			}
-		} else {
-			plan := archive.ClassifyBundle([]archive.BundleEntry{{RelPath: f.Name, Size: f.Size, IsDir: false}}, archive.ClassifyOptions{SplitPhotoSet: rulesCfg.SplitPhotoSet || unpackCfg.SplitPhotoSet})
-			item.BundleKind = plan.Kind
-			item.Atomic = plan.Atomic
-			item.Reason = plan.Reason
-			if plan.Kind == archive.BundleArchive {
-				dec := extract.DecideRoute(extract.RouteInput{
-					Filename:           f.Name,
-					SizeBytes:          f.Size,
-					PasswordCandidates: len(unpackCfg.Passwords),
-				})
-				item.ExtractRoute = dec.Route
-				item.Reason = dec.Reason
-			}
+		} else if !f.IsDir && extract.IsArchiveExt(f.Name) {
+			rec.SiblingNames = siblingsByParent[ent.parentCID]
 		}
-
-		items = append(items, item)
+		rawEntries = append(rawEntries, rec)
 	}
-	return items, nil
+
+	_ = rulesCfg
+	_ = unpackCfg
+	_ = junkSHA1
+	_ = lockedCIDs
+	snap := WorkbenchSnapshot{
+		SourceCID: scanCID,
+		CreatedAt: time.Now().Unix(),
+		Entries:   rawEntries,
+	}
+	_ = s.store.SetJSON(ctx, "workbench_last_snapshot", snap)
+	return s.computeItemsFromSnapshot(ctx, snap)
 }
 
 func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
@@ -1031,14 +1005,34 @@ moveLoop:
 		if outputRoot != "" {
 			baseRoot = outputRoot
 		}
+		rbSummary := fmt.Sprintf("归档撤回（共 %d 项，%s）", len(rollbackItems), time.Now().Format("01-02 15:04"))
+		s.appendUndoRun(r.Context(), baseRoot, rbSummary, rollbackItems)
 		if enc, err := plan.Encode(plan.PlanDocument{
 			Version: 1,
 			RootCID: baseRoot,
-			Summary: fmt.Sprintf("回滚方案（共 %d 项，生成于 %s）", len(rollbackItems), time.Now().Format("2006-01-02 15:04")),
+			Summary: rbSummary,
 			Items:   rollbackItems,
 		}); err == nil {
 			rollbackEncoded = enc
 		}
+	}
+	// Incrementally update archive-library SHA1 index (0 extra 115 API calls!)
+	if outputRoot != "" && succeeded > 0 {
+		doneSet := make(map[string]bool, len(doneIDs))
+		for _, id := range doneIDs {
+			doneSet[id] = true
+		}
+		newSHA1 := map[string]string{}
+		for _, it := range nonTrash {
+			if doneSet[it.FID] && strings.TrimSpace(it.SHA1) != "" {
+				rel := it.ProposedName
+				if it.TargetSubdir != "" {
+					rel = it.TargetSubdir + "/" + it.ProposedName
+				}
+				newSHA1[it.SHA1] = rel
+			}
+		}
+		s.upsertOutputSHA1Index(r.Context(), outputRoot, newSHA1)
 	}
 
 	msg := fmt.Sprintf("分批归档完成：成功 %d 项，失败 %d 项", succeeded, failed)
