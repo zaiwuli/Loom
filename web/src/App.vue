@@ -8,7 +8,7 @@ import PluginIcon from './components/PluginIcon.vue'
 import ToggleSwitch from './components/ToggleSwitch.vue'
 
 const TAB_TITLES = { tasks: '任务中心', import: '离线导入', workbench: '整理工作台', plugins: '插件中心', logs: '运行日志' }
-const CATEGORY_LABELS = { storage: '存储与连接', ingest: '采集与监控', extract: '解压与识别', archive: '整理与归档', notify: '通知与接入' }
+const CATEGORY_LABELS = { storage: '存储与连接', ingest: '采集与监控', extract: '压缩与解压', archive: '整理与归档', notify: '通知与接入' }
 const STATUS_LABELS = { queued: '排队中', running: '进行中', paused: '待处理', done: '已完成', failed: '失败', canceled: '已取消' }
 const BUNDLE_LABELS = {
   single_video: '单视频',
@@ -31,7 +31,7 @@ const pluginQuery = ref('')
 const showUpcomingPlugins = ref(false)
 const activePlugin = ref(null)
 const rules = ref(null)
-const p115Form = ref({ cookie: '', cloud_root_cid: '', scan_depth: 3 })
+const p115Form = ref({ cookie: '', has_cookie: false, cloud_root_cid: '', scan_depth: 3 })
 const ocrForm = ref({ enabled: false, endpoint: 'http://loom-ocr:8080' })
 const ocrPingStatus = ref('')
 const previewInput = ref('')
@@ -54,7 +54,7 @@ const taskPage = ref(1)
 const taskPageSize = ref(20)
 const confirmClearTasksOpen = ref(false)
 const busyTaskIds = ref({})
-const unpackForm = ref({ split_photo_set: false, keep_original_archive: true, passwords: [] })
+const unpackForm = ref({ output_date_dir: true, squash_root: true, original_action: 'archive', cloud_failure_action: 'confirm_local', extract_output_cid: '', keep_original_archive: true, passwords: [] })
 const passwordLines = ref('')
 const stripPrefixLines = ref('')
 const wbScanCid = ref('')
@@ -161,7 +161,7 @@ async function loadAll(includeLogs = true) {
   }
   if (results[3].status === 'fulfilled') {
     const p115 = results[3].value
-    p115Form.value = { cookie: '', cloud_root_cid: p115.cloud_root_cid || '', scan_depth: p115.scan_depth || 3 }
+    p115Form.value = { cookie: '', has_cookie: !!p115.has_cookie, cloud_root_cid: p115.cloud_root_cid || '', scan_depth: p115.scan_depth || 3 }
   }
   if (results[4].status === 'fulfilled') {
     const ocr = results[4].value
@@ -169,8 +169,20 @@ async function loadAll(includeLogs = true) {
   }
   if (results[5].status === 'fulfilled') {
     const u = results[5].value
-    unpackForm.value = { split_photo_set: !!u.split_photo_set, keep_original_archive: u.keep_original_archive !== false, passwords: u.passwords || [] }
+    unpackForm.value = {
+      output_date_dir: u.output_date_dir !== false,
+      squash_root: u.squash_root !== false,
+      original_action: u.original_action || (u.keep_original_archive === false ? 'delete' : 'archive'),
+      cloud_failure_action: u.cloud_failure_action || 'confirm_local',
+      extract_output_cid: u.extract_output_cid || '',
+      keep_original_archive: (u.original_action || 'archive') !== 'delete',
+      passwords: u.passwords || []
+    }
     passwordLines.value = (unpackForm.value.passwords || []).join('\n')
+    if (u.extract_output_cid && !wbScanCid.value) {
+      wbScanCid.value = u.extract_output_cid
+      wbScanName.value = '解压输出'
+    }
   }
   if (results[6].status === 'fulfilled') tasks.value = results[6].value.items || []
   if (results[7]?.status === 'fulfilled') gitPlanCfg.value = { ...results[7].value, token: '' }
@@ -353,10 +365,14 @@ async function initCloudDirs() {
       magnetTargetCid.value = res.offline_cid
       magnetTargetName.value = '离线下载'
     }
-    if (res.archive_cid && rules.value && !rules.value.default_output_root_cid) {
-      rules.value.default_output_root_cid = res.archive_cid
+    if (res.extract_cid) {
+      if (!unpackForm.value.extract_output_cid) unpackForm.value.extract_output_cid = res.extract_cid
+      if (!wbScanCid.value) {
+        wbScanCid.value = res.extract_cid
+        wbScanName.value = '解压输出'
+      }
     }
-    showToast('已创建「离线下载 / 解压输出 / 归档区」目录并自动关联')
+    showToast('已创建「离线下载 / 解压输出 / 归档区」，解压输出与日期折叠已自动关联')
   } catch (e) { showToast(e.message) }
   finally { initDirsBusy.value = false }
 }
@@ -375,10 +391,10 @@ function getPluginStatus(pl) {
     return health.value.p115_connected ? { state: 'active', label: '115 已连接' } : { state: 'warn', label: '未连接' }
   }
   if (id === 'storage') {
-    return rules.value?.default_output_root_cid ? { state: 'active', label: '已设成品库' } : { state: 'idle', label: '按预览整理' }
+    return rules.value?.default_output_root_cid ? { state: 'active', label: '已设分类库' } : { state: 'idle', label: '待选分类库' }
   }
   if (id === 'unpack') {
-    return { state: 'active', label: unpackForm.value.keep_original_archive ? '保留原包' : '自动清理原包' }
+    return unpackForm.value.output_date_dir ? { state: 'active', label: '按日期输出' } : { state: 'idle', label: '直接输出' }
   }
   if (id === 'passwords') {
     const n = (unpackForm.value.passwords || []).length
@@ -850,7 +866,7 @@ async function triggerCloudExtract(item, pwd = '') {
   try {
     await api('/api/v1/extract/cloud', {
       method: 'POST',
-      body: { pickcode: item.pickcode, output_cid: wbOutputCid.value || item.source_cid || '0', password: pwd },
+      body: { pickcode: item.pickcode, output_cid: unpackForm.value.extract_output_cid || item.source_cid || '0', password: pwd },
       timeoutMs: 35000
     })
     pwdModalItem.value = null
@@ -867,6 +883,13 @@ async function triggerCloudExtract(item, pwd = '') {
   } finally {
     extractingPickcode.value = ''
   }
+}
+
+function addRegexRule() {
+  if (!rules.value) return
+  if (!rules.value.clean_options) rules.value.clean_options = { regex_rules: [] }
+  if (!Array.isArray(rules.value.clean_options.regex_rules)) rules.value.clean_options.regex_rules = []
+  rules.value.clean_options.regex_rules.push({ id: `rx_${Date.now()}`, name: '自定义正则', mode: 'strip', pattern: '', enabled: true })
 }
 
 async function runRulePreview() {
@@ -1120,22 +1143,22 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- Storage / Default Output Root -->
+          <!-- Storage / Archive Classification Library -->
           <div v-else-if="activePlugin.id === 'storage' && rules" class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
             <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div>
-                <div class="text-[13px] font-medium text-ink">默认目标成品库 CID</div>
-                <div class="text-xs text-ink-muted mt-0.5">工作台留空时自动将归档结果输出到此目录</div>
+                <div class="text-[13px] font-medium text-ink">默认归档分类库 CID</div>
+                <div class="text-xs text-ink-muted mt-0.5">整理工作台将「解压输出」中的日期目录清洗分类后，归档到此媒体库根目录</div>
               </div>
               <div class="flex gap-2">
-                <input v-model="rules.default_output_root_cid" placeholder="留空则原地整理" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                <input v-model="rules.default_output_root_cid" placeholder="选择最终归档分类库" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
                 <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openPicker(f => rules.default_output_root_cid = f.cid)">选目录</button>
               </div>
             </div>
             <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div>
-                <div class="text-[13px] font-medium text-ink">一键创建标准目录结构</div>
-                <div class="text-xs text-ink-muted mt-0.5">自动建立「离线下载 / 解压输出 / 归档区」并绑定默认成品库</div>
+                <div class="text-[13px] font-medium text-ink">一键创建 115 标准工作目录</div>
+                <div class="text-xs text-ink-muted mt-0.5">自动建立「离线下载 / 解压输出 / 归档区（原包留存、异常待查、历史归档）」并关联解压与日期折叠</div>
               </div>
               <button :disabled="initDirsBusy" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent/10 text-accent dark:text-blue-300 ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-white text-xs font-semibold transition disabled:opacity-50" @click="initCloudDirs">
                 {{ initDirsBusy ? '创建中...' : '一键初始化目录' }}
@@ -1143,21 +1166,53 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- Unpack Policy -->
+          <!-- Unpack Policy (Ark-aligned Extraction Only) -->
           <div v-else-if="activePlugin.id === 'unpack'" class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-            <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div>
-                <div class="text-[13px] font-medium text-ink">解压成功后保留原压缩包</div>
-                <div class="text-xs text-ink-muted mt-0.5">默认保留原包，避免误删珍贵资源</div>
+                <div class="text-[13px] font-medium text-ink">默认解压输出目录 CID</div>
+                <div class="text-xs text-ink-muted mt-0.5">云解压与本地解压产物统一落地到此目录（推荐指向「解压输出」）</div>
               </div>
-              <ToggleSwitch v-model="unpackForm.keep_original_archive" />
+              <div class="flex gap-2">
+                <input v-model="unpackForm.extract_output_cid" placeholder="留空则解压至源目录" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openPicker(f => unpackForm.extract_output_cid = f.cid)">选目录</button>
+              </div>
             </div>
             <div class="px-4 py-3.5 flex items-center justify-between gap-4">
               <div>
-                <div class="text-[13px] font-medium text-ink">拆分「写真套包」为视频与图集</div>
-                <div class="text-xs text-ink-muted mt-0.5">关闭时默认整目录原子移动，保护套包完整性</div>
+                <div class="text-[13px] font-medium text-ink">按当天日期创建子目录（YYYY-MM-DD）</div>
+                <div class="text-xs text-ink-muted mt-0.5">默认开启，解压产物落盘到「解压输出/YYYY-MM-DD/」，便于后续整理与日期折叠</div>
               </div>
-              <ToggleSwitch v-model="unpackForm.split_photo_set" />
+              <ToggleSwitch v-model="unpackForm.output_date_dir" />
+            </div>
+            <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+              <div>
+                <div class="text-[13px] font-medium text-ink">拍平单层冗余外壳目录</div>
+                <div class="text-xs text-ink-muted mt-0.5">避免解压后出现「同名文件夹套同名文件夹」的多余嵌套</div>
+              </div>
+              <ToggleSwitch v-model="unpackForm.squash_root" />
+            </div>
+            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <div class="text-[13px] font-medium text-ink">解压成功后原压缩包处理</div>
+                <div class="text-xs text-ink-muted mt-0.5">默认移入「归档区/原包留存/YYYY-MM-DD」，确保安全可回溯</div>
+              </div>
+              <select v-model="unpackForm.original_action" class="h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
+                <option value="archive">移入归档区/原包留存（推荐）</option>
+                <option value="keep">保留在原目录不动</option>
+                <option value="delete">解压成功后直接删除原包</option>
+              </select>
+            </div>
+            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <div class="text-[13px] font-medium text-ink">云端解压失败回退策略</div>
+                <div class="text-xs text-ink-muted mt-0.5">遇到 115 云端不支持的格式或加密分卷时的处理方式</div>
+              </div>
+              <select v-model="unpackForm.cloud_failure_action" class="h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
+                <option value="confirm_local">暂停等待确认转本地 7-Zip（推荐）</option>
+                <option value="auto_local">自动流式拉取本地 7-Zip 解压</option>
+                <option value="move_failed">移入归档区/异常待查</option>
+              </select>
             </div>
           </div>
 
@@ -1199,8 +1254,16 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- Categories -->
-          <div v-else-if="activePlugin.id === 'categories' && rules" class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+          <!-- Categories & Bundle Boundary -->
+          <div v-else-if="activePlugin.id === 'categories' && rules" class="space-y-4">
+            <div class="loom-card rounded-2xl px-4 py-3.5 flex items-center justify-between gap-4">
+              <div>
+                <div class="text-[13px] font-medium text-ink">拆分「写真套包」为视频与图集</div>
+                <div class="text-xs text-ink-muted mt-0.5">关闭时默认整目录原子移动，保护混合图+视频套包不被拆散</div>
+              </div>
+              <ToggleSwitch v-model="rules.split_photo_set" />
+            </div>
+            <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
             <div v-for="c in rules.categories" :key="c.id" class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div class="flex items-center gap-3 min-w-0">
                 <ToggleSwitch v-model="c.enabled" />
@@ -1210,6 +1273,7 @@ onUnmounted(() => {
                 </div>
               </div>
               <input v-model="c.target_path" placeholder="目标子目录" class="w-full sm:w-56 h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+            </div>
             </div>
           </div>
 
@@ -1227,8 +1291,8 @@ onUnmounted(() => {
                 <button class="h-8 px-3 rounded-lg bg-accent/10 text-accent text-xs font-semibold hover:bg-accent hover:text-white transition" @click="addRegexRule">+ 新增正则</button>
               </div>
               <div class="flex gap-2">
-                <input v-model="previewInput" placeholder="输入测试文件名查看清洗前后对比..." class="flex-1 h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" @keyup.enter="runRegexPreview" />
-                <button class="shrink-0 h-9 px-3.5 rounded-lg bg-accent text-white text-xs font-semibold" @click="runRegexPreview">试跑</button>
+                <input v-model="previewInput" placeholder="输入测试文件名查看清洗前后对比..." class="flex-1 h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" @keyup.enter="runRulePreview" />
+                <button class="shrink-0 h-9 px-3.5 rounded-lg bg-accent text-white text-xs font-semibold" @click="runRulePreview">试跑</button>
               </div>
               <div v-if="previewOutput" class="px-3 py-2 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono break-all">清洗结果：{{ previewOutput }}</div>
             </div>
@@ -1449,8 +1513,8 @@ onUnmounted(() => {
                   <div class="flex items-center gap-2 min-w-0">
                     <PluginIcon icon="archive" class="w-4 h-4 text-accent shrink-0" />
                     <div class="min-w-0">
-                      <div class="text-[11px] text-ink-muted">目标成品库（可选）</div>
-                      <div class="text-xs font-semibold text-ink truncate">{{ wbOutputName || (wbOutputCid ? `目录 #${wbOutputCid}` : (rules?.default_output_root_cid ? `默认成品库 #${rules.default_output_root_cid}` : '按预览结构整理')) }}</div>
+                      <div class="text-[11px] text-ink-muted">目标归档分类库（可选）</div>
+                      <div class="text-xs font-semibold text-ink truncate">{{ wbOutputName || (wbOutputCid ? `目录 #${wbOutputCid}` : (rules?.default_output_root_cid ? `默认归档分类库 #${rules.default_output_root_cid}` : '按预览结构整理')) }}</div>
                     </div>
                   </div>
                   <div class="flex items-center gap-1 shrink-0">
@@ -1479,7 +1543,7 @@ onUnmounted(() => {
 
               <div v-if="showRawCidInput" class="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1">
                 <input v-model="wbScanCid" placeholder="手动输入源目录 CID" class="h-8 px-3 rounded-lg text-xs font-mono border border-subtle bg-subtle/50 focus:bg-surface focus:outline-none focus:border-accent" @input="wbScanName = ''" />
-                <input v-model="wbOutputCid" placeholder="手动输入目标成品库 CID" class="h-8 px-3 rounded-lg text-xs font-mono border border-subtle bg-subtle/50 focus:bg-surface focus:outline-none focus:border-accent" @input="wbOutputName = ''" />
+                <input v-model="wbOutputCid" placeholder="手动输入目标归档分类库 CID" class="h-8 px-3 rounded-lg text-xs font-mono border border-subtle bg-subtle/50 focus:bg-surface focus:outline-none focus:border-accent" @input="wbOutputName = ''" />
               </div>
 
               <div v-if="aiMenuOpen" class="pt-2.5 border-t border-subtle flex items-center gap-2 flex-wrap text-xs">
@@ -1727,7 +1791,7 @@ onUnmounted(() => {
           </div>
         </div>
         <p class="text-xs text-ink-secondary leading-relaxed">
-          将对已勾选的 <strong>{{ selectedWbCount }}</strong> 项按每批 ≤ 50 项限速安全执行；目标位置：<strong>{{ wbOutputName || (wbOutputCid ? `目录 #${wbOutputCid}` : (rules?.default_output_root_cid ? `默认成品库 #${rules.default_output_root_cid}` : '在源目录下按预览结构整理')) }}</strong>。
+          将对已勾选的 <strong>{{ selectedWbCount }}</strong> 项按每批 ≤ 50 项限速安全执行；目标位置：<strong>{{ wbOutputName || (wbOutputCid ? `目录 #${wbOutputCid}` : (rules?.default_output_root_cid ? `默认归档分类库 #${rules.default_output_root_cid}` : '在源目录下按预览结构整理')) }}</strong>。
         </p>
         <div v-if="selectedWbCount > 10" class="space-y-2 rounded-xl bg-subtle/70 p-3 text-xs">
           <label class="flex items-center gap-2 font-medium text-ink cursor-pointer">
