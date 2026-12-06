@@ -5,10 +5,11 @@ import FolderPickerModal from './components/FolderPickerModal.vue'
 import DualTreePreview from './components/DualTreePreview.vue'
 import PluginFormsExtra from './components/PluginFormsExtra.vue'
 import PathCenterView from './components/PathCenterView.vue'
+import ExtractCenterView from './components/ExtractCenterView.vue'
 import PluginIcon from './components/PluginIcon.vue'
 import ToggleSwitch from './components/ToggleSwitch.vue'
 
-const TAB_TITLES = { tasks: '任务中心', import: '离线导入', workbench: '整理工作台', plugins: '插件中心', logs: '运行日志' }
+const TAB_TITLES = { tasks: '任务中心', import: '离线导入', extract: '解压中心', workbench: '整理工作台', plugins: '插件中心', logs: '运行日志' }
 const CATEGORY_LABELS = { storage: '存储与连接', ingest: '采集与监控', extract: '压缩与解压', archive: '整理与归档', notify: '通知与接入' }
 const STATUS_LABELS = { queued: '排队中', running: '进行中', paused: '待处理', done: '已完成', failed: '失败', canceled: '已取消' }
 const BUNDLE_LABELS = {
@@ -304,7 +305,7 @@ function syncFromHash() {
       return
     }
   }
-  const tm = h.match(/^#(tasks|import|workbench|plugins|logs)$/i)
+  const tm = h.match(/^#(tasks|import|extract|workbench|plugins|logs)$/i)
   if (tm) {
     tab.value = tm[1].toLowerCase()
     activePlugin.value = null
@@ -1152,6 +1153,7 @@ onUnmounted(() => {
         <button v-for="item in [
           { id: 'tasks', label: '任务中心', icon: 'tasks' },
           { id: 'import', label: '离线导入', icon: 'import' },
+          { id: 'extract', label: '解压中心', icon: 'box' },
           { id: 'workbench', label: '整理工作台', icon: 'workbench' },
           { id: 'plugins', label: '插件中心', icon: 'plugins' },
           { id: 'logs', label: '运行日志', icon: 'logs' }
@@ -1287,7 +1289,7 @@ onUnmounted(() => {
             @init-dirs="initCloudDirs"
             @sync-index="syncOutputIndex"
             @saved="onPathsCenterSaved"
-            @toast="toast"
+            @toast="showToast"
           />
 
           <!-- Unpack Policy (Ark-aligned Extraction Only) -->
@@ -1894,14 +1896,25 @@ onUnmounted(() => {
             </div>
           </div>
         </template>
+
+        <template v-else-if="tab === 'extract'">
+          <ExtractCenterView
+            :default-cloud-cid="p115Form.offline_cid || p115Form.cloud_root_cid || ''"
+            :default-cloud-name="p115Form.offline_name || p115Form.cloud_root_name || ''"
+            @open-picker="openPicker"
+            @jump-tasks="switchTab('tasks')"
+            @toast="showToast"
+          />
+        </template>
       </main>
     </div>
 
     <!-- Mobile PWA Bottom Navigation (5 Crisp SVG Icons) -->
-    <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/92 backdrop-blur-lg border-t border-subtle grid grid-cols-5 pt-1.5 pb-[calc(0.4rem+env(safe-area-inset-bottom))]">
+    <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/92 backdrop-blur-lg border-t border-subtle grid grid-cols-6 pt-1.5 pb-[calc(0.4rem+env(safe-area-inset-bottom))]">
       <button v-for="m in [
         { id: 'tasks', label: '任务', icon: 'tasks' },
         { id: 'import', label: '导入', icon: 'import' },
+        { id: 'extract', label: '解压', icon: 'box' },
         { id: 'workbench', label: '整理', icon: 'workbench' },
         { id: 'plugins', label: '插件', icon: 'plugins' },
         { id: 'logs', label: '日志', icon: 'logs' }
