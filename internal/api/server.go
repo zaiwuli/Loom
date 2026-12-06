@@ -122,6 +122,7 @@ func (s *Server) StartBackground(ctx context.Context) {
 	poller.SetOnTaskEvent(s.onPollerTaskEvent)
 	poller.Start(ctx)
 	s.startAutomation(ctx)
+	s.startLocalMonitor(ctx)
 }
 
 func (s *Server) reloadP115(ctx context.Context) {
@@ -207,6 +208,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/workbench/execute", s.handleWorkbenchExecute)
 	s.mux.HandleFunc("POST /api/v1/extract/cloud", s.handleCloudExtract)
 	s.mux.HandleFunc("POST /api/v1/extract/local", s.handleLocalExtract)
+	s.mux.HandleFunc("POST /api/v1/extract/scan", s.handleExtractScan)
+	s.mux.HandleFunc("POST /api/v1/extract/peek", s.handleExtractPeek)
+	s.mux.HandleFunc("POST /api/v1/extract/local-path", s.handleExtractLocalPath)
 	s.mux.HandleFunc("GET /api/v1/workbench/snapshot", s.handleGetWorkbenchSnapshot)
 	s.mux.HandleFunc("POST /api/v1/workbench/recompute", s.handleRecomputeWorkbench)
 	s.mux.HandleFunc("GET /api/v1/workbench/undo-runs", s.handleListUndoRuns)
