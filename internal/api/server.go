@@ -68,7 +68,7 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 		store:     st,
 		bus:       bus,
 		gateway:   p115.NewGateway(350 * time.Millisecond),
-		gov:       p115.NewGovernor(0, 0),
+		gov:       p115.NewGovernor(0),
 		bgCtx:     context.Background(),
 		distFS:    distFS,
 		startedAt: time.Now(),
