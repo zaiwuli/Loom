@@ -14,7 +14,7 @@ type PluginMeta struct {
 func Catalog() []PluginMeta {
 	return []PluginMeta{
 		{ID: "cloud115", Category: "storage", Name: "115 网盘连接", Desc: "配置 115 Cookie、云根目录及生活事件监测", Icon: "cloud", Color: "blue", Core: true, Ready: true},
-		{ID: "storage", Category: "storage", Name: "归档分类库与目录", Desc: "集中管理归档分类库根目录与 115 标准目录", Icon: "folder", Color: "indigo", Core: true, Ready: true},
+		{ID: "storage", Category: "storage", Name: "目录与路径中心", Desc: "一页配齐 115 默认目录、NAS 本地挂载体检与云端/本地自动监控目录", Icon: "folder", Color: "indigo", Core: true, Ready: true},
 		{ID: "unpack", Category: "extract", Name: "解压策略", Desc: "配置解压输出目录、按日期建夹、原包处理与失败回退", Icon: "box", Color: "indigo", Core: true, Ready: true},
 		{ID: "passwords", Category: "extract", Name: "压缩包密码本", Desc: "维护加密保存的自动解压密码候选库", Icon: "key", Color: "orange", Core: false, Ready: true},
 		{ID: "categories", Category: "archive", Name: "分类与归档规则", Desc: "配置分类关键词、目标目录与写真套包整夹/拆分策略", Icon: "layers", Color: "blue", Core: true, Ready: true},

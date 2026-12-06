@@ -7,8 +7,18 @@ services:
       - "5656:5656"
     volumes:
       - ./data:/data
+      # 【NAS 本地挂载规范：挂大不挂小，一次性挂好父级总目录】
+      # 1. NAS 本地媒体总目录（映射到容器内 /media）
+      #    - 普通本地硬盘/共享目录：
+      #      - /volume1/Media:/media
+      #    - 若通过 CloudDrive2 / rclone FUSE 挂载，必须加 :rslave 以传播挂载事件：
+      #      - /volume1/CloudNAS:/media:rslave
+      # 2. 本地 7-Zip 流式解压暂存盘（映射到容器内 /work，建议指向空间充足的本地 SSD/硬盘防爆盘）
+      #    - /volume1/Cache/loom-work:/work
     environment:
       - TZ=Asia/Shanghai
+      - LOOM_MEDIA_ROOT=/media
+      - LOOM_WORK_DIR=/work
 
   loom-ocr:
     image: ghcr.io/zaiwuli/loom-ocr:latest

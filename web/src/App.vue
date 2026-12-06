@@ -4,6 +4,7 @@ import { api } from './api/client'
 import FolderPickerModal from './components/FolderPickerModal.vue'
 import DualTreePreview from './components/DualTreePreview.vue'
 import PluginFormsExtra from './components/PluginFormsExtra.vue'
+import PathCenterView from './components/PathCenterView.vue'
 import PluginIcon from './components/PluginIcon.vue'
 import ToggleSwitch from './components/ToggleSwitch.vue'
 
@@ -28,6 +29,7 @@ const sseStatus = ref('connecting') // connected | reconnecting | offline
 const plugins = ref([])
 const pluginStatuses = ref({})
 const extraFormRef = ref(null)
+const pathCenterRef = ref(null)
 const wbSessionKey = ref(0)
 const pluginFilter = ref('all')
 const pluginQuery = ref('')
@@ -449,6 +451,10 @@ async function saveRulesPayload(nextRules, okMsg = '规则已保存') {
 }
 
 const initDirsBusy = ref(false)
+async function onPathsCenterSaved() {
+  await loadAll(false)
+}
+
 async function initCloudDirs() {
   if (initDirsBusy.value) return
   initDirsBusy.value = true
@@ -1220,7 +1226,8 @@ onUnmounted(() => {
               <button v-if="activePlugin.id === 'cloud115'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveP115">保存</button>
               <button v-else-if="activePlugin.id === 'ocr'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveOCR">保存</button>
               <button v-else-if="activePlugin.id === 'unpack' || activePlugin.id === 'passwords'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveUnpack">保存</button>
-              <button v-else-if="activePlugin.id === 'storage' || activePlugin.id === 'categories' || activePlugin.id === 'naming' || activePlugin.id === 'regex_rules'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveRules">保存</button>
+              <button v-else-if="activePlugin.id === 'storage'" :disabled="pathCenterRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50" @click="pathCenterRef?.save?.()">{{ pathCenterRef?.saving ? '保存中...' : '保存' }}</button>
+              <button v-else-if="activePlugin.id === 'categories' || activePlugin.id === 'naming' || activePlugin.id === 'regex_rules'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveRules">保存</button>
               <button v-else-if="activePlugin.id !== 'api'" :disabled="extraFormRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50" @click="extraFormRef?.save?.()">{{ extraFormRef?.saving ? '保存中...' : '保存' }}</button>
             </div>
           </div>
@@ -1257,37 +1264,19 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- Storage / Archive Classification Library -->
-          <div v-else-if="activePlugin.id === 'storage' && rules" class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div>
-                <div class="text-[13px] font-medium text-ink">默认归档分类库 CID</div>
-                <div class="text-xs text-ink-muted mt-0.5">整理工作台将「解压输出」中的日期目录清洗分类后，归档到此媒体库根目录</div>
-              </div>
-              <div class="flex gap-2">
-                <input v-model="rules.default_output_root_cid" placeholder="选择最终归档分类库" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-                <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openPicker(f => rules.default_output_root_cid = f.cid)">选目录</button>
-              </div>
-            </div>
-            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div>
-                <div class="text-[13px] font-medium text-ink">一键创建 115 标准工作目录</div>
-                <div class="text-xs text-ink-muted mt-0.5">自动建立「离线下载 / 解压输出 / 归档区（原包留存、异常待查、历史归档）」并关联解压与日期折叠</div>
-              </div>
-              <button :disabled="initDirsBusy" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent/10 text-accent dark:text-blue-300 ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-white text-xs font-semibold transition disabled:opacity-50" @click="initCloudDirs">
-                {{ initDirsBusy ? '创建中...' : '一键初始化目录' }}
-              </button>
-            </div>
-            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div>
-                <div class="text-[13px] font-medium text-ink">归档分类库 SHA1 指纹索引（跨库查重）</div>
-                <div class="text-xs text-ink-muted mt-0.5">当前已收录 <span class="font-mono text-ink">{{ outputIdxStats.indexed_count || 0 }}</span> 条文件指纹，后续归档自动增量更新（0 额外请求）</div>
-              </div>
-              <button :disabled="outputIdxSyncing" class="shrink-0 h-9 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold transition disabled:opacity-50" @click="syncOutputIndex">
-                {{ outputIdxSyncing ? '同步中...' : '同步指纹索引' }}
-              </button>
-            </div>
-          </div>
+          <!-- Centralized Path & Local Mount Center -->
+          <PathCenterView
+            v-else-if="activePlugin.id === 'storage'"
+            ref="pathCenterRef"
+            :init-dirs-busy="initDirsBusy"
+            :output-idx-stats="outputIdxStats"
+            :output-idx-syncing="outputIdxSyncing"
+            @open-picker="openPicker"
+            @init-dirs="initCloudDirs"
+            @sync-index="syncOutputIndex"
+            @saved="onPathsCenterSaved"
+            @toast="toast"
+          />
 
           <!-- Unpack Policy (Ark-aligned Extraction Only) -->
           <div v-else-if="activePlugin.id === 'unpack'" class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
