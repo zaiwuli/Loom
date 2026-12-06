@@ -492,9 +492,11 @@ async function initCloudDirs() {
       if (!unpackForm.value.extract_output_cid) unpackForm.value.extract_output_cid = res.extract_cid
       if (!wbScanCid.value) {
         wbScanCid.value = res.extract_cid
-        wbScanName.value = u.extract_output_name || '解压输出'
+        wbScanName.value = '解压输出'
       }
     }
+    await loadAll(false)
+    pathCenterRef.value?.refresh?.()
     showToast('已创建「离线下载 / 解压输出 / 归档区」，解压输出与日期折叠已自动关联')
   } catch (e) { showToast(e.message) }
   finally { initDirsBusy.value = false }
@@ -1137,6 +1139,12 @@ onMounted(() => {
       theme.value = saved
       document.documentElement.setAttribute('data-theme', saved)
       updateThemeColorMeta(saved)
+    } else {
+      const domTheme = document.documentElement.getAttribute('data-theme')
+      if (domTheme === 'dark' || domTheme === 'light') {
+        theme.value = domTheme
+        updateThemeColorMeta(domTheme)
+      }
     }
   } catch {}
   loadAll(true)
@@ -1592,7 +1600,7 @@ onUnmounted(() => {
                     <span class="text-[11px] font-mono num-tabular text-ink-muted md:text-right whitespace-nowrap">{{ formatTimeShort(t.updated_at || t.created_at) }}</span>
 
                     <div class="flex justify-end">
-                      <button v-if="t.status === 'done'" class="h-7 w-[64px] rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-medium transition" @click="jumpToWorkbench(t.target_cid)">去整理</button>
+                      <button v-if="t.status === 'done' && t.target_cid" class="h-7 w-[64px] rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-medium transition" @click="jumpToWorkbench(t.target_cid)">去整理</button>
                       <button v-else-if="t.status === 'paused' || t.status === 'failed'" :disabled="!!busyTaskIds[t.id]" class="h-7 w-[64px] rounded-lg border border-accent/25 bg-accent/10 text-accent dark:text-blue-300 hover:bg-accent hover:text-white text-xs font-medium transition disabled:opacity-45" @click="resumeTask(t.id)">续跑</button>
                       <button v-else-if="t.status === 'running' || t.status === 'queued'" :disabled="!!busyTaskIds[t.id]" class="h-7 w-[64px] rounded-lg border border-subtle bg-surface text-ink-secondary hover:text-rose-600 hover:border-rose-500/30 hover:bg-rose-500/10 text-xs font-medium transition disabled:opacity-45" @click="cancelTask(t.id)">取消</button>
                       <span v-else class="text-[11px] text-ink-muted">--</span>
@@ -1916,8 +1924,9 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <template v-else-if="tab === 'extract'">
+        <KeepAlive>
           <ExtractCenterView
+            v-if="tab === 'extract'"
             :default-cloud-cid="p115Form.offline_cid || p115Form.cloud_root_cid || ''"
             :default-cloud-name="p115Form.offline_name || p115Form.cloud_root_name || ''"
             :default-local-root="localMediaRoot"
@@ -1925,7 +1934,7 @@ onUnmounted(() => {
             @jump-tasks="switchTab('tasks')"
             @toast="showToast"
           />
-        </template>
+        </KeepAlive>
       </main>
     </div>
 
