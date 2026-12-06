@@ -154,3 +154,38 @@ func (s *Store) ListActiveOfflineTasks(ctx context.Context) ([]Task, error) {
 	}
 	return out, nil
 }
+
+func (s *Store) ClearTasks(ctx context.Context, scope string) (int64, error) {
+	var q string
+	if scope == "all" {
+		q = `DELETE FROM tasks`
+	} else {
+		q = `DELETE FROM tasks WHERE status IN ('done', 'canceled', 'failed')`
+	}
+	res, err := s.db.ExecContext(ctx, q)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+func (s *Store) ListRetryableTasks(ctx context.Context) ([]Task, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, kind, source_uri, identity, title, status, stage, detail, target_cid, created_at, updated_at
+		 FROM tasks WHERE status IN ('failed', 'paused') AND kind IN ('magnet', 'ed2k', 'http', 'https', 'ftp') ORDER BY id ASC LIMIT 100`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Task
+	for rows.Next() {
+		var t Task
+		if err := rows.Scan(&t.ID, &t.Kind, &t.SourceURI, &t.Identity, &t.Title, &t.Status, &t.Stage, &t.Detail, &t.TargetCID, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}

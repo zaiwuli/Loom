@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -239,4 +240,96 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.UpdateTaskStatus(r.Context(), id, "running", "offline_poll", "已重新提交至 115 云端离线")
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: fmt.Sprintf("任务 #%d 已续跑提交", id)})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleParseTorrent(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(2 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "种子文件超过 2 MiB 或格式无效"})
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请上传 .torrent 种子文件"})
+		return
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, (2<<20)+1))
+	if err != nil || len(raw) > (2<<20) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "种子文件过大（上限 2 MiB）"})
+		return
+	}
+	magnet, name, infoHash, err := links.TorrentToMagnet(raw)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解析种子失败：" + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"magnet":    magnet,
+		"name":      name,
+		"info_hash": infoHash,
+	})
+}
+
+func (s *Server) handleRetryFailedTasks(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	client := s.client
+	s.mu.RUnlock()
+	if client == nil {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
+		return
+	}
+	items, err := s.store.ListRetryableTasks(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if len(items) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "retried": 0, "failed": 0})
+		return
+	}
+	retried := 0
+	failed := 0
+	for _, t := range items {
+		claimed, err := s.store.TransitionTaskStatus(r.Context(), t.ID, []string{"failed", "paused"}, "queued", "offline_submit", "正在批量重试提交 115 离线...")
+		if err != nil || !claimed {
+			continue
+		}
+		if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+			_ = s.store.UpdateTaskStatus(r.Context(), t.ID, "paused", "offline_submit", "网关冷却中："+err.Error())
+			failed++
+			continue
+		}
+		if err := client.SubmitOffline(r.Context(), []string{t.SourceURI}, t.TargetCID); err != nil {
+			_ = s.store.UpdateTaskStatus(r.Context(), t.ID, "failed", "offline_submit", "重试提交失败："+err.Error())
+			failed++
+			continue
+		}
+		_ = s.store.UpdateTaskStatus(r.Context(), t.ID, "running", "offline_poll", "已重新提交至 115 云端离线")
+		retried++
+	}
+	msg := fmt.Sprintf("批量重试完成：重新提交 %d 条，仍失败 %d 条", retried, failed)
+	s.store.AppendLog(r.Context(), "tasks", "info", msg)
+	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: msg})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "retried": retried, "failed": failed})
+}
+
+func (s *Server) handleClearTasks(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Scope string `json:"scope"` // terminal | all
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&req)
+	scope := "terminal"
+	if req.Scope == "all" {
+		scope = "all"
+	}
+	deleted, err := s.store.ClearTasks(r.Context(), scope)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	msg := fmt.Sprintf("已清理 %d 条任务记录（范围：%s）", deleted, scope)
+	s.store.AppendLog(r.Context(), "tasks", "info", msg)
+	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: msg})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
 }
