@@ -53,7 +53,17 @@ const wbItems = ref([])
 const wbOriginalSnapshot = ref([])
 const dualTreeRef = ref(null)
 const wbCanaryMode = ref(true)
+const wbCanaryLimit = ref(10)
 const wbCanaryPausedCount = ref(0)
+const wbCanaryHadFailed = ref(false)
+const wbPlanSummary = ref('')
+const wbTruncateWarn = ref('')
+const wbFailedIds = ref([])
+const wbRollbackPlan = ref('')
+const wbExecProgress = ref({ done: 0, total: 0 })
+const exportDepth = ref(3)
+const aiMenuOpen = ref(false)
+const showRawCidInput = ref(false)
 const gitPlanCfg = ref({ repo: 'zaiwuli/loom-plans', branch: 'main', plans_dir: 'plans', token: '', has_token: false })
 const gitPlanFiles = ref([])
 const gitModalOpen = ref(false)
@@ -199,7 +209,24 @@ const filteredLogs = computed(() => {
   })
 })
 
-const selectedWbCount = computed(() => wbItems.value.filter((x) => x.selected).length)
+const selectedWbCount = computed(() => wbItems.value.filter((x) => x.selected && x.fid).length)
+const wbUnmatchedCount = computed(() => wbItems.value.filter((x) => !x.fid).length)
+const wbCollisionCount = computed(() => dualTreeRef.value?.collisionCount || 0)
+const wbExecStats = computed(() => {
+  const outRoot = (wbOutputCid.value || rules.value?.default_output_root_cid || '').trim()
+  let moveCount = 0
+  let renameOnlyCount = 0
+  const dirs = new Set()
+  for (const it of wbItems.value) {
+    if (!it.selected || !it.fid) continue
+    const sub = String(it.target_subdir || '').replace(/^\/+|\/+$/g, '')
+    if (sub) dirs.add(sub)
+    const willMove = !!sub || (outRoot && outRoot !== (it.source_cid || wbScanCid.value || ''))
+    if (willMove) moveCount++
+    else if ((it.proposed_name || '').trim() && it.proposed_name !== it.original_name) renameOnlyCount++
+  }
+  return { moveCount, renameOnlyCount, newDirCount: dirs.size, hasOutputRoot: !!outRoot }
+})
 
 function openPluginById(id) {
   const found = plugins.value.find((p) => p.id === id)
@@ -347,22 +374,30 @@ async function scanWorkbench() {
   if (wbScanning.value) return
   wbScanning.value = true
   wbErrors.value = []
+  wbFailedIds.value = []
+  wbPlanSummary.value = ''
+  wbTruncateWarn.value = ''
   try {
     const res = await api('/api/v1/workbench/scan', { method: 'POST', body: { cid: wbScanCid.value }, timeoutMs: 60000 })
     wbItems.value = tagWbItems(res.items)
     wbOriginalSnapshot.value = JSON.parse(JSON.stringify(wbItems.value))
     wbCanaryPausedCount.value = 0
+    wbCanaryHadFailed.value = false
     showToast(`扫描完成，共 ${wbItems.value.length} 项`)
   } catch (e) { showToast(e.message) }
   finally { wbScanning.value = false }
 }
 
 function setAllWbSelected(flag) {
-  for (const it of wbItems.value) it.selected = flag
+  for (const it of wbItems.value) {
+    if (flag && !it.fid) continue
+    it.selected = flag
+  }
 }
 
 function resetWorkbenchPlan() {
   wbItems.value = JSON.parse(JSON.stringify(wbOriginalSnapshot.value || []))
+  wbFailedIds.value = []
   showToast('已重置为初始整理方案')
 }
 
@@ -376,17 +411,30 @@ function downloadTextFile(filename, content) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+function downloadRollbackPlan() {
+  if (!wbRollbackPlan.value) return
+  const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+  downloadTextFile(`rollback_${ts}.loom.plan`, wbRollbackPlan.value)
+  showToast('已导出回滚方案，重新导入即可恢复本批文件')
+}
+
 async function export115Tree() {
   if (exportBusy.value) return
   exportBusy.value = true
+  wbTruncateWarn.value = ''
   try {
     const res = await api('/api/v1/plans/export-115', {
       method: 'POST',
-      body: { cid: wbScanCid.value || p115Form.value.cloud_root_cid || '0', max_depth: 3 },
-      timeoutMs: 60000
+      body: { cid: wbScanCid.value || p115Form.value.cloud_root_cid || '0', max_depth: Number(exportDepth.value) || 3 },
+      timeoutMs: 90000
     })
     downloadTextFile(res.filename || 'loom.loom.tree', res.encoded)
-    showToast(`已导出编码目录树（共 ${res.count} 项）`)
+    if (res.truncated && res.truncate_reason) {
+      wbTruncateWarn.value = res.truncate_reason
+      showToast(`已导出 ${res.count} 项（已触发目录上限截断，请看页面提示）`)
+    } else {
+      showToast(`已导出脱敏目录清单（共 ${res.count} 项）`)
+    }
   } catch (e) { showToast(e.message) }
   finally { exportBusy.value = false }
 }
@@ -411,6 +459,25 @@ async function onUploadTxtEncode(ev) {
   } catch (e) { showToast(e.message) }
 }
 
+function applyImportedPlanResponse(res, label) {
+  wbItems.value = tagWbItems(res.items)
+  wbOriginalSnapshot.value = JSON.parse(JSON.stringify(wbItems.value))
+  if (res.source_cid && res.source_cid !== wbScanCid.value) {
+    wbScanCid.value = res.source_cid
+    wbScanName.value = ''
+  }
+  wbPlanSummary.value = res.summary || ''
+  wbTruncateWarn.value = res.truncated ? (res.truncate_reason || '方案内容因安全上限被截断') : ''
+  wbErrors.value = []
+  wbFailedIds.value = []
+  wbRollbackPlan.value = ''
+  wbCanaryPausedCount.value = 0
+  wbCanaryHadFailed.value = false
+  aiMenuOpen.value = false
+  const unmatched = res.unmatched_count || 0
+  showToast(unmatched > 0 ? `${label}（共 ${wbItems.value.length} 项，${unmatched} 项未匹配已跳过）` : `${label}（共 ${wbItems.value.length} 项）`)
+}
+
 async function onUploadPlanFile(ev) {
   const file = ev.target.files?.[0]
   ev.target.value = ''
@@ -420,14 +487,9 @@ async function onUploadPlanFile(ev) {
     const res = await api('/api/v1/plans/import', {
       method: 'POST',
       body: { payload, root_cid: wbScanCid.value || '' },
-      timeoutMs: 45000
+      timeoutMs: 60000
     })
-    wbItems.value = tagWbItems(res.items)
-    wbOriginalSnapshot.value = JSON.parse(JSON.stringify(wbItems.value))
-    if (res.source_cid) { wbScanCid.value = res.source_cid; wbScanName.value = '' }
-    wbErrors.value = []
-    wbCanaryPausedCount.value = 0
-    showToast(`已导入执行方案（共 ${wbItems.value.length} 项）`)
+    applyImportedPlanResponse(res, '已导入执行方案')
   } catch (e) { showToast(e.message) }
 }
 
@@ -463,61 +525,109 @@ async function pullGitPlan(filePath) {
     const res = await api('/api/v1/plans/git-pull', {
       method: 'POST',
       body: { path: filePath, root_cid: wbScanCid.value || '' },
-      timeoutMs: 45000
+      timeoutMs: 60000
     })
-    wbItems.value = tagWbItems(res.items)
-    wbOriginalSnapshot.value = JSON.parse(JSON.stringify(wbItems.value))
-    if (res.source_cid) { wbScanCid.value = res.source_cid; wbScanName.value = '' }
-    wbErrors.value = []
-    wbCanaryPausedCount.value = 0
     gitModalOpen.value = false
-    showToast(`已从 Git 拉取方案（共 ${wbItems.value.length} 项）`)
+    applyImportedPlanResponse(res, '已从 Git 拉取方案')
   } catch (e) { showToast(e.message) }
   finally { gitPulling.value = false }
 }
 
-async function executeWorkbench(runCanary = wbCanaryMode.value) {
+function applyMovedCidUpdates(updates) {
+  if (!updates) return
+  for (const it of wbItems.value) {
+    if (it.fid && updates[it.fid]) {
+      it.source_cid = updates[it.fid]
+    }
+  }
+}
+
+async function executeWorkbench(runCanary = wbCanaryMode.value, retryFailedOnly = false) {
   confirmExecOpen.value = false
-  if ((dualTreeRef.value?.collisionCount || 0) > 0) {
-    showToast('存在目标重名冲突，请先修正标红项')
+  if (wbCollisionCount.value > 0) {
+    showToast('存在目标重名冲突，请先点击「定位冲突项」修正')
     return
   }
-  const selected = wbItems.value.filter((x) => x.selected)
+  const failedFilter = new Set(wbFailedIds.value)
+  const selected = wbItems.value.filter((x) => x.selected && x.fid && (!retryFailedOnly || failedFilter.has(x.fid)))
   if (!selected.length || wbExecuting.value) return
   wbExecuting.value = true
   wbErrors.value = []
+  wbExecProgress.value = { done: 0, total: runCanary ? Math.min(selected.length, wbCanaryLimit.value) : selected.length }
+
+  const srcRoot = wbScanCid.value || p115Form.value.cloud_root_cid || '0'
   try {
-    const res = await api('/api/v1/workbench/execute', {
-      method: 'POST',
-      body: {
-        source_cid: wbScanCid.value || p115Form.value.cloud_root_cid || '0',
-        output_cid: wbOutputCid.value,
-        canary: !!runCanary,
-        items: selected
-      },
-      timeoutMs: 120000
-    })
-    wbErrors.value = res.errors || []
-    const doneSet = new Set(res.done_ids || [])
-    if (res.canary_paused) {
+    if (runCanary && selected.length > wbCanaryLimit.value) {
+      const res = await api('/api/v1/workbench/execute', {
+        method: 'POST',
+        body: {
+          source_cid: srcRoot,
+          output_cid: wbOutputCid.value,
+          canary: true,
+          canary_limit: wbCanaryLimit.value,
+          items: selected
+        },
+        timeoutMs: 120000
+      })
+      applyMovedCidUpdates(res.moved_cid_updates)
+      const doneSet = new Set(res.done_ids || [])
       wbItems.value = wbItems.value.filter((it) => !doneSet.has(it.fid))
       wbOriginalSnapshot.value = wbOriginalSnapshot.value.filter((it) => !doneSet.has(it.fid))
-      wbCanaryPausedCount.value = wbItems.value.filter((x) => x.selected).length
-      showToast(`第 1 批试跑完成（成功 ${res.succeeded} / 失败 ${res.failed}），核对后可继续执行余下 ${wbCanaryPausedCount.value} 项`)
-    } else if (res.failed > 0) {
+      wbErrors.value = res.errors || []
+      wbFailedIds.value = res.failed_ids || []
+      if (res.rollback_plan) wbRollbackPlan.value = res.rollback_plan
+      wbCanaryPausedCount.value = wbItems.value.filter((x) => x.selected && x.fid).length
+      wbCanaryHadFailed.value = (res.failed || 0) > 0
+      showToast(`第 1 批试跑完成（成功 ${res.succeeded} / 失败 ${res.failed}），核对后可继续余下 ${wbCanaryPausedCount.value} 项`)
+      return
+    }
+
+    // Client-side chunked loop (50 items per request) prevents 120s timeout and shows live progress.
+    const chunkSize = 50
+    let totalSucceeded = 0
+    let totalFailed = 0
+    const allErrors = []
+    const allFailedIds = []
+    for (let i = 0; i < selected.length; i += chunkSize) {
+      const chunk = selected.slice(i, i + chunkSize)
+      const res = await api('/api/v1/workbench/execute', {
+        method: 'POST',
+        body: {
+          source_cid: srcRoot,
+          output_cid: wbOutputCid.value,
+          canary: false,
+          items: chunk
+        },
+        timeoutMs: 120000
+      })
+      applyMovedCidUpdates(res.moved_cid_updates)
+      const doneSet = new Set(res.done_ids || [])
       wbItems.value = wbItems.value.filter((it) => !doneSet.has(it.fid))
       wbOriginalSnapshot.value = wbOriginalSnapshot.value.filter((it) => !doneSet.has(it.fid))
-      wbCanaryPausedCount.value = 0
-      showToast(`归档部分完成：成功 ${res.succeeded}，失败 ${res.failed}（已保留失败项以便重试）`)
+      totalSucceeded += res.succeeded || 0
+      totalFailed += res.failed || 0
+      if (res.errors?.length) allErrors.push(...res.errors)
+      if (res.failed_ids?.length) allFailedIds.push(...res.failed_ids)
+      if (res.rollback_plan) wbRollbackPlan.value = res.rollback_plan
+      wbExecProgress.value = { done: Math.min(i + chunk.length, selected.length), total: selected.length }
+    }
+    wbErrors.value = allErrors
+    wbFailedIds.value = allFailedIds
+    wbCanaryPausedCount.value = 0
+    wbCanaryHadFailed.value = false
+    if (totalFailed > 0) {
+      showToast(`归档部分完成：成功 ${totalSucceeded}，失败 ${totalFailed}（已标红失败项可直接重试）`)
     } else {
-      wbCanaryPausedCount.value = 0
-      showToast(`归档完成：成功 ${res.succeeded}，失败 ${res.failed}`)
-      await scanWorkbench()
+      showToast(`归档全部完成：共成功 ${totalSucceeded} 项`)
+      if (wbItems.value.length === 0) await scanWorkbench()
     }
   } catch (e) {
-    wbErrors.value = [e.message]
+    wbErrors.value = [...wbErrors.value, e.message]
     showToast(e.message)
-  } finally { wbExecuting.value = false }
+  } finally {
+    wbExecuting.value = false
+    wbExecProgress.value = { done: 0, total: 0 }
+  }
 }
 
 async function triggerCloudExtract(item, pwd = '') {
@@ -1001,68 +1111,124 @@ onUnmounted(() => {
 
         <!-- Interactive Organizer Workbench -->
         <template v-else>
-          <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3.5">
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div class="space-y-1">
-                <div class="flex gap-2">
-                  <input v-model="wbScanCid" placeholder="待整理源目录 CID（留空用根目录）" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                  <button class="shrink-0 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="openPicker(f => { wbScanCid = f.cid; wbScanName = f.name })">选源目录</button>
+          <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <!-- Human-Readable Directory Chips -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60">
+                <div class="min-w-0">
+                  <div class="text-[11px] text-slate-400">待整理源目录</div>
+                  <div class="text-xs font-semibold truncate">📁 {{ wbScanName || (wbScanCid ? `目录 #${wbScanCid}` : '根目录（默认）') }}</div>
                 </div>
-                <div v-if="wbScanName" class="text-[11px] text-slate-400 px-1">当前源目录：{{ wbScanName }}</div>
+                <button class="shrink-0 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="openPicker(f => { wbScanCid = f.cid; wbScanName = f.name })">选择目录</button>
               </div>
-              <div class="space-y-1">
-                <div class="flex gap-2">
-                  <input v-model="wbOutputCid" placeholder="目标成品库 CID（留空用默认成品库）" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                  <button class="shrink-0 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="openPicker(f => { wbOutputCid = f.cid; wbOutputName = f.name })">选成品库</button>
+              <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60">
+                <div class="min-w-0">
+                  <div class="text-[11px] text-slate-400">目标成品库（可选）</div>
+                  <div class="text-xs font-semibold truncate">📂 {{ wbOutputName || (wbOutputCid ? `目录 #${wbOutputCid}` : (rules?.default_output_root_cid ? `默认成品库 #${rules.default_output_root_cid}` : '在源目录下按预览结构整理')) }}</div>
                 </div>
-                <div v-if="wbOutputName" class="text-[11px] text-slate-400 px-1">目标成品库：{{ wbOutputName }}</div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button v-if="wbOutputCid" class="h-8 px-2 rounded-lg text-xs text-slate-400 hover:text-slate-600" title="清空成品库" @click="wbOutputCid = ''; wbOutputName = ''">清空</button>
+                  <button class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="openPicker(f => { wbOutputCid = f.cid; wbOutputName = f.name })">选成品库</button>
+                </div>
               </div>
             </div>
+
+            <!-- Primary Actions Row + Collapsible AI Plan Drawer -->
             <div class="flex items-center justify-between gap-2 flex-wrap">
-              <div class="flex items-center gap-1.5 flex-wrap text-xs">
-                <button :disabled="exportBusy" class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50" @click="export115Tree">{{ exportBusy ? '导出中...' : '导出加密树' }}</button>
-                <label class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center cursor-pointer">
-                  转码外部 .txt
-                  <input type="file" accept=".txt" class="hidden" @change="onUploadTxtEncode" />
-                </label>
-                <label class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center cursor-pointer">
-                  导入执行文件
-                  <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadPlanFile" />
-                </label>
-                <button class="h-9 px-3 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-300 font-semibold hover:bg-indigo-50 dark:hover:bg-indigo-950/40" @click="openGitPlanModal">从 Git 拉取</button>
+              <div class="flex items-center gap-2">
+                <button class="h-9 px-3 rounded-xl border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-50 dark:hover:bg-indigo-950/40" @click="aiMenuOpen = !aiMenuOpen">
+                  AI 外部方案 {{ aiMenuOpen ? '▴' : '▾' }}
+                </button>
+                <button class="text-[11px] text-slate-400 hover:text-slate-600" @click="showRawCidInput = !showRawCidInput">{{ showRawCidInput ? '收起手动 CID' : '手动填 CID' }}</button>
               </div>
               <div class="flex gap-2">
                 <button :disabled="wbScanning" class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50" @click="scanWorkbench">
                   {{ wbScanning ? '扫描中...' : '扫描预览' }}
                 </button>
-                <button :disabled="wbExecuting || !selectedWbCount" class="h-10 px-4 rounded-xl bg-accent text-white text-sm font-semibold hover:bg-accent-hover disabled:opacity-50" @click="confirmExecOpen = true">
-                  {{ wbExecuting ? '执行中...' : `执行安全归档 (${selectedWbCount})` }}
+                <button :disabled="wbExecuting || !selectedWbCount || wbCollisionCount > 0" class="h-10 px-4 rounded-xl bg-accent text-white text-sm font-semibold hover:bg-accent-hover disabled:opacity-50" @click="confirmExecOpen = true">
+                  {{ wbExecuting ? (wbExecProgress.total ? `执行中 ${wbExecProgress.done}/${wbExecProgress.total}` : '执行中...') : `执行安全归档 (${selectedWbCount})` }}
                 </button>
               </div>
             </div>
+
+            <!-- Optional Manual CID Input -->
+            <div v-if="showRawCidInput" class="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1">
+              <input v-model="wbScanCid" placeholder="手动输入源目录 CID（留空用根目录）" class="h-9 px-3 rounded-lg text-base md:text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" @input="wbScanName = ''" />
+              <input v-model="wbOutputCid" placeholder="手动输入目标成品库 CID" class="h-9 px-3 rounded-lg text-base md:text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" @input="wbOutputName = ''" />
+            </div>
+
+            <!-- Collapsible AI Plan Tools -->
+            <div v-if="aiMenuOpen" class="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 flex-wrap text-xs">
+              <div class="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 h-9">
+                <span class="text-slate-400">深度</span>
+                <select v-model="exportDepth" class="bg-transparent font-semibold focus:outline-none">
+                  <option :value="1">1层</option>
+                  <option :value="2">2层</option>
+                  <option :value="3">3层</option>
+                  <option :value="4">4层</option>
+                  <option :value="5">5层</option>
+                </select>
+              </div>
+              <button :disabled="exportBusy" class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50" @click="export115Tree">{{ exportBusy ? '导出中...' : '导出脱敏目录清单' }}</button>
+              <label class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center cursor-pointer">
+                转码外部 .txt
+                <input type="file" accept=".txt" class="hidden" @change="onUploadTxtEncode" />
+              </label>
+              <label class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center cursor-pointer">
+                导入本地方案
+                <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadPlanFile" />
+              </label>
+              <button class="h-9 px-3 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700" @click="openGitPlanModal">从 Git 仓库拉取</button>
+            </div>
+          </div>
+
+          <!-- Plan Summary / Truncation / Unmatched Notices -->
+          <div v-if="wbPlanSummary" class="rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 px-4 py-2.5 text-xs text-indigo-800 dark:text-indigo-200">
+            <strong>方案说明：</strong>{{ wbPlanSummary }}
+          </div>
+          <div v-if="wbTruncateWarn" class="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+            <span>⚠️ {{ wbTruncateWarn }}</span>
+            <button class="shrink-0 font-semibold" @click="wbTruncateWarn = ''">知道了</button>
+          </div>
+          <div v-if="wbUnmatchedCount > 0" class="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+            有 <strong>{{ wbUnmatchedCount }}</strong> 项未在当前 115 源目录中找到，已自动跳过并禁止勾选；请确认上方「待整理源目录」是否与导出目录树时一致。
           </div>
 
           <!-- Dismissible Failure Details Card -->
           <div v-if="wbErrors.length" class="rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-4 space-y-2">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-bold text-rose-700 dark:text-rose-300">上次执行有 {{ wbErrors.length }} 项失败：</span>
-              <button class="text-xs text-rose-600 dark:text-rose-400 font-semibold" @click="wbErrors = []">关闭</button>
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <span class="text-xs font-bold text-rose-700 dark:text-rose-300">上次执行有 {{ wbErrors.length }} 条报错（已标红失败项）：</span>
+              <div class="flex items-center gap-2">
+                <button v-if="wbFailedIds.length" :disabled="wbExecuting" class="h-7 px-2.5 rounded-lg bg-rose-600 text-white text-xs font-semibold disabled:opacity-50" @click="executeWorkbench(false, true)">仅重试失败项</button>
+                <button class="text-xs text-rose-600 dark:text-rose-400 font-semibold" @click="wbErrors = []">关闭</button>
+              </div>
             </div>
             <ul class="text-xs text-rose-700 dark:text-rose-300 space-y-1 list-disc pl-4">
               <li v-for="(err, i) in wbErrors" :key="i" class="break-all">{{ err }}</li>
             </ul>
           </div>
 
-          <!-- Canary Resume Banner -->
-          <div v-if="wbCanaryPausedCount > 0" class="rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-4 flex items-center justify-between gap-3 flex-wrap text-xs text-emerald-800 dark:text-emerald-200">
-            <span>金丝雀第 1 批已完成，请检查 115 目录效果；确认无误后点击放行剩余 <strong>{{ wbCanaryPausedCount }}</strong> 项。</span>
-            <button :disabled="wbExecuting" class="h-9 px-4 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50" @click="executeWorkbench(false)">确认放行余下批次</button>
+          <!-- Trial Batch Resume / Rollback Banner -->
+          <div v-if="wbCanaryPausedCount > 0" class="rounded-2xl p-4 flex items-center justify-between gap-3 flex-wrap text-xs border"
+               :class="wbCanaryHadFailed ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200' : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'">
+            <span>
+              {{ wbCanaryHadFailed ? '第 1 批试跑存在部分失败，请先查看上方报错并检查 115 目录效果；' : '第 1 批试跑已顺利完成，请去 115 看一眼效果；' }}
+              确认没问题后可继续执行余下 <strong>{{ wbCanaryPausedCount }}</strong> 项。
+            </span>
+            <div class="flex items-center gap-2 flex-wrap">
+              <button v-if="wbRollbackPlan" class="h-9 px-3 rounded-xl border border-current/30 font-semibold" @click="downloadRollbackPlan">导出本批回滚方案</button>
+              <button :disabled="wbExecuting" class="h-9 px-4 rounded-xl text-white font-semibold disabled:opacity-50" :class="wbCanaryHadFailed ? 'bg-amber-600 hover:bg-amber-700' : 'bg-emerald-600 hover:bg-emerald-700'" @click="wbCanaryMode = false; confirmExecOpen = true">确认继续余下批次</button>
+            </div>
+          </div>
+          <div v-else-if="wbRollbackPlan" class="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <span>刚完成一批归档，如需撤回可导出回滚方案后重新导入恢复。</span>
+            <button class="shrink-0 h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 font-semibold hover:bg-white dark:hover:bg-slate-900" @click="downloadRollbackPlan">导出回滚方案</button>
           </div>
 
           <div v-if="!wbItems.length" class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center text-sm text-slate-400">
-            选择 115 目录后点击「扫描预览」，或通过「导入执行文件 / 从 Git 拉取」载入 AI 整理方案，即可在左右双栏树中对照与微调。
+            选好「待整理源目录」后点「扫描预览」即可直接整理；如需用外部 AI 规划目录，可展开「AI 外部方案」导出清单或拉取方案。
           </div>
-          <DualTreePreview v-else ref="dualTreeRef" :items="wbItems" :bundle-labels="BUNDLE_LABELS" :extracting-pickcode="extractingPickcode" @reset="resetWorkbenchPlan" @extract="triggerCloudExtract" @select-all="setAllWbSelected" />
+          <DualTreePreview v-else ref="dualTreeRef" :items="wbItems" :bundle-labels="BUNDLE_LABELS" :extracting-pickcode="extractingPickcode" :failed-ids="wbFailedIds" @reset="resetWorkbenchPlan" @extract="triggerCloudExtract" @select-all="setAllWbSelected" />
         </template>
       </main>
     </div>
@@ -1086,13 +1252,34 @@ onUnmounted(() => {
     <div v-if="confirmExecOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-sm p-4" @click.self="confirmExecOpen = false">
       <div class="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-2xl">
         <h3 class="font-bold text-base">确认执行安全归档？</h3>
-        <p class="text-sm text-slate-500 leading-relaxed">
-          即将对已勾选的 <strong>{{ selectedWbCount }}</strong> 项在 115 网盘执行分批归档（每批 ≤ 50 项，批间停顿防风控，目标成品库：{{ wbOutputName || wbOutputCid || rules?.default_output_root_cid || '原地重命名' }}）。
+        <div class="grid grid-cols-3 gap-2 text-center">
+          <div class="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+            <div class="text-base font-bold text-accent dark:text-blue-400">{{ wbExecStats.moveCount }}</div>
+            <div class="text-[11px] text-slate-500">移动文件</div>
+          </div>
+          <div class="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+            <div class="text-base font-bold">{{ wbExecStats.renameOnlyCount }}</div>
+            <div class="text-[11px] text-slate-500">仅改名</div>
+          </div>
+          <div class="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+            <div class="text-base font-bold">{{ wbExecStats.newDirCount }}</div>
+            <div class="text-[11px] text-slate-500">涉及子目录</div>
+          </div>
+        </div>
+        <p class="text-xs text-slate-500 leading-relaxed">
+          将对已勾选的 <strong>{{ selectedWbCount }}</strong> 项按每批 ≤ 50 项、批间 1.5 秒节流安全执行；目标位置：<strong>{{ wbOutputName || (wbOutputCid ? `目录 #${wbOutputCid}` : (rules?.default_output_root_cid ? `默认成品库 #${rules.default_output_root_cid}` : '在源目录下按预览结构整理')) }}</strong>。
         </p>
-        <label v-if="selectedWbCount > 50" class="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
-          <input type="checkbox" v-model="wbCanaryMode" class="w-4 h-4 accent-blue-600" />
-          <span>金丝雀试跑：先执行第 1 批（前 50 项）确认无误再放行剩余</span>
-        </label>
+        <div v-if="selectedWbCount > 10" class="space-y-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 text-xs">
+          <label class="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input type="checkbox" v-model="wbCanaryMode" class="w-4 h-4 accent-blue-600" />
+            <span>分批试跑：先动前几项，你去 115 看一眼没问题再继续</span>
+          </label>
+          <div v-if="wbCanaryMode" class="flex items-center gap-2 pl-6">
+            <span class="text-slate-400">首批试跑数量：</span>
+            <button class="px-2 py-0.5 rounded-md border font-semibold" :class="wbCanaryLimit === 10 ? 'border-accent bg-accent text-white' : 'border-slate-300 dark:border-slate-600'" @click="wbCanaryLimit = 10">10 项</button>
+            <button class="px-2 py-0.5 rounded-md border font-semibold" :class="wbCanaryLimit === 50 ? 'border-accent bg-accent text-white' : 'border-slate-300 dark:border-slate-600'" @click="wbCanaryLimit = 50">50 项</button>
+          </div>
+        </div>
         <div class="flex justify-end gap-2">
           <button class="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-semibold" @click="confirmExecOpen = false">取消</button>
           <button class="h-9 px-4 rounded-lg bg-accent text-white text-sm font-semibold hover:bg-accent-hover" @click="executeWorkbench(wbCanaryMode)">确认执行</button>
@@ -1120,6 +1307,10 @@ onUnmounted(() => {
           <h3 class="font-bold text-base">从 Git 仓库一键拉取执行方案</h3>
           <button class="text-xs text-slate-400 hover:text-slate-600" @click="gitModalOpen = false">关闭</button>
         </div>
+        <div class="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
+          <span class="truncate">匹配目标目录：<strong>{{ wbScanName || (wbScanCid ? `目录 #${wbScanCid}` : '根目录（默认）') }}</strong></span>
+          <span v-if="gitPlanCfg.has_token" class="shrink-0 px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 text-[10px] font-semibold">Token 已保存</span>
+        </div>
         <div class="space-y-2.5">
           <input v-model="gitPlanCfg.repo" placeholder="仓库名，如 zaiwuli/loom-plans" class="w-full h-10 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
           <div class="flex gap-2">
@@ -1127,7 +1318,7 @@ onUnmounted(() => {
             <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录 (plans)" class="flex-1 min-w-0 h-10 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
             <button :disabled="gitLoading" class="shrink-0 h-10 px-3 rounded-lg bg-accent text-white text-xs font-semibold disabled:opacity-50" @click="saveGitPlanCfg">保存并刷新</button>
           </div>
-          <input v-model="gitPlanCfg.token" type="password" placeholder="私有库只读 Token（公开库留空，加密存储）" class="w-full h-10 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+          <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空保持不变，输入则覆盖）' : '私有库只读 Token（公开库留空，加密存储）'" class="w-full h-10 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
         </div>
         <div class="border-t border-slate-200 dark:border-slate-800 pt-3 max-h-60 overflow-y-auto space-y-1.5">
           <div v-if="gitLoading" class="py-6 text-center text-xs text-slate-400">正在读取仓库方案列表...</div>
