@@ -83,11 +83,7 @@ func checkCloudSplitVolume(name string, siblings []string) (bool, string) {
 }
 
 func (s *Server) cacheDir() string {
-	base := strings.TrimSpace(s.cfg.DataDir)
-	if base == "" {
-		base = "/data"
-	}
-	return filepath.Join(base, "cache")
+	return s.effectiveWorkCacheDir(context.Background())
 }
 
 func detectSevenZipBin() string {
@@ -181,10 +177,20 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 
 	go func(taskID int64, pickcode, fileName, explicitPwd, sevenBin string) {
 		defer func() { _ = recover() }()
+		s.localExtractMu.Lock()
+		defer s.localExtractMu.Unlock()
 		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
 
-		tmpDir := filepath.Join(s.cacheDir(), fmt.Sprintf("extract-%d", time.Now().UnixNano()))
+		cacheRoot := s.effectiveWorkCacheDir(bgCtx)
+		if err := s.checkStagingFreeSpace(bgCtx, cacheRoot); err != nil {
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			s.store.AppendLog(bgCtx, "extract", "error", err.Error())
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: err.Error()})
+			return
+		}
+
+		tmpDir := filepath.Join(cacheRoot, fmt.Sprintf("extract-%d", time.Now().UnixNano()))
 		_ = os.MkdirAll(tmpDir, 0o755)
 		// Immediately purge downloaded temp archive & staging directory when finished!
 		defer os.RemoveAll(tmpDir)
@@ -244,7 +250,7 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		pwds = append(pwds, unpackCfg.Passwords...)
 
 		today := time.Now().Format("2006-01-02")
-		baseOut := filepath.Join(s.cfg.DataDir, "extracted")
+		baseOut := s.effectiveLocalExtractBaseDir(bgCtx)
 		if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
 			baseOut = filepath.Join(baseOut, today)
 		}
