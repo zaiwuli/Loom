@@ -3,8 +3,9 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { api } from './api/client'
 import FolderPickerModal from './components/FolderPickerModal.vue'
 import DualTreePreview from './components/DualTreePreview.vue'
+import PluginFormsExtra from './components/PluginFormsExtra.vue'
 
-const TAB_TITLES = { tasks: '任务中心', workbench: '整理工作台', plugins: '插件中心', logs: '运行日志' }
+const TAB_TITLES = { tasks: '任务中心', import: '离线导入', workbench: '整理工作台', plugins: '插件中心', logs: '运行日志' }
 const CATEGORY_LABELS = { storage: '存储与连接', ingest: '采集与解压', archive: '整理与归档', notify: '通知与接入' }
 const STATUS_LABELS = { queued: '排队中', running: '进行中', paused: '待处理', done: '已完成', failed: '失败', canceled: '已取消' }
 const BUNDLE_LABELS = {
@@ -41,6 +42,15 @@ const magnetText = ref('')
 const magnetTargetCid = ref('')
 const magnetTargetName = ref('')
 const submittingMagnet = ref(false)
+const importDropOver = ref(false)
+const importFileName = ref('')
+const importAutoExtract = ref(true)
+const taskKindFilter = ref('') // '' | extract | offline
+const taskStatFilter = ref('') // '' | active | attention | failed | completed
+const taskQuery = ref('')
+const taskPage = ref(1)
+const taskPageSize = ref(20)
+const confirmClearTasksOpen = ref(false)
 const busyTaskIds = ref({})
 const unpackForm = ref({ split_photo_set: false, keep_original_archive: true, passwords: [] })
 const passwordLines = ref('')
@@ -181,7 +191,7 @@ function syncFromHash() {
       return
     }
   }
-  const tm = h.match(/^#(tasks|workbench|plugins|logs)$/i)
+  const tm = h.match(/^#(tasks|import|workbench|plugins|logs)$/i)
   if (tm) {
     tab.value = tm[1].toLowerCase()
     activePlugin.value = null
@@ -208,6 +218,120 @@ const filteredLogs = computed(() => {
     return (l.message || '').toLowerCase().includes(q) || (l.topic || '').toLowerCase().includes(q)
   })
 })
+
+const taskStats = computed(() => {
+  let active = 0, attention = 0, failed = 0, completed = 0
+  for (const t of tasks.value) {
+    if (t.status === 'running' || t.status === 'queued') active++
+    else if (t.status === 'paused') attention++
+    else if (t.status === 'failed') failed++
+    else if (t.status === 'done') completed++
+  }
+  return { active, attention, failed, completed }
+})
+
+const filteredTasks = computed(() => {
+  const q = taskQuery.value.trim().toLowerCase()
+  return tasks.value.filter((t) => {
+    if (taskKindFilter.value === 'extract' && t.kind !== 'extract') return false
+    if (taskKindFilter.value === 'offline' && t.kind === 'extract') return false
+    if (taskStatFilter.value === 'active' && t.status !== 'running' && t.status !== 'queued') return false
+    if (taskStatFilter.value === 'attention' && t.status !== 'paused') return false
+    if (taskStatFilter.value === 'failed' && t.status !== 'failed') return false
+    if (taskStatFilter.value === 'completed' && t.status !== 'done') return false
+    if (q) {
+      const hit = (t.title || '').toLowerCase().includes(q) || (t.detail || '').toLowerCase().includes(q)
+      if (!hit) return false
+    }
+    return true
+  })
+})
+
+const taskTotalPages = computed(() => Math.max(1, Math.ceil(filteredTasks.value.length / (Number(taskPageSize.value) || 20))))
+const pagedTasks = computed(() => {
+  const size = Number(taskPageSize.value) || 20
+  const page = Math.min(Math.max(1, taskPage.value), taskTotalPages.value)
+  return filteredTasks.value.slice((page - 1) * size, page * size)
+})
+
+function setTaskStatFilter(val) {
+  taskStatFilter.value = taskStatFilter.value === val ? '' : val
+  taskPage.value = 1
+}
+
+function formatTimeShort(ts) {
+  if (!ts) return '--'
+  const d = new Date(ts * 1000)
+  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+async function retryAllFailedTasks() {
+  try {
+    const res = await api('/api/v1/tasks/retry-failed', { method: 'POST', timeoutMs: 60000 })
+    showToast(`重试完成：重新提交 ${res.retried || 0} 条，仍失败 ${res.failed || 0} 条`)
+    await refreshTasks()
+  } catch (e) { showToast(e.message) }
+}
+
+async function clearTasks(scope) {
+  confirmClearTasksOpen.value = false
+  try {
+    const res = await api('/api/v1/tasks/clear', { method: 'POST', body: { scope } })
+    showToast(`已清理 ${res.deleted || 0} 条任务记录`)
+    await refreshTasks()
+  } catch (e) { showToast(e.message) }
+}
+
+async function clearServerLogs() {
+  try {
+    await api('/api/v1/logs/clear', { method: 'POST' })
+    logs.value = []
+    showToast('已清空运行日志')
+  } catch (e) { showToast(e.message) }
+}
+
+async function handleImportFile(file) {
+  if (!file) return
+  const lower = file.name.toLowerCase()
+  importFileName.value = file.name
+  try {
+    if (lower.endsWith('.torrent')) {
+      const fd = new FormData()
+      fd.append('file', file)
+      const resp = await fetch('/api/v1/tasks/torrent', { method: 'POST', body: fd })
+      const data = await resp.json()
+      if (!resp.ok) throw new Error(data.error || '解析种子失败')
+      magnetText.value = magnetText.value.trim() ? `${magnetText.value.trim()}\n${data.magnet}` : data.magnet
+      showToast(`种子已转为磁链：${data.name || data.info_hash}`)
+    } else {
+      const txt = await file.text()
+      magnetText.value = magnetText.value.trim() ? `${magnetText.value.trim()}\n${txt.trim()}` : txt.trim()
+      showToast(`已载入文本文件：${file.name}`)
+    }
+  } catch (e) {
+    showToast(e.message)
+  }
+}
+
+function onImportFileChange(ev) {
+  const f = ev.target.files?.[0]
+  ev.target.value = ''
+  if (f) handleImportFile(f)
+}
+
+function onImportDrop(ev) {
+  importDropOver.value = false
+  const f = ev.dataTransfer?.files?.[0]
+  if (f) handleImportFile(f)
+}
+
+async function saveRulesPayload(nextRules, okMsg = '规则已保存') {
+  try {
+    const res = await api('/api/v1/rules', { method: 'PUT', body: nextRules })
+    rules.value = res.rules || nextRules
+    showToast(okMsg)
+  } catch (e) { showToast(e.message) }
+}
 
 const selectedWbCount = computed(() => wbItems.value.filter((x) => x.selected && x.fid).length)
 const wbUnmatchedCount = computed(() => wbItems.value.filter((x) => !x.fid).length)
@@ -324,8 +448,10 @@ async function submitMagnets() {
       body: { text: magnetText.value, target_cid: magnetTargetCid.value }
     })
     magnetText.value = ''
+    importFileName.value = ''
     showToast(`已导入 ${res.created} 条（提交 115：${res.submitted}，去重跳过：${res.skipped}）`)
     await refreshTasks()
+    if (tab.value === 'import') switchTab('tasks')
   } catch (e) {
     showToast(e.message)
   } finally {
@@ -737,6 +863,7 @@ function onKeydown(e) {
   if (e.key === 'Escape') {
     if (pwdModalItem.value) { pwdModalItem.value = null; return }
     if (gitModalOpen.value) { gitModalOpen.value = false; return }
+    if (confirmClearTasksOpen.value) { confirmClearTasksOpen.value = false; return }
     if (confirmExecOpen.value) { confirmExecOpen.value = false; return }
     if (activePlugin.value && !pickerOpen.value) closePlugin()
   }
@@ -784,6 +911,7 @@ onUnmounted(() => {
         <div class="px-3 pt-1 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">工作台</div>
         <button v-for="item in [
           { id: 'tasks', label: '任务中心' },
+          { id: 'import', label: '离线导入' },
           { id: 'workbench', label: '整理工作台' },
           { id: 'plugins', label: '插件中心' },
           { id: 'logs', label: '运行日志' }
@@ -817,6 +945,7 @@ onUnmounted(() => {
             <span class="w-1.5 h-1.5 rounded-full" :class="sseStatus === 'connected' ? 'bg-emerald-500' : 'bg-amber-400 animate-pulse'"></span>
             {{ sseStatus === 'connected' ? '实时' : '重连中' }}
           </span>
+          <button v-if="!activePlugin && tab !== 'import'" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-accent text-white hover:bg-accent-hover shadow-sm" @click="switchTab('import')">+ 新建离线</button>
           <button class="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800" @click="toggleTheme">
             {{ theme === 'dark' ? '浅色' : '深色' }}
           </button>
@@ -980,6 +1109,19 @@ onUnmounted(() => {
               <input v-model="rx.pattern" placeholder="Go 正则表达式" class="w-full h-10 px-3 rounded-lg font-mono text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
             </div>
           </div>
+
+          <div v-else class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
+            <PluginFormsExtra
+              :plugin-id="activePlugin.id"
+              :rules="rules"
+              :git-plan-cfg="gitPlanCfg"
+              @open-picker="openPicker"
+              @save-rules="saveRulesPayload"
+              @save-git="saveGitPlanCfg"
+              @toast="showToast"
+              @jump-workbench="closePlugin(); switchTab('workbench'); aiMenuOpen = true"
+            />
+          </div>
         </main>
       </div>
 
@@ -994,7 +1136,8 @@ onUnmounted(() => {
                 { k: 'core', l: '常用必配' },
                 { k: 'storage', l: '存储与连接' },
                 { k: 'ingest', l: '采集与解压' },
-                { k: 'archive', l: '整理与归档' }
+                { k: 'archive', l: '整理与归档' },
+                { k: 'notify', l: '通知与接入' }
               ]" :key="f.k"
                 class="h-8 px-3.5 rounded-full text-xs font-semibold border transition"
                 :class="pluginFilter === f.k ? 'bg-accent border-accent text-white' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'"
@@ -1045,7 +1188,7 @@ onUnmounted(() => {
             <div class="flex items-center gap-2 w-full sm:w-auto">
               <input v-model="logQuery" placeholder="筛选日志关键词..." class="flex-1 min-w-0 sm:w-52 h-9 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900" />
               <button class="shrink-0 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold" @click="refreshLogs">刷新</button>
-              <button class="shrink-0 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold" @click="logs = []">清屏</button>
+              <button class="shrink-0 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold" @click="clearServerLogs">清空日志</button>
             </div>
           </div>
           <div class="rounded-2xl bg-slate-950 text-slate-200 p-4 font-mono text-xs space-y-1.5 max-h-[70vh] overflow-y-auto">
@@ -1058,53 +1201,198 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <!-- Task Center -->
+        <!-- Ark-Style Task Center -->
         <template v-else-if="tab === 'tasks'">
-          <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3.5">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
-              <h2 class="font-bold text-sm">导入磁链 / 下载链接（自动按 InfoHash 去重）</h2>
-              <div class="flex items-center gap-2 w-full sm:w-auto">
-                <input v-model="magnetTargetCid" :placeholder="magnetTargetName ? `${magnetTargetName} (${magnetTargetCid})` : '目标目录 CID（留空用根目录）'" class="flex-1 min-w-0 sm:w-56 sm:flex-none h-10 px-3 rounded-lg text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                <button class="shrink-0 h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="openPicker(f => { magnetTargetCid = f.cid; magnetTargetName = f.name })">选目录</button>
-              </div>
+          <!-- Sub-tabs & Quick Actions -->
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 gap-1 text-xs">
+              <button v-for="k in [
+                { v: '', l: '全部任务' },
+                { v: 'extract', l: '解压任务' },
+                { v: 'offline', l: '离线任务' }
+              ]" :key="k.v"
+                class="h-8 px-3.5 rounded-lg font-semibold transition"
+                :class="taskKindFilter === k.v ? 'bg-white dark:bg-slate-900 text-accent dark:text-blue-400 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'"
+                @click="taskKindFilter = k.v; taskPage = 1">{{ k.l }}</button>
             </div>
-            <textarea v-model="magnetText" rows="3" placeholder="粘贴一条或多条 magnet:? / ed2k:// / http(s):// 链接（支持整段文本自动提取）" class="w-full p-3 rounded-xl text-base md:text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 outline-none focus:border-accent"></textarea>
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs text-slate-400">支持批量粘贴，重复磁链自动跳过</span>
-              <button :disabled="submittingMagnet || !magnetText.trim()" class="h-10 px-4 rounded-xl bg-accent text-white text-sm font-semibold hover:bg-accent-hover disabled:opacity-50" @click="submitMagnets">
-                {{ submittingMagnet ? '提交中...' : '提交离线任务' }}
-              </button>
+            <div class="flex items-center gap-2">
+              <button class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="switchTab('workbench'); scanWorkbench()">扫描云目录</button>
+              <button class="h-9 px-3.5 rounded-xl bg-accent text-white text-xs font-semibold hover:bg-accent-hover" @click="switchTab('import')">+ 离线导入</button>
             </div>
           </div>
 
+          <!-- 4 Clickable KPI Stat Tiles -->
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <button v-for="tile in [
+              { k: 'active', label: '进行中', val: taskStats.active, ring: 'border-blue-500 bg-blue-50/60 dark:bg-blue-950/30', num: 'text-blue-600 dark:text-blue-400' },
+              { k: 'attention', label: '待处理 / 暂停', val: taskStats.attention, ring: 'border-amber-500 bg-amber-50/60 dark:bg-amber-950/30', num: 'text-amber-600 dark:text-amber-400' },
+              { k: 'failed', label: '处理失败', val: taskStats.failed, ring: 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30', num: 'text-rose-600 dark:text-rose-400' },
+              { k: 'completed', label: '已完成', val: taskStats.completed, ring: 'border-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/30', num: 'text-emerald-600 dark:text-emerald-400' }
+            ]" :key="tile.k"
+              class="rounded-2xl p-4 border text-left transition flex items-center justify-between"
+              :class="taskStatFilter === tile.k ? tile.ring : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'"
+              @click="setTaskStatFilter(tile.k)">
+              <div>
+                <div class="text-xs text-slate-500 font-medium">{{ tile.label }}</div>
+                <div class="text-2xl font-bold mt-1 font-mono" :class="tile.num">{{ tile.val }}</div>
+              </div>
+              <span v-if="taskStatFilter === tile.k" class="text-[11px] font-semibold text-slate-500">已筛选</span>
+            </button>
+          </div>
+
+          <!-- Precision Task Table & Mobile List -->
           <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-            <div class="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <span class="font-bold text-sm">任务队列 ({{ tasks.length }})</span>
-              <button class="text-xs font-semibold text-accent dark:text-blue-400 hover:underline" @click="refreshTasks">刷新</button>
+            <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-2 flex-1 min-w-[200px]">
+                <input v-model="taskQuery" placeholder="搜索文件名或任务名称..." class="flex-1 min-w-0 max-w-xs h-9 px-3 rounded-lg text-base md:text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" @input="taskPage = 1" />
+                <select v-model="taskStatFilter" class="h-9 px-2.5 rounded-lg text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" @change="taskPage = 1">
+                  <option value="">全部状态</option>
+                  <option value="active">进行中</option>
+                  <option value="attention">待处理 / 暂停</option>
+                  <option value="failed">处理失败</option>
+                  <option value="completed">已完成</option>
+                </select>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap text-xs">
+                <button class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="retryAllFailedTasks">重试失败项</button>
+                <button class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="clearTasks('terminal')">清空已结束</button>
+                <button class="h-8 px-2.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/40" @click="confirmClearTasksOpen = true">清空全部</button>
+                <select v-model.number="taskPageSize" class="h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" @change="taskPage = 1">
+                  <option :value="20">20 条/页</option>
+                  <option :value="50">50 条/页</option>
+                  <option :value="100">100 条/页</option>
+                </select>
+                <button class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold text-accent dark:text-blue-400" @click="refreshTasks">刷新</button>
+              </div>
             </div>
-            <div v-if="!tasks.length" class="p-10 text-center text-sm text-slate-400">暂无任务，在上方粘贴磁链即可开始</div>
-            <div v-else class="divide-y divide-slate-100 dark:divide-slate-800">
-              <div v-for="t in tasks" :key="t.id" class="px-4 sm:px-5 py-3.5 flex items-start sm:items-center justify-between gap-3 flex-wrap">
-                <div class="min-w-0 flex-1 space-y-1">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0"
-                          :class="{
-                            'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300': t.status === 'running' || t.status === 'queued',
-                            'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300': t.status === 'paused',
-                            'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300': t.status === 'done',
-                            'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300': t.status === 'failed',
-                            'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400': t.status === 'canceled'
-                          }">{{ STATUS_LABELS[t.status] || t.status }}</span>
-                    <span class="font-semibold text-sm break-all">{{ t.title }}</span>
-                  </div>
-                  <div class="text-xs text-slate-500 break-all">{{ t.detail }}</div>
+
+            <div v-if="!pagedTasks.length" class="p-12 text-center space-y-2">
+              <div class="text-sm font-semibold text-slate-500">暂无匹配的任务记录</div>
+              <div class="text-xs text-slate-400">可在「离线导入」粘贴磁链或拖放 .torrent 种子提交任务</div>
+            </div>
+
+            <!-- Desktop Precision Table -->
+            <div v-else class="hidden md:block overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-slate-100 dark:border-slate-800 text-[11px] font-semibold uppercase text-slate-400 bg-slate-50/70 dark:bg-slate-950/40">
+                    <th class="py-2.5 px-4">任务名称</th>
+                    <th class="py-2.5 px-3 w-28">状态</th>
+                    <th class="py-2.5 px-3 w-36">更新时间</th>
+                    <th class="py-2.5 px-4 text-right w-44">操作</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  <tr v-for="t in pagedTasks" :key="t.id" class="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                    <td class="py-3 px-4 max-w-md">
+                      <div class="font-semibold text-sm text-slate-800 dark:text-slate-100 truncate" :title="t.title">{{ t.title }}</div>
+                      <div class="text-[11px] text-slate-400 truncate mt-0.5" :title="t.detail">{{ t.detail }}</div>
+                    </td>
+                    <td class="py-3 px-3">
+                      <span class="inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold"
+                            :class="{
+                              'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300': t.status === 'running' || t.status === 'queued',
+                              'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300': t.status === 'paused',
+                              'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300': t.status === 'done',
+                              'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300': t.status === 'failed',
+                              'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400': t.status === 'canceled'
+                            }">{{ STATUS_LABELS[t.status] || t.status }}</span>
+                    </td>
+                    <td class="py-3 px-3 font-mono text-slate-400">{{ formatTimeShort(t.updated_at || t.created_at) }}</td>
+                    <td class="py-3 px-4 text-right">
+                      <div class="inline-flex items-center gap-1.5">
+                        <button v-if="t.status === 'done'" class="h-7 px-2.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700" @click="jumpToWorkbench(t.target_cid)">去整理 →</button>
+                        <button v-if="t.status === 'paused' || t.status === 'failed'" :disabled="!!busyTaskIds[t.id]" class="h-7 px-2.5 rounded-lg bg-accent text-white font-semibold hover:bg-accent-hover disabled:opacity-50" @click="resumeTask(t.id)">续跑</button>
+                        <button v-if="t.status !== 'canceled' && t.status !== 'done'" :disabled="!!busyTaskIds[t.id]" class="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold disabled:opacity-50" @click="cancelTask(t.id)">取消</button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Mobile Compact Card List -->
+            <div v-if="pagedTasks.length" class="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+              <div v-for="t in pagedTasks" :key="t.id" class="px-4 py-3.5 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold"
+                        :class="{
+                          'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300': t.status === 'running' || t.status === 'queued',
+                          'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300': t.status === 'paused',
+                          'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300': t.status === 'done',
+                          'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300': t.status === 'failed',
+                          'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400': t.status === 'canceled'
+                        }">{{ STATUS_LABELS[t.status] || t.status }}</span>
+                  <span class="text-[11px] font-mono text-slate-400">{{ formatTimeShort(t.updated_at || t.created_at) }}</span>
                 </div>
-                <div class="flex items-center gap-2 shrink-0">
-                  <button v-if="t.status === 'done'" class="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700" @click="jumpToWorkbench(t.target_cid)">去整理 →</button>
-                  <button v-if="t.status === 'paused' || t.status === 'failed'" :disabled="!!busyTaskIds[t.id]" class="h-8 px-3 rounded-lg bg-accent text-white text-xs font-semibold hover:bg-accent-hover disabled:opacity-50" @click="resumeTask(t.id)">续跑</button>
-                  <button v-if="t.status !== 'canceled' && t.status !== 'done'" :disabled="!!busyTaskIds[t.id]" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50" @click="cancelTask(t.id)">取消</button>
+                <div class="font-semibold text-sm break-all">{{ t.title }}</div>
+                <div class="text-xs text-slate-500 break-all">{{ t.detail }}</div>
+                <div class="flex items-center gap-2 pt-1">
+                  <button v-if="t.status === 'done'" class="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold" @click="jumpToWorkbench(t.target_cid)">去整理 →</button>
+                  <button v-if="t.status === 'paused' || t.status === 'failed'" :disabled="!!busyTaskIds[t.id]" class="h-8 px-3 rounded-lg bg-accent text-white text-xs font-semibold disabled:opacity-50" @click="resumeTask(t.id)">续跑</button>
+                  <button v-if="t.status !== 'canceled' && t.status !== 'done'" :disabled="!!busyTaskIds[t.id]" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 disabled:opacity-50" @click="cancelTask(t.id)">取消</button>
                 </div>
               </div>
+            </div>
+
+            <!-- Pagination Footer -->
+            <div class="px-4 py-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500">
+              <span>共 {{ filteredTasks.length }} 条</span>
+              <div class="flex items-center gap-2">
+                <button :disabled="taskPage <= 1" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold disabled:opacity-40" @click="taskPage--">上一页</button>
+                <span class="font-mono">{{ taskPage }} / {{ taskTotalPages }}</span>
+                <button :disabled="taskPage >= taskTotalPages" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold disabled:opacity-40" @click="taskPage++">下一页</button>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- Ark-Style Unified Single-Card Offline Import -->
+        <template v-else-if="tab === 'import'">
+          <div class="rounded-2xl bg-white dark:bg-slate-900 border transition overflow-hidden"
+               :class="importDropOver ? 'border-accent ring-2 ring-accent/30' : 'border-slate-200 dark:border-slate-800'"
+               @dragover.prevent="importDropOver = true"
+               @dragleave="importDropOver = false"
+               @drop.prevent="onImportDrop">
+            <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
+              <h2 class="font-bold text-base">离线下载导入</h2>
+              <span class="text-xs text-slate-400">直接粘贴链接，或拖放 / 上传 .torrent 种子与 .txt 文本</span>
+            </div>
+            <div class="p-5 space-y-4">
+              <div class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60">
+                <div class="min-w-0">
+                  <div class="text-[11px] text-slate-400">115 离线保存目录</div>
+                  <div class="text-xs font-semibold truncate">📁 {{ magnetTargetName || (magnetTargetCid ? `目录 #${magnetTargetCid}` : '根目录（默认）') }}</div>
+                </div>
+                <button class="shrink-0 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800" @click="openPicker(f => { magnetTargetCid = f.cid; magnetTargetName = f.name })">选择目录</button>
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300">磁力链接 / 电驴链接 / HTTP / FTP（支持直接拖放 .torrent 种子到此区域）</label>
+                <textarea v-model="magnetText" rows="7" placeholder="每行一条链接，自动按 InfoHash 去重并按 10 条/批安全提交 115 离线" class="w-full p-3.5 rounded-xl text-base md:text-sm font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 outline-none focus:border-accent"></textarea>
+              </div>
+
+              <div class="flex items-center justify-between gap-3 flex-wrap">
+                <div class="flex items-center gap-2.5 flex-wrap">
+                  <label class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800">
+                    上传种子 / 文本
+                    <input type="file" accept=".torrent,.txt" class="hidden" @change="onImportFileChange" />
+                  </label>
+                  <span v-if="importFileName" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-950/40 text-xs text-accent dark:text-blue-300 font-medium">
+                    <span>{{ importFileName }}</span>
+                    <button class="font-bold hover:text-rose-500" @click="importFileName = ''">×</button>
+                  </span>
+                  <label class="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <input type="checkbox" v-model="importAutoExtract" class="w-4 h-4 accent-blue-600" />
+                    <span>完成后自动识别压缩包</span>
+                  </label>
+                </div>
+                <button :disabled="submittingMagnet || !magnetText.trim()" class="h-10 px-5 rounded-xl bg-accent text-white text-sm font-semibold hover:bg-accent-hover disabled:opacity-50" @click="submitMagnets">
+                  {{ submittingMagnet ? '提交中...' : '提交离线任务' }}
+                </button>
+              </div>
+
+              <p class="text-xs text-slate-400">种子文件将在本机解析为标准磁链后提交，不上传原种子文件（上限 2 MiB）。提交后可随时在「任务中心」追踪进度。</p>
             </div>
           </div>
         </template>
@@ -1234,9 +1522,10 @@ onUnmounted(() => {
     </div>
 
     <!-- Mobile PWA Bottom Navigation -->
-    <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 pb-[env(safe-area-inset-bottom)]">
+    <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 pb-[env(safe-area-inset-bottom)]">
       <button v-for="m in [
         { id: 'tasks', label: '任务' },
+        { id: 'import', label: '导入' },
         { id: 'workbench', label: '整理' },
         { id: 'plugins', label: '插件' },
         { id: 'logs', label: '日志' }
@@ -1327,6 +1616,18 @@ onUnmounted(() => {
             <span class="text-xs font-mono truncate">{{ f.name }}</span>
             <button :disabled="gitPulling" class="shrink-0 px-2.5 py-1 rounded-lg bg-accent text-white text-xs font-semibold disabled:opacity-50" @click="pullGitPlan(f.path)">{{ gitPulling ? '拉取中...' : '拉取预览' }}</button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Confirm Clear All Tasks Modal -->
+    <div v-if="confirmClearTasksOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-sm p-4" @click.self="confirmClearTasksOpen = false">
+      <div class="w-full max-w-xs rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-2xl">
+        <h3 class="font-bold text-base">确认清空全部任务？</h3>
+        <p class="text-xs text-slate-500 leading-relaxed">仅清空 Loom 本地的任务列表记录，不会删除 115 网盘里已经下载好的文件。</p>
+        <div class="flex justify-end gap-2">
+          <button class="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold" @click="confirmClearTasksOpen = false">取消</button>
+          <button class="h-9 px-4 rounded-lg bg-rose-600 text-white text-xs font-semibold" @click="clearTasks('all')">确认清空</button>
         </div>
       </div>
     </div>
