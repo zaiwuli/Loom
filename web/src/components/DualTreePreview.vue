@@ -31,6 +31,16 @@ const newFolderInput = ref('')
 const showNewFolderBox = ref(false)
 const undoStack = ref([])
 const confirmResetOpen = ref(false)
+function onResetKeydown(e) {
+  if (e.key === 'Escape' && confirmResetOpen.value) {
+    e.stopImmediatePropagation()
+    confirmResetOpen.value = false
+  }
+}
+watch(confirmResetOpen, (v) => {
+  if (v) window.addEventListener('keydown', onResetKeydown, true)
+  else window.removeEventListener('keydown', onResetKeydown, true)
+})
 const showBatchBar = ref(false)
 const batchDirInput = ref('')
 const batchYMInput = ref('')

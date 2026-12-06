@@ -37,7 +37,8 @@ const pluginQuery = ref('')
 const showUpcomingPlugins = ref(false)
 const activePlugin = ref(null)
 const rules = ref(null)
-const p115Form = ref({ cookie: '', has_cookie: false, cloud_root_cid: '', scan_depth: 3 })
+const p115Form = ref({ cookie: '', has_cookie: false, cloud_root_cid: '', cloud_root_name: '', offline_cid: '', offline_name: '', scan_depth: 3 })
+const localMediaRoot = ref('/media')
 const ocrForm = ref({ enabled: false, endpoint: 'http://loom-ocr:8080' })
 const ocrPingStatus = ref('')
 const previewInput = ref('')
@@ -179,7 +180,7 @@ async function loadAll(includeLogs = true) {
   }
   if (results[3].status === 'fulfilled') {
     const p115 = results[3].value
-    p115Form.value = { cookie: '', has_cookie: !!p115.has_cookie, cloud_root_cid: p115.cloud_root_cid || '', scan_depth: p115.scan_depth || 3 }
+    p115Form.value = { cookie: '', has_cookie: !!p115.has_cookie, cloud_root_cid: p115.cloud_root_cid || '', cloud_root_name: p115.cloud_root_name || '', offline_cid: p115.offline_cid || '', offline_name: p115.offline_name || '', scan_depth: p115.scan_depth || 3 }
     if (p115.offline_cid && !magnetTargetCid.value) { magnetTargetCid.value = p115.offline_cid; magnetTargetName.value = p115.offline_name || '离线下载' }
   }
   if (results[4].status === 'fulfilled') {
@@ -201,7 +202,7 @@ async function loadAll(includeLogs = true) {
     passwordLines.value = (unpackForm.value.passwords || []).join('\n')
     if (u.extract_output_cid && !wbScanCid.value) {
       wbScanCid.value = u.extract_output_cid
-      wbScanName.value = u.extract_output_name || '解压输出'
+      wbScanName.value = '解压输出'
     }
   }
   if (results[6].status === 'fulfilled') tasks.value = results[6].value.items || []
@@ -217,11 +218,13 @@ async function loadAll(includeLogs = true) {
 
 async function loadV2Meta() {
   try {
-    const [uRes, iRes, cRes] = await Promise.allSettled([
+    const [uRes, iRes, cRes, pRes] = await Promise.allSettled([
       api('/api/v1/workbench/undo-runs'),
       api('/api/v1/output-index/stats'),
-      api('/api/v1/maintenance/cache')
+      api('/api/v1/maintenance/cache'),
+      api('/api/v1/settings/paths')
     ])
+    if (pRes.status === 'fulfilled' && pRes.value?.local?.media_root) localMediaRoot.value = pRes.value.local.media_root
     if (uRes.status === 'fulfilled') undoRuns.value = uRes.value.items || []
     if (iRes.status === 'fulfilled') outputIdxStats.value = iRes.value
     if (cRes.status === 'fulfilled') cacheStatus.value = cRes.value
@@ -453,7 +456,22 @@ async function saveRulesPayload(nextRules, okMsg = '规则已保存') {
 }
 
 const initDirsBusy = ref(false)
-async function onPathsCenterSaved() {
+async function onPathsCenterSaved(savedPaths) {
+  if (savedPaths?.p115?.offline_cid) {
+    magnetTargetCid.value = savedPaths.p115.offline_cid
+    magnetTargetName.value = savedPaths.p115.offline_name || ''
+  }
+  if (savedPaths?.unpack?.extract_output_cid) {
+    wbScanCid.value = savedPaths.unpack.extract_output_cid
+    wbScanName.value = savedPaths.unpack.extract_output_name || ''
+  }
+  if (savedPaths?.archive?.default_output_root_cid) {
+    wbOutputCid.value = savedPaths.archive.default_output_root_cid
+    wbOutputName.value = ''
+  }
+  if (savedPaths?.local?.media_root) {
+    localMediaRoot.value = savedPaths.local.media_root
+  }
   await loadAll(false)
 }
 
@@ -759,7 +777,7 @@ function downloadTextFile(filename, content) {
 
 function downloadRollbackPlan() {
   if (!wbRollbackPlan.value) return
-  const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+  const ts = new Date().toISOString().replace(/[-:]/g, '').replace(/T/g, '').slice(0, 14)
   downloadTextFile(`rollback_${ts}.loom.plan`, wbRollbackPlan.value)
   showToast('已导出回滚方案，重新导入即可恢复本批文件')
 }
@@ -1106,6 +1124,7 @@ function onKeydown(e) {
     if (pwdModalItem.value) { pwdModalItem.value = null; return }
     if (gitModalOpen.value) { gitModalOpen.value = false; return }
     if (confirmClearTasksOpen.value) { confirmClearTasksOpen.value = false; return }
+    if (undoModalOpen.value) { undoModalOpen.value = false; return }
     if (confirmExecOpen.value) { confirmExecOpen.value = false; return }
     if (activePlugin.value && !pickerOpen.value) closePlugin()
   }
@@ -1901,6 +1920,7 @@ onUnmounted(() => {
           <ExtractCenterView
             :default-cloud-cid="p115Form.offline_cid || p115Form.cloud_root_cid || ''"
             :default-cloud-name="p115Form.offline_name || p115Form.cloud_root_name || ''"
+            :default-local-root="localMediaRoot"
             @open-picker="openPicker"
             @jump-tasks="switchTab('tasks')"
             @toast="showToast"
@@ -1909,7 +1929,7 @@ onUnmounted(() => {
       </main>
     </div>
 
-    <!-- Mobile PWA Bottom Navigation (5 Crisp SVG Icons) -->
+    <!-- Mobile PWA Bottom Navigation (6 Crisp SVG Icons) -->
     <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/92 backdrop-blur-lg border-t border-subtle grid grid-cols-6 pt-1.5 pb-[calc(0.4rem+env(safe-area-inset-bottom))]">
       <button v-for="m in [
         { id: 'tasks', label: '任务', icon: 'tasks' },
@@ -1922,7 +1942,7 @@ onUnmounted(() => {
         class="flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium transition"
         :class="tab === m.id && !activePlugin ? 'text-accent dark:text-blue-400 font-semibold' : 'text-ink-muted'"
         @click="switchTab(m.id)">
-        <span class="px-3 py-0.5 rounded-full" :class="tab === m.id && !activePlugin ? 'bg-accent/12' : ''">
+        <span class="px-2 py-0.5 rounded-full" :class="tab === m.id && !activePlugin ? 'bg-accent/12' : ''">
           <PluginIcon :icon="m.icon" class="w-4 h-4" />
         </span>
         <span>{{ m.label }}</span>
@@ -1973,7 +1993,7 @@ onUnmounted(() => {
             <span>确认将 <strong>{{ wbExecStats.trashCount }}</strong> 个广告/垃圾文件直接移入 115 回收站（同时加入 SHA1 黑名单，不进入回滚方案）</span>
           </label>
         </div>
-        <div class="px-6 py-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
+        <div class="px-6 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
           <button class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmExecOpen = false">取消</button>
           <button :disabled="wbExecStats.trashCount > 0 && !wbConfirmTrash" class="h-9 px-5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm shadow-blue-500/20 disabled:opacity-45 transition" @click="executeWorkbench(wbCanaryMode)">确认执行</button>
         </div>
@@ -1996,7 +2016,7 @@ onUnmounted(() => {
             <input v-model="pwdModalInput" type="text" placeholder="请输入压缩包密码，按回车直接重试" class="w-full h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent text-ink" @keyup.enter="triggerCloudExtract(pwdModalItem, pwdModalInput)" />
           </div>
         </div>
-        <div class="px-6 py-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
+        <div class="px-6 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
           <button class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="pwdModalItem = null">取消</button>
           <button class="h-9 px-5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm shadow-blue-500/20 transition" @click="triggerCloudExtract(pwdModalItem, pwdModalInput)">重试云解压</button>
         </div>
@@ -2054,7 +2074,7 @@ onUnmounted(() => {
         <div class="p-6">
           <p class="text-sm text-ink-secondary leading-relaxed">仅清空 Loom 本地的任务列表记录，不会删除 115 网盘或 NAS 本地硬盘中的任何文件。</p>
         </div>
-        <div class="px-6 py-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
+        <div class="px-6 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
           <button class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmClearTasksOpen = false">取消</button>
           <button class="h-9 px-5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition" @click="clearTasks('all')">确认清空</button>
         </div>
