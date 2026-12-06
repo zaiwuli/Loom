@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -264,6 +265,11 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "当前任务状态不允许取消"})
 		return
 	}
+	if fn, loaded := s.taskCancels.LoadAndDelete(id); loaded {
+		if cancelFn, ok := fn.(context.CancelFunc); ok {
+			cancelFn()
+		}
+	}
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: fmt.Sprintf("任务 #%d 已取消", id)})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -308,16 +314,16 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-		_ = s.store.UpdateTaskStatus(r.Context(), id, "paused", "offline_submit", "网关冷却中，请稍后重试："+err.Error())
+		_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "paused", "offline_submit", "网关冷却中，请稍后重试："+err.Error())
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
 		return
 	}
 	if err := client.SubmitOffline(r.Context(), []string{t.SourceURI}, t.TargetCID); err != nil {
-		_ = s.store.UpdateTaskStatus(r.Context(), id, "failed", "offline_submit", "续跑提交失败："+err.Error())
+		_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "failed", "offline_submit", "续跑提交失败："+err.Error())
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	_ = s.store.UpdateTaskStatus(r.Context(), id, "running", "offline_poll", "已重新提交至 115 云端离线")
+	_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "running", "offline_poll", "已重新提交至 115 云端离线")
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: fmt.Sprintf("任务 #%d 已续跑提交", id)})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -376,16 +382,16 @@ func (s *Server) handleRetryFailedTasks(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-			_ = s.store.UpdateTaskStatus(r.Context(), t.ID, "paused", "offline_submit", "网关冷却中："+err.Error())
+			_, _ = s.store.TransitionTaskStatus(r.Context(), t.ID, []string{"queued"}, "paused", "offline_submit", "网关冷却中："+err.Error())
 			failed++
 			continue
 		}
 		if err := client.SubmitOffline(r.Context(), []string{t.SourceURI}, t.TargetCID); err != nil {
-			_ = s.store.UpdateTaskStatus(r.Context(), t.ID, "failed", "offline_submit", "重试提交失败："+err.Error())
+			_, _ = s.store.TransitionTaskStatus(r.Context(), t.ID, []string{"queued"}, "failed", "offline_submit", "重试提交失败："+err.Error())
 			failed++
 			continue
 		}
-		_ = s.store.UpdateTaskStatus(r.Context(), t.ID, "running", "offline_poll", "已重新提交至 115 云端离线")
+		_, _ = s.store.TransitionTaskStatus(r.Context(), t.ID, []string{"queued"}, "running", "offline_poll", "已重新提交至 115 云端离线")
 		retried++
 	}
 	msg := fmt.Sprintf("批量重试完成：重新提交 %d 条，仍失败 %d 条", retried, failed)

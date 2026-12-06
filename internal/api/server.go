@@ -62,6 +62,10 @@ type Server struct {
 	ocrClient        *ocr.Client
 	cloudExtractMu   sync.Mutex
 	localExtractMu   sync.Mutex
+	localExtractSem  chan struct{}
+	taskCancels      sync.Map
+	monitorStoreMu   sync.Mutex
+	httpClient       *http.Client
 	workbenchExecMu  sync.Mutex
 	barkWin          barkWindowState
 	idemp            idempCache
@@ -77,8 +81,10 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 		gov:       p115.NewGovernor(0),
 		bgCtx:     context.Background(),
 		distFS:    distFS,
-		startedAt: time.Now(),
-		mux:       http.NewServeMux(),
+		startedAt:       time.Now(),
+		localExtractSem: make(chan struct{}, 20),
+		httpClient:      &http.Client{Timeout: 30 * time.Second},
+		mux:             http.NewServeMux(),
 	}
 	s.reloadP115(context.Background())
 	s.reloadOCR(context.Background())
@@ -122,6 +128,7 @@ func (s *Server) StartBackground(ctx context.Context) {
 	poller.SetOnTaskEvent(s.onPollerTaskEvent)
 	poller.Start(ctx)
 	s.startAutomation(ctx)
+	s.startLocalMonitor(ctx)
 }
 
 func (s *Server) reloadP115(ctx context.Context) {
@@ -138,6 +145,13 @@ func (s *Server) reloadP115(ctx context.Context) {
 			}
 		} else if strings.TrimSpace(pc.Cookie) != "" {
 			plainCookie = strings.TrimSpace(pc.Cookie)
+			// Auto-migrate legacy plaintext cookie to AES-256-GCM sealed storage.
+			if sealed, sealErr := s.store.SealString(plainCookie); sealErr == nil {
+				pc.CookieSealed = sealed
+				pc.Cookie = ""
+				pc.HasCookie = true
+				_ = s.store.SetJSON(ctx, "p115_config", pc)
+			}
 		}
 		pc.Cookie = ""
 		pc.HasCookie = plainCookie != ""
@@ -207,6 +221,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/workbench/execute", s.handleWorkbenchExecute)
 	s.mux.HandleFunc("POST /api/v1/extract/cloud", s.handleCloudExtract)
 	s.mux.HandleFunc("POST /api/v1/extract/local", s.handleLocalExtract)
+	s.mux.HandleFunc("POST /api/v1/extract/scan", s.handleExtractScan)
+	s.mux.HandleFunc("POST /api/v1/extract/peek", s.handleExtractPeek)
+	s.mux.HandleFunc("POST /api/v1/extract/local-path", s.handleExtractLocalPath)
 	s.mux.HandleFunc("GET /api/v1/workbench/snapshot", s.handleGetWorkbenchSnapshot)
 	s.mux.HandleFunc("POST /api/v1/workbench/recompute", s.handleRecomputeWorkbench)
 	s.mux.HandleFunc("GET /api/v1/workbench/undo-runs", s.handleListUndoRuns)
@@ -567,10 +584,20 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var pathParts []string
+	breadcrumbs := []p115.PathSegment{{CID: "0", Name: "115 根目录"}}
 	if cid != "0" {
 		if err := s.gateway.Acquire(r.Context(), p115.P0Interactive); err == nil {
-			if parts, err := c.DirectoryPath(r.Context(), cid); err == nil {
-				pathParts = parts
+			if segs, err := c.DirectoryBreadcrumbs(r.Context(), cid); err == nil && len(segs) > 0 {
+				breadcrumbs = segs
+				for _, seg := range segs {
+					if seg.CID != "0" {
+						pathParts = append(pathParts, seg.Name)
+					}
+				}
+			} else if s.gateway.Acquire(r.Context(), p115.P0Interactive) == nil {
+				if parts, err := c.DirectoryPath(r.Context(), cid); err == nil {
+					pathParts = parts
+				}
 			}
 		}
 	}
@@ -597,7 +624,7 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 		}
 		offset = *page.NextOffset
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cid": cid, "path": pathParts, "folders": folders})
+	writeJSON(w, http.StatusOK, map[string]any{"cid": cid, "path": pathParts, "breadcrumbs": breadcrumbs, "folders": folders})
 }
 
 func (s *Server) handleGetRules(w http.ResponseWriter, r *http.Request) {

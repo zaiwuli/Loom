@@ -164,26 +164,58 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = req.Pickcode + ".archive"
 	}
+	select {
+	case s.localExtractSem <- struct{}{}:
+	default:
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "本地 7-Zip 解压队列已满，请等待当前任务完成后再试"})
+		return
+	}
+
 	t, _ := s.store.CreateTask(r.Context(), storage.Task{
 		Kind:      "extract",
 		SourceURI: req.Pickcode,
 		Identity:  fmt.Sprintf("local_%d", time.Now().UnixNano()),
 		Title:     "本地 7z 兜底：" + name,
-		Status:    "running",
+		Status:    "queued",
 		Stage:     "local_extract",
-		Detail:    "正在从 115 流式拉取并执行单线程本地解压...",
+		Detail:    "已加入本地 7z 单并发队列，等待执行...",
 	})
-	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已启动本地 7z 流式兜底解压：" + name})
+	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交本地 7z 流式兜底解压：" + name})
+
+	parentCtx := s.bgCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	bgCtx, cancel := context.WithTimeout(parentCtx, 20*time.Minute)
+	s.taskCancels.Store(t.ID, cancel)
 
 	go func(taskID int64, pickcode, fileName, explicitPwd, sevenBin string) {
-		defer func() { _ = recover() }()
+		defer func() {
+			s.taskCancels.Delete(taskID)
+			cancel()
+			<-s.localExtractSem
+			_ = recover()
+		}()
+
 		s.localExtractMu.Lock()
 		defer s.localExtractMu.Unlock()
-		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-		defer cancel()
+		if bgCtx.Err() != nil {
+			return
+		}
+		claimed, _ := s.store.TransitionTaskStatus(bgCtx, taskID, []string{"queued"}, "running", "local_extract", "正在从 115 流式拉取并执行单线程本地解压...")
+		if !claimed {
+			return
+		}
 
 		cacheRoot := s.effectiveWorkCacheDir(bgCtx)
-		if err := s.checkStagingFreeSpace(bgCtx, cacheRoot); err != nil {
+		baseOut := s.effectiveLocalExtractBaseDir(bgCtx)
+		if err := s.checkFreeSpaceWithReserve(bgCtx, cacheRoot, 0, "暂存盘"); err != nil {
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			s.store.AppendLog(bgCtx, "extract", "error", err.Error())
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: err.Error()})
+			return
+		}
+		if err := s.checkFreeSpaceWithReserve(bgCtx, baseOut, 0, "本地解压输出盘"); err != nil {
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
 			s.store.AppendLog(bgCtx, "extract", "error", err.Error())
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: err.Error()})
@@ -226,6 +258,14 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", "流式下载原包失败")
 			return
 		}
+		if resp.ContentLength > 0 {
+			if spErr := s.checkFreeSpaceWithReserve(bgCtx, cacheRoot, uint64(resp.ContentLength), "暂存盘"); spErr != nil {
+				resp.Body.Close()
+				_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", spErr.Error())
+				s.store.AppendLog(bgCtx, "extract", "error", spErr.Error())
+				return
+			}
+		}
 		localArchive := filepath.Join(tmpDir, filepath.Base(fileName))
 		outFile, err := os.Create(localArchive)
 		if err != nil {
@@ -234,7 +274,7 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		buf := make([]byte, 32*1024)
-		_, copyErr := io.CopyBuffer(outFile, resp.Body, buf)
+		_, copyErr := io.CopyBuffer(outFile, io.LimitReader(resp.Body, extract.DefaultMaxBytes+1), buf)
 		outFile.Close()
 		resp.Body.Close()
 		if copyErr != nil {
@@ -250,11 +290,11 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		pwds = append(pwds, unpackCfg.Passwords...)
 
 		today := time.Now().Format("2006-01-02")
-		baseOut := s.effectiveLocalExtractBaseDir(bgCtx)
+		finalBaseOut := baseOut
 		if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
-			baseOut = filepath.Join(baseOut, today)
+			finalBaseOut = filepath.Join(baseOut, today)
 		}
-		destDir := filepath.Join(baseOut, strings.TrimSuffix(filepath.Base(fileName), filepath.Ext(fileName)))
+		destDir := filepath.Join(finalBaseOut, safeArchiveFolderName(fileName))
 		_ = os.MkdirAll(filepath.Dir(destDir), 0o755)
 
 		res, exErr := extract.NewEngine().Extract(bgCtx, extract.Options{
@@ -267,6 +307,9 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 			DisableRecursion: true,
 		})
 		if exErr != nil {
+			if bgCtx.Err() != nil {
+				return
+			}
 			msg := "本地 7z 解压失败：" + exErr.Error()
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
 			s.store.AppendLog(bgCtx, "extract", "error", msg)
