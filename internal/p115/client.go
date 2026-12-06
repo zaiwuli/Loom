@@ -309,13 +309,12 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 		return nil, nil, err
 	}
 	c.reqMu.Lock()
-	defer c.reqMu.Unlock()
-
 	if wait := time.Until(c.nextReqAt); wait > 0 {
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			c.reqMu.Unlock()
 			return nil, nil, ctx.Err()
 		case <-timer.C:
 		}
@@ -325,6 +324,7 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 		jitter = time.Duration(rand.IntN(450)) * time.Millisecond
 	}
 	c.nextReqAt = time.Now().Add(c.minInterval + jitter)
+	c.reqMu.Unlock()
 
 	var bodyReader io.Reader
 	if form != nil {

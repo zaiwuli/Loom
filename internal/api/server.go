@@ -24,11 +24,14 @@ import (
 )
 
 type P115Config struct {
-	Cookie       string `json:"cookie,omitempty"`
-	CookieSealed string `json:"cookie_sealed,omitempty"`
-	HasCookie    bool   `json:"has_cookie"`
-	CloudRootCID string `json:"cloud_root_cid"`
-	ScanDepth    int    `json:"scan_depth"`
+	Cookie        string `json:"cookie,omitempty"`
+	CookieSealed  string `json:"cookie_sealed,omitempty"`
+	HasCookie     bool   `json:"has_cookie"`
+	CloudRootCID  string `json:"cloud_root_cid"`
+	CloudRootName string `json:"cloud_root_name,omitempty"`
+	OfflineCID    string `json:"offline_cid,omitempty"`
+	OfflineName   string `json:"offline_name,omitempty"`
+	ScanDepth     int    `json:"scan_depth"`
 }
 
 type OCRConfig struct {
@@ -80,7 +83,7 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 	return s
 }
 
-func (s *Server) Handler() http.Handler { return s.mux }
+func (s *Server) Handler() http.Handler { return s.wrapMiddlewares(s.mux) }
 
 // StartBackground launches Loom's background 115 offline poller until ctx is canceled.
 type pollerStoreAdapter struct{ store *storage.Store }
@@ -92,7 +95,7 @@ func (a pollerStoreAdapter) ListActiveOfflineTasks(ctx context.Context) ([]worke
 	}
 	out := make([]worker.TaskItem, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, worker.TaskItem{ID: r.ID, Title: r.Title, Status: r.Status, Stage: r.Stage, Identity: r.Identity})
+		out = append(out, worker.TaskItem{ID: r.ID, Kind: r.Kind, Title: r.Title, Status: r.Status, Stage: r.Stage, Identity: r.Identity, SourceURI: r.SourceURI, TargetCID: r.TargetCID})
 	}
 	return out, nil
 }
@@ -113,7 +116,9 @@ func (s *Server) StartBackground(ctx context.Context) {
 		}
 		return s.client
 	}, 20*time.Second)
+	poller.SetOnTaskEvent(s.onPollerTaskEvent)
 	poller.Start(ctx)
+	s.startAutomation(ctx)
 }
 
 func (s *Server) reloadP115(ctx context.Context) {
@@ -138,6 +143,8 @@ func (s *Server) reloadP115(ctx context.Context) {
 		s.p115 = pc
 		s.cookieDecryptErr = decryptFailed
 		if plainCookie != "" {
+			s.gov.ResetCircuit()
+			s.gateway.ResetCooldown()
 			if c, err := p115.NewClient(plainCookie, s.gov); err == nil {
 				c.SetOnCooldown(s.gateway.TriggerCooldown)
 				s.client = c
@@ -207,6 +214,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/settings/schedules", s.handlePutSchedules)
 	s.mux.HandleFunc("GET /api/v1/settings/folding", s.handleGetFolding)
 	s.mux.HandleFunc("PUT /api/v1/settings/folding", s.handlePutFolding)
+	s.mux.HandleFunc("POST /api/v1/folding/run", s.handleRunFolding)
 	s.mux.HandleFunc("GET /api/v1/settings/telegram", s.handleGetTelegram)
 	s.mux.HandleFunc("PUT /api/v1/settings/telegram", s.handlePutTelegram)
 	s.mux.HandleFunc("POST /api/v1/settings/telegram/test", s.handleTestTelegram)
@@ -289,7 +297,66 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"plugins": plugins.Catalog()})
+	ctx := r.Context()
+	statuses := map[string]map[string]string{}
+
+	var srcCfg SourcesConfig
+	_, _ = s.store.GetJSON(ctx, "sources_config", &srcCfg)
+	if len(srcCfg.Items) > 0 {
+		statuses["sources"] = map[string]string{"state": "active", "label": fmt.Sprintf("%d 个来源", len(srcCfg.Items))}
+	} else {
+		statuses["sources"] = map[string]string{"state": "off", "label": "未配置"}
+	}
+
+	var scheds []archive.ScheduleConfig
+	_, _ = s.store.GetJSON(ctx, "schedules_config", &scheds)
+	enSched := 0
+	for _, sc := range scheds {
+		if sc.Enabled {
+			enSched++
+		}
+	}
+	if enSched > 0 {
+		statuses["schedules"] = map[string]string{"state": "active", "label": fmt.Sprintf("运行中 %d 条", enSched)}
+	} else {
+		statuses["schedules"] = map[string]string{"state": "off", "label": "未启用"}
+	}
+
+	var foldCfg FoldingConfig
+	_, _ = s.store.GetJSON(ctx, "folding_config", &foldCfg)
+	if foldCfg.Enabled {
+		days := foldCfg.KeepDays
+		if days <= 0 {
+			days = 7
+		}
+		statuses["folding"] = map[string]string{"state": "active", "label": fmt.Sprintf("保留近 %d 天", days)}
+	} else {
+		statuses["folding"] = map[string]string{"state": "off", "label": "未启用"}
+	}
+
+	tgCfg, tgTok := s.loadTelegramConfig(ctx)
+	if tgCfg.Enabled && tgTok != "" {
+		statuses["telegram"] = map[string]string{"state": "active", "label": "已启用推送"}
+	} else {
+		statuses["telegram"] = map[string]string{"state": "off", "label": "未启用"}
+	}
+
+	whCfg, _ := s.loadWebhookConfig(ctx)
+	if whCfg.Enabled && whCfg.URL != "" {
+		statuses["webhook"] = map[string]string{"state": "active", "label": whCfg.Preset + " 已启用"}
+	} else {
+		statuses["webhook"] = map[string]string{"state": "off", "label": "未启用"}
+	}
+
+	var toks []APITokenRecord
+	_, _ = s.store.GetJSON(ctx, "api_tokens", &toks)
+	if len(toks) > 0 {
+		statuses["api"] = map[string]string{"state": "active", "label": fmt.Sprintf("%d 枚令牌", len(toks))}
+	} else {
+		statuses["api"] = map[string]string{"state": "idle", "label": "局域网免鉴权"}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"plugins": plugins.Catalog(), "statuses": statuses})
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
@@ -342,9 +409,12 @@ func (s *Server) handleGetP115(w http.ResponseWriter, r *http.Request) {
 	decryptErr := s.cookieDecryptErr
 	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"has_cookie":     pc.HasCookie,
-		"connected":      pc.HasCookie,
-		"cloud_root_cid": pc.CloudRootCID,
+		"has_cookie":           pc.HasCookie,
+		"connected":            pc.HasCookie,
+		"cloud_root_cid":       pc.CloudRootCID,
+		"cloud_root_name":      pc.CloudRootName,
+		"offline_cid":          pc.OfflineCID,
+		"offline_name":         pc.OfflineName,
 		"scan_depth":           pc.ScanDepth,
 		"cookie_decrypt_error": decryptErr,
 	})
@@ -371,6 +441,15 @@ func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 	}
 	cur.Cookie = ""
 	cur.CloudRootCID = strings.TrimSpace(req.CloudRootCID)
+	if strings.TrimSpace(req.CloudRootName) != "" {
+		cur.CloudRootName = strings.TrimSpace(req.CloudRootName)
+	}
+	if strings.TrimSpace(req.OfflineCID) != "" {
+		cur.OfflineCID = strings.TrimSpace(req.OfflineCID)
+	}
+	if strings.TrimSpace(req.OfflineName) != "" {
+		cur.OfflineName = strings.TrimSpace(req.OfflineName)
+	}
 	if req.ScanDepth > 0 {
 		cur.ScanDepth = req.ScanDepth
 	}
@@ -589,14 +668,33 @@ func (s *Server) handleInitCloudDirs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「归档区」目录失败：" + err.Error()})
 		return
 	}
-	for _, sub := range []string{"原包留存", "异常待查", "历史归档"} {
-		_, _ = ensure(archiveCID, sub)
-	}
+	origArchiveCID, _ := ensure(archiveCID, "原包留存")
+	_, _ = ensure(archiveCID, "异常待查")
+	_, _ = ensure(archiveCID, "历史归档")
 
-	// Bind 解压输出 to unpack default output & date-folding parent if unset (keep 归档分类库 for user selection).
+	// Persist 离线下载 into p115_config so page refresh retains offline target.
+	s.mu.Lock()
+	if strings.TrimSpace(s.p115.OfflineCID) == "" {
+		s.p115.OfflineCID = offlineCID
+		s.p115.OfflineName = "离线下载"
+	}
+	p115Copy := s.p115
+	s.mu.Unlock()
+	_ = s.store.SetJSON(r.Context(), "p115_config", p115Copy)
+
+	// Bind 解压输出 & 原包留存 to unpack_config and date-folding parent (keep 归档分类库 for user selection).
 	unpackCfg := s.loadUnpackConfig(r.Context())
+	unpackChanged := false
 	if strings.TrimSpace(unpackCfg.ExtractOutputCID) == "" {
 		unpackCfg.ExtractOutputCID = extractCID
+		unpackCfg.ExtractOutputName = "解压输出"
+		unpackChanged = true
+	}
+	if strings.TrimSpace(unpackCfg.OriginalArchiveCID) == "" && origArchiveCID != "" {
+		unpackCfg.OriginalArchiveCID = origArchiveCID
+		unpackChanged = true
+	}
+	if unpackChanged {
 		_ = s.saveUnpackConfig(r.Context(), unpackCfg)
 	}
 	var foldCfg FoldingConfig

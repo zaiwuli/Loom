@@ -13,11 +13,14 @@ import (
 )
 
 type TaskItem struct {
-	ID       int64
-	Title    string
-	Status   string
-	Stage    string
-	Identity string
+	ID        int64
+	Kind      string
+	Title     string
+	Status    string
+	Stage     string
+	Identity  string
+	SourceURI string
+	TargetCID string
 }
 
 type TaskStore interface {
@@ -32,14 +35,15 @@ type OfflineClient interface {
 }
 
 type Poller struct {
-	store     TaskStore
-	bus       *events.Bus
-	gateway   *p115.Gateway
-	getClient func() OfflineClient
-	interval  time.Duration
+	store       TaskStore
+	bus         *events.Bus
+	gateway     *p115.Gateway
+	getClient   func() OfflineClient
+	interval    time.Duration
+	onTaskEvent func(ctx context.Context, t TaskItem, status, detail string)
 
-	mu          sync.Mutex
-	lastWarnAt  time.Time
+	mu         sync.Mutex
+	lastWarnAt time.Time
 }
 
 func NewPoller(store TaskStore, bus *events.Bus, gateway *p115.Gateway, getClient func() OfflineClient, interval time.Duration) *Poller {
@@ -55,6 +59,10 @@ func NewPoller(store TaskStore, bus *events.Bus, gateway *p115.Gateway, getClien
 	}
 }
 
+func (p *Poller) SetOnTaskEvent(fn func(ctx context.Context, t TaskItem, status, detail string)) {
+	p.onTaskEvent = fn
+}
+
 func (p *Poller) warnThrottled(ctx context.Context, msg string) {
 	p.mu.Lock()
 	shouldLog := time.Since(p.lastWarnAt) > 5*time.Minute
@@ -64,6 +72,15 @@ func (p *Poller) warnThrottled(ctx context.Context, msg string) {
 	p.mu.Unlock()
 	if shouldLog {
 		p.store.AppendLog(ctx, "tasks", "warn", msg)
+	}
+}
+
+func (p *Poller) emitTaskEvent(ctx context.Context, t TaskItem, status, detail string) {
+	if p.onTaskEvent != nil {
+		go func() {
+			defer func() { _ = recover() }()
+			p.onTaskEvent(ctx, t, status, detail)
+		}()
 	}
 }
 
@@ -121,14 +138,24 @@ func (p *Poller) PollOnce(ctx context.Context) int {
 				p.warnThrottled(ctx, "拉取 115 离线进度失败（请检查 Cookie 或网络）："+err.Error())
 			} else {
 				byHash := make(map[string]p115.OfflineTask, len(snap))
+				byURL := make(map[string]p115.OfflineTask, len(snap))
 				for _, item := range snap {
 					if h := strings.ToLower(strings.TrimSpace(item.InfoHash)); h != "" {
 						byHash[h] = item
+					}
+					if u := strings.ToLower(strings.TrimSpace(item.URL)); u != "" {
+						byURL[u] = item
 					}
 				}
 				for _, t := range offlineTasks {
 					key := strings.ToLower(strings.TrimSpace(t.Identity))
 					remote, ok := byHash[key]
+					if !ok && strings.TrimSpace(t.SourceURI) != "" {
+						remote, ok = byURL[strings.ToLower(strings.TrimSpace(t.SourceURI))]
+					}
+					if !ok {
+						remote, ok = byURL[key]
+					}
 					if !ok {
 						continue
 					}
@@ -142,12 +169,15 @@ func (p *Poller) PollOnce(ctx context.Context) int {
 							updated++
 							p.store.AppendLog(ctx, "tasks", "info", fmt.Sprintf("任务 #%d 离线完成：%s", t.ID, t.Title))
 							p.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: fmt.Sprintf("任务 #%d 离线完成", t.ID)})
+							p.emitTaskEvent(ctx, t, "done", detail)
 						}
 					case "failed":
-						if ok, _ := p.store.TransitionTaskStatus(ctx, t.ID, []string{"running"}, "failed", "offline_poll", "115 云端离线失败（死链或资源失效），可点击续跑重试"); ok {
+						detail := "115 云端离线失败（死链或资源失效），可点击续跑重试"
+						if ok, _ := p.store.TransitionTaskStatus(ctx, t.ID, []string{"running"}, "failed", "offline_poll", detail); ok {
 							updated++
 							p.store.AppendLog(ctx, "tasks", "warn", fmt.Sprintf("任务 #%d 离线失败：%s", t.ID, t.Title))
 							p.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: fmt.Sprintf("任务 #%d 离线失败", t.ID)})
+							p.emitTaskEvent(ctx, t, "failed", detail)
 						}
 					}
 				}
@@ -163,20 +193,25 @@ func (p *Poller) PollOnce(ctx context.Context) int {
 		}
 		st, err := client.ExtractStatus(ctx, t.Identity)
 		if err != nil {
+			p.warnThrottled(ctx, "查询 115 云端解压进度失败："+err.Error())
 			continue
 		}
 		switch st {
 		case "success":
-			if ok, _ := p.store.TransitionTaskStatus(ctx, t.ID, []string{"running"}, "done", "done", "115 云端解压已完成，可点击「去整理」扫描归档"); ok {
+			detail := "115 云端解压已完成，可点击「去整理」扫描归档"
+			if ok, _ := p.store.TransitionTaskStatus(ctx, t.ID, []string{"running"}, "done", "done", detail); ok {
 				updated++
 				p.store.AppendLog(ctx, "extract", "info", fmt.Sprintf("云端解压完成：%s", t.Title))
 				p.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: fmt.Sprintf("云端解压完成：%s", t.Title)})
+				p.emitTaskEvent(ctx, t, "done", detail)
 			}
 		case "failed":
-			if ok, _ := p.store.TransitionTaskStatus(ctx, t.ID, []string{"running"}, "failed", "extract_poll", "115 云端解压失败，建议改用本地 7zzs 解压"); ok {
+			detail := "115 云端解压失败，请检查密码或改用本地解压"
+			if ok, _ := p.store.TransitionTaskStatus(ctx, t.ID, []string{"running"}, "failed", "extract_poll", detail); ok {
 				updated++
 				p.store.AppendLog(ctx, "extract", "error", fmt.Sprintf("云端解压失败：%s", t.Title))
 				p.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: fmt.Sprintf("云端解压失败：%s", t.Title)})
+				p.emitTaskEvent(ctx, t, "failed", detail)
 			}
 		}
 	}

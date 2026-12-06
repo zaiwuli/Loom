@@ -55,14 +55,13 @@ func (g *Gateway) Acquire(ctx context.Context, prio Priority) error {
 		g.mu.Lock()
 		now := time.Now()
 
-		// During WAF/rate-limit cooldown, immediately shed background scans.
+		// During WAF/rate-limit cooldown, shed background scans and fail fast if cooldown is long.
 		if now.Before(g.cooldownEnd) {
-			if prio == P2Background {
-				g.mu.Unlock()
-				return ErrCooldownActive
-			}
 			wait := time.Until(g.cooldownEnd)
 			g.mu.Unlock()
+			if prio == P2Background || wait > 10*time.Second {
+				return ErrCooldownActive
+			}
 			if err := sleepCtx(ctx, wait); err != nil {
 				return err
 			}
@@ -108,6 +107,13 @@ func (g *Gateway) TriggerCooldown(d time.Duration) {
 	if until.After(g.cooldownEnd) {
 		g.cooldownEnd = until
 	}
+	g.mu.Unlock()
+}
+
+// ResetCooldown clears any active risk-control cooldown (e.g. after updating 115 Cookie).
+func (g *Gateway) ResetCooldown() {
+	g.mu.Lock()
+	g.cooldownEnd = time.Time{}
 	g.mu.Unlock()
 }
 
