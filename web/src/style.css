@@ -76,3 +76,11 @@
   .loom-scroll::-webkit-scrollbar-track { background: transparent; }
   .loom-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 9999px; }
 }
+
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}

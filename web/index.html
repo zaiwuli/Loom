@@ -10,7 +10,10 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>Loom</title>
-  </head>
+    <script>
+    (function(){try{var t=localStorage.getItem('loom_theme');if(!t&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches)t='dark';if(t==='dark'){document.documentElement.setAttribute('data-theme','dark');var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content','#0D1117');}}catch(e){}})();
+  </script>
+</head>
   <body class="bg-canvas text-ink antialiased selection:bg-accent/20">
     <div id="app"></div>
     <script type="module" src="/src/main.js"></script>

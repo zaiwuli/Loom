@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import PluginIcon from './PluginIcon.vue'
 
 const props = defineProps({
@@ -18,6 +18,7 @@ const dstView = ref('list') // list | grid
 const srcDir = ref('')
 const dstDir = ref('')
 const editingKey = ref('')
+const editingDraft = ref('')
 const highlightedKey = ref('')
 const highlightedTargetKey = ref('')
 const lastLocatedKey = ref('')
@@ -114,6 +115,10 @@ const unmatchedCount = computed(() => props.items.filter((it) => !it.fid).length
 const manualCount = computed(() => props.items.filter((it) => it._manual).length)
 const isFlatFilter = computed(() => !!searchQuery.value.trim() || quickFilter.value !== 'all')
 
+watch(collisionKeys, (s) => { if (quickFilter.value === 'conflict' && s.size === 0) quickFilter.value = 'all' })
+watch(unmatchedCount, (n) => { if (quickFilter.value === 'unmatched' && n === 0) quickFilter.value = 'all' })
+watch(manualCount, (n) => { if (quickFilter.value === 'manual' && n === 0) quickFilter.value = 'all' })
+
 defineExpose({
   collisionCount: computed(() => collisionKeys.value.size),
   unmatchedCount
@@ -176,7 +181,13 @@ function buildOpenListView(entries, curDir, dirGetter, includeCustom) {
     }
   }
   const folders = Array.from(folderMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-  return { folders, files }
+  const dedupFiles = files.filter((e) => {
+    if (!e.item.is_dir) return true
+    const nm = e.item.proposed_name || e.item.original_name || ''
+    const childPath = curDir ? `${curDir}/${nm}` : nm
+    return !folderMap.has(childPath)
+  })
+  return { folders, files: dedupFiles }
 }
 
 const srcViewData = computed(() => buildOpenListView(filteredEntries.value, srcDir.value, sourceDirOf, false))
@@ -280,6 +291,8 @@ function addNewFolder() {
   if (!seg || seg.split('/').includes('..')) return
   const full = dstDir.value ? `${dstDir.value}/${seg}` : seg
   if (!customDirs.value.includes(full)) customDirs.value.push(full)
+  searchQuery.value = ''
+  quickFilter.value = 'all'
   dstDir.value = full
   newFolderInput.value = ''
   showNewFolderBox.value = false
@@ -307,7 +320,8 @@ function onDragStart(e, key) {
   }
 }
 
-function onDragLeaveDir(dir) {
+function onDragLeaveDir(e, dir) {
+  if (e && e.currentTarget && e.relatedTarget && e.currentTarget.contains(e.relatedTarget)) return
   if (dragOverDir.value === dir) dragOverDir.value = null
 }
 
@@ -336,9 +350,9 @@ function pasteInto(destDir) {
   clipboardKeys.value = []
 }
 
-async function startRename(key) {
-  pushUndoSnapshot()
+async function startRename(key, currentName = '') {
   editingKey.value = key
+  editingDraft.value = currentName
   await nextTick()
   const inp = document.querySelector(`[data-rename-input="${CSS.escape(key)}"]`)
   if (inp) {
@@ -348,8 +362,19 @@ async function startRename(key) {
 }
 
 function finishRename(item) {
-  item._manual = true
+  if (!editingKey.value) return
+  const next = String(editingDraft.value || '').trim()
   editingKey.value = ''
+  if (next && next !== item.proposed_name && !next.includes('/') && !next.includes('\\') && next !== '..') {
+    pushUndoSnapshot()
+    item.proposed_name = next
+    item._manual = true
+  }
+}
+
+function cancelRename() {
+  editingKey.value = ''
+  editingDraft.value = ''
 }
 
 function confirmReset() {
@@ -366,7 +391,7 @@ function confirmReset() {
 </script>
 
 <template>
-  <div class="space-y-3 pb-16 md:pb-2">
+  <div class="space-y-3 pb-2">
     <!-- Compact Toolbar -->
     <div class="flex items-center justify-between gap-2 flex-wrap">
       <div class="flex items-center gap-2 flex-1 min-w-[200px]">
@@ -492,6 +517,7 @@ function confirmReset() {
             </div>
             <span class="text-xs text-ink text-center line-clamp-2 break-all leading-snug" :title="e.item.original_name">{{ e.item.original_name }}</span>
           </button>
+          <div v-if="!srcViewData.folders.length && !srcViewData.files.length" class="col-span-full py-12 text-center text-xs text-ink-muted">当前目录为空</div>
         </div>
       </div>
 
@@ -504,17 +530,17 @@ function confirmReset() {
               <PluginIcon icon="arrowLeft" class="w-3.5 h-3.5" />
             </button>
             <button class="font-semibold transition"
-                    :class="dstDir ? 'text-ink-muted hover:text-accent' : 'text-ink'"
+                    :class="[dstDir ? 'text-ink-muted hover:text-accent' : 'text-ink', dragOverDir === '' ? 'px-1.5 rounded bg-accent/15 text-accent ring-1 ring-accent' : '']"
                     @dragover.prevent="dragOverDir = ''"
-                    @dragleave="onDragLeaveDir('')"
+                    @dragleave="onDragLeaveDir($event, '')"
                     @drop.prevent="onDropDir('')"
                     @click="dstDir = ''">目标预览</button>
             <template v-if="!isFlatFilter" v-for="(c, idx) in dstCrumbs" :key="'dc-' + idx">
               <span class="text-ink-muted">/</span>
               <button class="transition"
-                      :class="idx === dstCrumbs.length - 1 ? 'font-semibold text-ink' : 'text-ink-muted hover:text-accent'"
+                      :class="[idx === dstCrumbs.length - 1 ? 'font-semibold text-ink' : 'text-ink-muted hover:text-accent', dragOverDir === crumbPath(dstCrumbs, idx) ? 'px-1.5 rounded bg-accent/15 text-accent ring-1 ring-accent' : '']"
                       @dragover.prevent="dragOverDir = crumbPath(dstCrumbs, idx)"
-                      @dragleave="onDragLeaveDir(crumbPath(dstCrumbs, idx))"
+                      @dragleave="onDragLeaveDir($event, crumbPath(dstCrumbs, idx))"
                       @drop.prevent="onDropDir(crumbPath(dstCrumbs, idx))"
                       @click="dstDir = crumbPath(dstCrumbs, idx)">{{ c }}</button>
             </template>
@@ -538,7 +564,7 @@ function confirmReset() {
                class="h-10 px-3.5 flex items-center justify-between gap-2 cursor-pointer transition"
                :class="dragOverDir === f.path ? 'bg-accent/15 ring-1 ring-inset ring-accent' : 'hover:bg-subtle/60'"
                @dragover.prevent="dragOverDir = f.path"
-               @dragleave="onDragLeaveDir(f.path)"
+               @dragleave="onDragLeaveDir($event, f.path)"
                @drop.prevent="onDropDir(f.path)"
                @click="dstDir = f.path">
             <div class="flex items-center gap-2.5 min-w-0">
@@ -553,7 +579,7 @@ function confirmReset() {
           </div>
 
           <div v-for="e in dstViewData.files" :key="'d-' + e.key" :data-dst-key="e.key"
-               draggable="true"
+               :draggable="editingKey !== e.key"
                @dragstart="onDragStart($event, e.key)"
                @dragend="draggingKey = ''; dragOverDir = null"
                class="group px-3.5 flex flex-col justify-center transition"
@@ -574,14 +600,14 @@ function confirmReset() {
               <div class="flex-1 min-w-0 flex items-center gap-1.5">
                 <input v-if="editingKey === e.key"
                        :data-rename-input="e.key"
-                       v-model="e.item.proposed_name"
+                       v-model="editingDraft"
                        draggable="false"
                        @dragstart.stop.prevent
                        @blur="finishRename(e.item)"
                        @keyup.enter="finishRename(e.item)"
-                       @keyup.esc="editingKey = ''"
+                       @keyup.esc="cancelRename"
                        class="w-full h-7 px-2 rounded-md text-xs font-mono bg-surface border border-accent focus:outline-none" />
-                <span v-else class="text-[13px] text-ink truncate cursor-text" :title="e.item.original_path || e.item.original_name" @dblclick="startRename(e.key)">{{ e.item.proposed_name }}</span>
+                <span v-else class="text-[13px] text-ink truncate cursor-text" :title="e.item.original_path || e.item.original_name" @dblclick="startRename(e.key, e.item.proposed_name)">{{ e.item.proposed_name }}</span>
                 <span v-if="e.item._manual" class="w-1.5 h-1.5 rounded-full bg-accent shrink-0" title="已微调"></span>
                 <span v-if="e.item.atomic" class="text-[10px] text-amber-600 dark:text-amber-400 shrink-0">整目录</span>
                 <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold" @click="emit('extract', e.item)">
@@ -590,7 +616,7 @@ function confirmReset() {
               </div>
               <div class="flex items-center gap-0.5 shrink-0 transition-opacity"
                    :class="clipboardSet.has(e.key) || collisionKeys.has(e.key) ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'">
-                <button title="重命名" class="w-7 h-7 rounded-md hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key)">
+                <button title="重命名" class="w-7 h-7 rounded-md hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key, e.item.proposed_name)">
                   <PluginIcon icon="edit" class="w-3.5 h-3.5" />
                 </button>
                 <button title="定位原文件" class="w-7 h-7 rounded-md hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center" @click="locateSource(e)">
@@ -613,7 +639,7 @@ function confirmReset() {
                class="relative p-3 rounded-xl flex flex-col items-center gap-2 cursor-pointer transition"
                :class="dragOverDir === f.path ? 'ring-2 ring-accent bg-accent/15 scale-[1.02]' : 'hover:bg-subtle/70'"
                @dragover.prevent="dragOverDir = f.path"
-               @dragleave="onDragLeaveDir(f.path)"
+               @dragleave="onDragLeaveDir($event, f.path)"
                @drop.prevent="onDropDir(f.path)"
                @click="dstDir = f.path">
             <div class="relative text-amber-500">
@@ -622,10 +648,11 @@ function confirmReset() {
               <span class="absolute -bottom-1 -right-1.5 px-1.5 rounded-full bg-surface border border-subtle text-[10px] font-mono num-tabular text-ink-secondary">{{ f.count }}</span>
             </div>
             <span class="text-xs font-medium text-ink text-center line-clamp-2 break-all">{{ f.name }}</span>
+            <button v-if="clipboardKeys.length" class="px-2 py-0.5 rounded bg-accent text-white text-[10px] font-semibold" @click.stop="pasteInto(f.path)">粘贴到此</button>
           </div>
 
           <div v-for="e in dstViewData.files" :key="'dg-' + e.key" :data-dst-key="e.key"
-               draggable="true"
+               :draggable="editingKey !== e.key"
                @dragstart="onDragStart($event, e.key)"
                @dragend="draggingKey = ''; dragOverDir = null"
                class="group relative p-3 rounded-xl flex flex-col items-center gap-2 transition"
@@ -641,7 +668,7 @@ function confirmReset() {
                ]">
             <input type="checkbox" v-model="e.item.selected" :disabled="!e.item.fid" class="absolute top-2 left-2 w-3.5 h-3.5 accent-blue-600 transition-opacity" :class="e.item.selected ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'" />
             <div class="absolute top-1.5 right-1.5 flex items-center gap-0.5 bg-surface/95 border border-subtle rounded-lg p-0.5 shadow-sm transition-opacity opacity-100 md:opacity-0 md:group-hover:opacity-100">
-              <button title="重命名" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key)">
+              <button title="重命名" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key, e.item.proposed_name)">
                 <PluginIcon icon="edit" class="w-3.5 h-3.5" />
               </button>
               <button title="定位原文件" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center" @click="locateSource(e)">
@@ -657,16 +684,23 @@ function confirmReset() {
             </div>
             <input v-if="editingKey === e.key"
                    :data-rename-input="e.key"
-                   v-model="e.item.proposed_name"
+                   v-model="editingDraft"
                    draggable="false"
                    @dragstart.stop.prevent
                    @blur="finishRename(e.item)"
                    @keyup.enter="finishRename(e.item)"
-                   @keyup.esc="editingKey = ''"
+                   @keyup.esc="cancelRename"
                    class="w-full h-7 px-2 rounded-md text-xs font-mono bg-surface border border-accent focus:outline-none text-center" />
-            <span v-else class="text-xs text-ink text-center line-clamp-2 break-all leading-snug" :title="e.item.proposed_name" @dblclick="startRename(e.key)">{{ e.item.proposed_name }}</span>
-            <span v-if="!e.item.fid" class="text-[10px] text-rose-500 font-medium">未匹配</span>
+            <span v-else class="text-xs text-ink text-center line-clamp-2 break-all leading-snug" :title="e.item.proposed_name" @dblclick="startRename(e.key, e.item.proposed_name)">{{ e.item.proposed_name }}</span>
+            <div class="flex items-center gap-1 flex-wrap justify-center">
+              <span v-if="e.item.atomic" class="text-[10px] text-amber-600 dark:text-amber-400">整目录</span>
+              <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold" @click.stop="emit('extract', e.item)">
+                {{ extractingPickcode === e.item.pickcode ? '解压中' : '云解压' }}
+              </button>
+              <span v-if="!e.item.fid" class="text-[10px] text-rose-500 font-medium">未匹配</span>
+            </div>
           </div>
+          <div v-if="!dstViewData.folders.length && !dstViewData.files.length" class="col-span-full py-12 text-center text-xs text-ink-muted">当前目录为空</div>
         </div>
       </div>
     </div>
