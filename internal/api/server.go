@@ -66,6 +66,7 @@ type Server struct {
 	taskCancels      sync.Map
 	monitorStoreMu   sync.Mutex
 	httpClient       *http.Client
+	pluginMgr        *plugins.Manager
 	workbenchExecMu  sync.Mutex
 	barkWin          barkWindowState
 	idemp            idempCache
@@ -84,6 +85,7 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 		startedAt:       time.Now(),
 		localExtractSem: make(chan struct{}, 20),
 		httpClient:      &http.Client{Timeout: 30 * time.Second},
+		pluginMgr:       plugins.NewDefaultManager(),
 		mux:             http.NewServeMux(),
 	}
 	s.reloadP115(context.Background())
@@ -93,6 +95,14 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 }
 
 func (s *Server) Handler() http.Handler { return s.wrapMiddlewares(s.mux) }
+
+// Implement plugins.Host so modular built-in plugins remain decoupled from Server internals.
+func (s *Server) Store() *storage.Store { return s.store }
+func (s *Server) Bus() *events.Bus      { return s.bus }
+func (s *Server) WriteJSON(w http.ResponseWriter, code int, v any) { writeJSON(w, code, v) }
+func (s *Server) DecodeJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes)).Decode(dst)
+}
 
 // StartBackground launches Loom's background 115 offline poller until ctx is canceled.
 type pollerStoreAdapter struct{ store *storage.Store }
@@ -129,6 +139,7 @@ func (s *Server) StartBackground(ctx context.Context) {
 	poller.Start(ctx)
 	s.startAutomation(ctx)
 	s.startLocalMonitor(ctx)
+	s.pluginMgr.StartBackground(ctx, s)
 }
 
 func (s *Server) reloadP115(ctx context.Context) {
@@ -267,6 +278,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/settings/tokens", s.handleListTokens)
 	s.mux.HandleFunc("POST /api/v1/settings/tokens", s.handleCreateToken)
 	s.mux.HandleFunc("DELETE /api/v1/settings/tokens/{id}", s.handleDeleteToken)
+	s.pluginMgr.RegisterAllRoutes(s.mux, s)
 
 	fileServer := http.FileServer(http.FS(s.distFS))
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -406,7 +418,10 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 		statuses["bark_trigger"] = map[string]string{"state": "off", "label": "未启用"}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"plugins": plugins.Catalog(), "statuses": statuses})
+	for k, v := range s.pluginMgr.Statuses(ctx, s) {
+		statuses[k] = v
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"plugins": s.pluginMgr.Catalog(), "statuses": statuses})
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
