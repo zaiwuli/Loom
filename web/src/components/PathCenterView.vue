@@ -111,6 +111,8 @@ function removeSourceItem(idx) {
 async function save() {
   saving.value = true
   try {
+    const minFree = Number(form.value.local.min_free_space_gb)
+    form.value.local.min_free_space_gb = Number.isFinite(minFree) && minFree >= 1 ? Math.min(1024, Math.floor(minFree)) : 5
     const res = await api('/api/v1/settings/paths', { method: 'PUT', body: form.value })
     if (res.paths) {
       form.value = {
@@ -218,7 +220,7 @@ defineExpose({ save, saving, refresh })
           <div class="text-xs text-ink-muted mt-0.5">作为 115 扫描与一键初始化标准目录的根锚点</div>
         </div>
         <div class="flex gap-2">
-          <input v-model="form.p115.cloud_root_cid" placeholder="默认 0" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+          <input v-model="form.p115.cloud_root_cid" @input="form.p115.cloud_root_name = ''" placeholder="默认 0" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
           <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pick115(f => { form.p115.cloud_root_cid = f.cid; form.p115.cloud_root_name = f.name })">选目录</button>
         </div>
       </div>
@@ -229,7 +231,7 @@ defineExpose({ save, saving, refresh })
           <div class="text-xs text-ink-muted mt-0.5">离线导入页面与外部 API 提交磁力/电驴任务的默认落盘目录</div>
         </div>
         <div class="flex gap-2">
-          <input v-model="form.p115.offline_cid" placeholder="推荐指向「离线下载」" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+          <input v-model="form.p115.offline_cid" @input="form.p115.offline_name = ''" placeholder="推荐指向「离线下载」" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
           <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pick115(f => { form.p115.offline_cid = f.cid; form.p115.offline_name = f.name })">选目录</button>
         </div>
       </div>
@@ -240,7 +242,7 @@ defineExpose({ save, saving, refresh })
           <div class="text-xs text-ink-muted mt-0.5">115 云解压与自动接力解压产物的默认落盘目录</div>
         </div>
         <div class="flex gap-2">
-          <input v-model="form.unpack.extract_output_cid" placeholder="留空则解压至源目录" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+          <input v-model="form.unpack.extract_output_cid" @input="form.unpack.extract_output_name = ''" placeholder="留空则解压至源目录" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
           <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pick115(f => { form.unpack.extract_output_cid = f.cid; form.unpack.extract_output_name = f.name })">选目录</button>
         </div>
       </div>
@@ -324,7 +326,7 @@ defineExpose({ save, saving, refresh })
       </div>
       <div class="p-4 space-y-3">
         <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-          <select v-model="newSrc.kind" class="sm:col-span-3 h-9 px-2.5 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
+          <select v-model="newSrc.kind" @change="newSrc.target = ''" class="sm:col-span-3 h-9 px-2.5 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
             <option value="cloud_115">115 云端目录</option>
             <option value="local_dir">NAS 本地挂载目录</option>
           </select>

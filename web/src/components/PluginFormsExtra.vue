@@ -420,7 +420,7 @@ defineExpose({ save, saving })
   <div v-if="pluginId === 'sources'" class="space-y-4">
     <p class="text-xs text-ink-secondary">管理需要持续关注的 115 云端目录或本地 NAS 目录，便于快速进入工作台扫描与归档。</p>
     <div class="grid grid-cols-1 md:grid-cols-4 gap-2">
-      <select v-model="newSrc.kind" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent">
+      <select v-model="newSrc.kind" @change="newSrc.target = ''" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent">
         <option value="cloud_115">115 云目录</option>
         <option value="local_dir">本地 NAS 目录</option>
       </select>

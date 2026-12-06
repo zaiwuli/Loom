@@ -18,7 +18,7 @@ const errMsg = ref('')
 
 // 115 state
 const cid = ref('0')
-const cloudBreadcrumbs = ref([{ cid: '0', name: '115 根目录' }])
+const cloudBreadcrumbs = ref([{ cid: '0', name: '115 根目录', clickable: true }])
 const cloudFolders = ref([])
 const cloudStack = ref([])
 
@@ -30,6 +30,7 @@ const localFolders = ref([])
 const localRoots = ref([])
 
 let reqSeq = 0
+let prevBodyOverflow = ''
 
 const activeFolders = computed(() => {
   const list = mode.value === 'local' ? localFolders.value : cloudFolders.value
@@ -47,6 +48,12 @@ const currentDisplayName = computed(() => {
   return bc.length ? bc[bc.length - 1].name : '115 根目录'
 })
 
+const canSelectCurrent = computed(() => {
+  if (loading.value || !!errMsg.value) return false
+  if (mode.value === 'local') return !!localPath.value
+  return true
+})
+
 async function loadCloud(targetCid, reset = false) {
   const seq = ++reqSeq
   if (reset) cloudStack.value = []
@@ -58,12 +65,13 @@ async function loadCloud(targetCid, reset = false) {
     const res = await api(`/api/v1/p115/folders?cid=${encodeURIComponent(cid.value)}`)
     if (seq !== reqSeq) return
     if (Array.isArray(res.breadcrumbs) && res.breadcrumbs.length) {
-      cloudBreadcrumbs.value = res.breadcrumbs
+      cloudBreadcrumbs.value = res.breadcrumbs.map((s) => ({ cid: s.cid, name: s.name, clickable: true }))
     } else {
-      const segs = [{ cid: '0', name: '115 根目录' }]
-      for (const name of (res.path || [])) {
-        if (name && name !== '0') segs.push({ cid: cid.value, name })
-      }
+      const segs = [{ cid: '0', name: '115 根目录', clickable: true }]
+      const parts = (res.path || []).filter((n) => n && n !== '0')
+      parts.forEach((name, idx) => {
+        segs.push({ cid: idx === parts.length - 1 ? cid.value : '', name, clickable: idx === parts.length - 1 })
+      })
       cloudBreadcrumbs.value = segs
     }
     cloudFolders.value = res.folders || []
@@ -105,34 +113,41 @@ function switchMode(next) {
   errMsg.value = ''
   query.value = ''
   if (next === 'local') {
-    loadLocal(localPath.value || props.initialPath || '')
+    loadLocal(props.initialPath || '')
   } else {
-    loadCloud(cid.value || props.initialCid || '0', false)
+    loadCloud(props.initialCid || '0', true)
   }
 }
 
 function onKeydown(e) {
-  if (e.key === 'Escape' && props.open) emit('close')
+  if (e.key === 'Escape' && props.open) {
+    e.stopImmediatePropagation()
+    emit('close')
+  }
 }
 
 watch(() => props.open, (v) => {
-  document.body.style.overflow = v ? 'hidden' : ''
   if (v) {
-    window.addEventListener('keydown', onKeydown)
+    prevBodyOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    window.addEventListener('keydown', onKeydown, true)
     mode.value = props.initialMode === 'local' ? 'local' : 'cloud_115'
+    cid.value = props.initialCid || '0'
+    localPath.value = props.initialPath || ''
     if (mode.value === 'local') {
       loadLocal(props.initialPath || '')
     } else {
       loadCloud(props.initialCid || '0', true)
     }
   } else {
-    window.removeEventListener('keydown', onKeydown)
+    document.body.style.overflow = prevBodyOverflow
+    window.removeEventListener('keydown', onKeydown, true)
   }
 })
 
 onUnmounted(() => {
-  document.body.style.overflow = ''
-  window.removeEventListener('keydown', onKeydown)
+  if (props.open) document.body.style.overflow = prevBodyOverflow
+  window.removeEventListener('keydown', onKeydown, true)
 })
 
 function enterFolder(f) {
@@ -150,8 +165,11 @@ function goUp() {
     return
   }
   if (cloudBreadcrumbs.value.length >= 2) {
-    loadCloud(cloudBreadcrumbs.value[cloudBreadcrumbs.value.length - 2].cid, false)
-    return
+    const prevSeg = cloudBreadcrumbs.value[cloudBreadcrumbs.value.length - 2]
+    if (prevSeg && prevSeg.cid) {
+      loadCloud(prevSeg.cid, false)
+      return
+    }
   }
   const prev = cloudStack.value.pop() || '0'
   loadCloud(prev, false)
@@ -167,8 +185,8 @@ function selectItem(f) {
 }
 
 function selectCurrent() {
+  if (!canSelectCurrent.value) return
   if (mode.value === 'local') {
-    if (!localPath.value || errMsg.value) return
     emit('select', { mode: 'local', path: localPath.value, name: currentDisplayName.value })
   } else {
     emit('select', { mode: 'cloud_115', cid: cid.value, name: currentDisplayName.value })
@@ -185,7 +203,7 @@ function isRootActive(rt) {
   <div v-if="open"
        class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/65 backdrop-blur-sm p-0 sm:p-6 overscroll-contain"
        @click.self="emit('close')">
-    <div class="w-full sm:max-w-3xl h-[85vh] sm:h-[72vh] sm:max-h-[760px] sm:min-h-[460px] loom-card rounded-t-2xl sm:rounded-2xl shadow-2xl border border-subtle overflow-hidden flex flex-col">
+    <div class="w-full sm:max-w-3xl h-[85dvh] sm:h-[72vh] sm:max-h-[760px] sm:min-h-[460px] loom-card rounded-t-2xl sm:rounded-2xl shadow-2xl border border-subtle overflow-hidden flex flex-col">
       <!-- Header -->
       <div class="px-5 sm:px-6 py-4 border-b border-subtle flex items-center justify-between gap-3 shrink-0 bg-surface">
         <div class="flex items-center gap-3 min-w-0">
@@ -195,7 +213,7 @@ function isRootActive(rt) {
           <div v-if="allowSwitch" class="inline-flex rounded-xl bg-subtle/80 p-0.5 border border-subtle shrink-0">
             <button
               class="px-3 py-1 rounded-lg text-xs font-semibold transition"
-              :class="mode === 'cloud_115' ? 'bg-surface text-accent shadow-sm' : 'text-ink-secondary hover:text-ink'"
+              :class="mode === 'cloud_115' ? 'bg-surface text-accent dark:text-blue-300 shadow-sm' : 'text-ink-secondary hover:text-ink'"
               @click="switchMode('cloud_115')">
               115 云端
             </button>
@@ -222,7 +240,7 @@ function isRootActive(rt) {
         <button v-for="rt in localRoots" :key="rt.path"
                 :disabled="!rt.exists"
                 class="px-3 py-1 rounded-lg text-xs font-mono border transition disabled:opacity-40"
-                :class="isRootActive(rt) ? 'border-accent bg-accent/10 text-accent font-semibold' : 'border-subtle bg-surface text-ink-secondary hover:border-strong'"
+                :class="isRootActive(rt) ? 'border-accent bg-accent/10 text-accent dark:text-blue-300 font-semibold' : 'border-subtle bg-surface text-ink-secondary hover:border-strong'"
                 @click="loadLocal(rt.path)">
           {{ rt.path }}
         </button>
@@ -234,10 +252,11 @@ function isRootActive(rt) {
           <template v-for="(bc, idx) in cloudBreadcrumbs" :key="`${bc.cid}_${idx}`">
             <span v-if="idx > 0" class="text-ink-muted">/</span>
             <button
-              class="px-1.5 py-0.5 rounded-md transition max-w-[200px] truncate"
-              :class="idx === cloudBreadcrumbs.length - 1 ? 'text-ink font-semibold bg-surface/80' : 'text-accent hover:bg-accent/10 font-medium'"
+              :disabled="!bc.clickable"
+              class="px-1.5 py-0.5 rounded-md transition max-w-[200px] truncate disabled:opacity-60"
+              :class="idx === cloudBreadcrumbs.length - 1 ? 'text-ink font-semibold bg-surface/80' : 'text-accent dark:text-blue-300 hover:bg-accent/10 font-medium'"
               :title="bc.name"
-              @click="loadCloud(bc.cid, bc.cid === '0')">
+              @click="bc.clickable && loadCloud(bc.cid, bc.cid === '0')">
               {{ bc.name }}
             </button>
           </template>
@@ -248,7 +267,7 @@ function isRootActive(rt) {
             <span v-if="idx > 0" class="text-ink-muted">/</span>
             <button
               class="px-1.5 py-0.5 rounded-md font-mono transition max-w-[220px] truncate"
-              :class="idx === localBreadcrumbs.length - 1 ? 'text-ink font-semibold bg-surface/80' : 'text-accent hover:bg-accent/10 font-medium'"
+              :class="idx === localBreadcrumbs.length - 1 ? 'text-ink font-semibold bg-surface/80' : 'text-accent dark:text-blue-300 hover:bg-accent/10 font-medium'"
               :title="bc.path"
               @click="loadLocal(bc.path)">
               {{ bc.name }}
@@ -276,7 +295,7 @@ function isRootActive(rt) {
           {{ mode === 'local' ? '正在读取 NAS 本地目录...' : '正在读取 115 云端目录...' }}
         </div>
         <div v-else-if="errMsg" class="h-full min-h-[200px] flex flex-col items-center justify-center gap-2 text-center px-4">
-          <p class="text-sm text-rose-500">{{ errMsg }}</p>
+          <p class="text-sm text-rose-500 dark:text-rose-400">{{ errMsg }}</p>
           <button class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary"
                   @click="mode === 'local' ? loadLocal(localPath) : loadCloud(cid, false)">
             重试
@@ -300,7 +319,7 @@ function isRootActive(rt) {
       </div>
 
       <!-- Footer -->
-      <div class="px-5 sm:px-6 py-3.5 border-t border-subtle bg-subtle/35 flex items-center justify-between gap-3 shrink-0">
+      <div class="px-5 sm:px-6 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex items-center justify-between gap-3 shrink-0">
         <span class="text-xs text-ink-muted font-mono truncate">
           {{ mode === 'local' ? (localPath || '未挂载') : `CID: ${cid}` }}
         </span>
@@ -310,7 +329,7 @@ function isRootActive(rt) {
                   @click="goUp">
             ↑ 上级目录
           </button>
-          <button :disabled="mode === 'local' && (!localPath || !!errMsg)"
+          <button :disabled="!canSelectCurrent"
                   class="h-9 px-4 text-xs font-semibold rounded-lg bg-accent text-white hover:bg-accent-hover transition shadow-sm shadow-blue-500/20 disabled:opacity-40"
                   @click="selectCurrent">
             选择当前目录
