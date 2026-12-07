@@ -7,9 +7,21 @@ const props = defineProps({
   size: { type: String, default: 'md' } // sm | md | lg | raw
 })
 
-const ACCENT_COLORS = new Set(['blue', 'teal', 'indigo'])
-const ACCENT_BADGE = 'bg-accent/12 text-accent ring-accent/20'
-const NEUTRAL_BADGE = 'bg-subtle text-ink-secondary ring-black/5 dark:ring-white/10'
+const COLOR_THEMES = {
+  blue:   'from-blue-500 to-blue-600 text-white ring-white/25 shadow-sm shadow-blue-500/25',
+  indigo: 'from-indigo-500 to-indigo-600 text-white ring-white/25 shadow-sm shadow-indigo-500/25',
+  violet: 'from-violet-500 to-purple-600 text-white ring-white/25 shadow-sm shadow-violet-500/25',
+  purple: 'from-purple-500 to-fuchsia-600 text-white ring-white/25 shadow-sm shadow-purple-500/25',
+  pink:   'from-pink-500 to-rose-500 text-white ring-white/25 shadow-sm shadow-pink-500/25',
+  rose:   'from-rose-500 to-red-600 text-white ring-white/25 shadow-sm shadow-rose-500/25',
+  orange: 'from-orange-400 to-orange-600 text-white ring-white/25 shadow-sm shadow-orange-500/25',
+  amber:  'from-amber-400 to-orange-500 text-white ring-white/25 shadow-sm shadow-amber-500/25',
+  teal:   'from-teal-400 to-emerald-600 text-white ring-white/25 shadow-sm shadow-teal-500/25',
+  cyan:   'from-cyan-400 to-sky-600 text-white ring-white/25 shadow-sm shadow-cyan-500/25',
+  sky:    'from-sky-400 to-blue-600 text-white ring-white/25 shadow-sm shadow-sky-500/25',
+  slate:  'from-slate-500 to-slate-700 text-white ring-white/20 shadow-sm shadow-slate-500/20',
+  steel:  'from-slate-600 to-indigo-700 text-white ring-white/20 shadow-sm shadow-indigo-900/25'
+}
 
 const SIZE_MAP = {
   sm: { box: 'w-8 h-8 rounded-[9px]', svg: 'w-4 h-4' },
@@ -57,12 +69,12 @@ const ICON_PATHS = {
 }
 
 const paths = computed(() => ICON_PATHS[props.icon] || ICON_PATHS.box)
-const themeCls = computed(() => (ACCENT_COLORS.has(props.color) ? ACCENT_BADGE : NEUTRAL_BADGE))
+const themeCls = computed(() => COLOR_THEMES[props.color] || COLOR_THEMES.blue)
 const sizeCls = computed(() => SIZE_MAP[props.size] || SIZE_MAP.md)
 </script>
 
 <template>
-  <div v-if="color" class="shrink-0 flex items-center justify-center ring-1 ring-inset" :class="[themeCls, sizeCls.box]">
+  <div v-if="color" class="shrink-0 flex items-center justify-center bg-gradient-to-br ring-1 ring-inset" :class="[themeCls, sizeCls.box]">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" :class="sizeCls.svg">
       <path v-for="(d, i) in paths" :key="i" :d="d" />
     </svg>

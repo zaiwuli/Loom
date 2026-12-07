@@ -22,6 +22,42 @@ const yearForm = ref({ delete_before_year: 2020, overridesText: '' })
 
 // 3. Junk & Dedup (bound to props.rules)
 const junkForm = ref({ small_video_mb: 100, ad_keyword_max_mb: 20, ad_exts_text: '', ad_keywords_text: '' })
+const newAdExt = ref('')
+const newAdKeyword = ref('')
+
+function parseChipList(text, sepRe) {
+  return String(text || '').split(sepRe).map((s) => s.trim()).filter(Boolean)
+}
+function addAdExts() {
+  const incoming = parseChipList(newAdExt.value, /[,，\s]+/).map((s) => (s.startsWith('.') ? s.toLowerCase() : '.' + s.toLowerCase()))
+  if (!incoming.length) return
+  const cur = parseChipList(junkForm.value.ad_exts_text, /[,，\s]+/)
+  for (const x of incoming) {
+    if (!cur.includes(x)) cur.push(x)
+  }
+  junkForm.value.ad_exts_text = cur.join(', ')
+  newAdExt.value = ''
+}
+function removeAdExt(idx) {
+  const cur = parseChipList(junkForm.value.ad_exts_text, /[,，\s]+/)
+  cur.splice(idx, 1)
+  junkForm.value.ad_exts_text = cur.join(', ')
+}
+function addAdKeywords() {
+  const incoming = parseChipList(newAdKeyword.value, /[,，\n]+/)
+  if (!incoming.length) return
+  const cur = parseChipList(junkForm.value.ad_keywords_text, /[,，\n]+/)
+  for (const x of incoming) {
+    if (!cur.includes(x)) cur.push(x)
+  }
+  junkForm.value.ad_keywords_text = cur.join('\n')
+  newAdKeyword.value = ''
+}
+function removeAdKeyword(idx) {
+  const cur = parseChipList(junkForm.value.ad_keywords_text, /[,，\n]+/)
+  cur.splice(idx, 1)
+  junkForm.value.ad_keywords_text = cur.join('\n')
+}
 
 // 4. Media extensions (bound to props.rules)
 const mediaForm = ref({ video: '', image: '', audio: '', archive: '', subtitle: '' })
@@ -356,27 +392,83 @@ defineExpose({ save, saving })
     </div>
   </div>
 
-  <!-- 3. Junk & Dedup -->
-  <div v-else-if="pluginId === 'junk'" class="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-    <div class="space-y-4">
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label class="block text-xs font-semibold text-ink-secondary mb-1.5">小视频过滤阈值（MB）</label>
-          <input v-model.number="junkForm.small_video_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+  <div v-else-if="pluginId === 'junk'" class="space-y-5">
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div class="rounded-2xl border border-subtle bg-subtle/30 p-4 space-y-3">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <div class="text-[15px] font-bold text-ink">小视频过滤阈值</div>
+            <p class="text-[13px] text-ink-muted mt-0.5">小于该体积的视频将自动归入待清理</p>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <input v-model.number="junkForm.small_video_mb" type="number" min="0" class="w-24 h-10 px-3 rounded-xl text-base font-mono font-bold text-right border border-subtle bg-surface focus:outline-none focus:border-accent" />
+            <span class="text-sm font-semibold text-ink-muted">MB</span>
+          </div>
         </div>
-        <div>
-          <label class="block text-xs font-semibold text-ink-secondary mb-1.5">含广告词文件体积上限（MB）</label>
-          <input v-model.number="junkForm.ad_keyword_max_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-xs text-ink-muted">常用预设：</span>
+          <button v-for="v in [50, 100, 150, 200]" :key="v" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition" :class="junkForm.small_video_mb === v ? 'bg-accent text-accent-fg' : 'bg-surface border border-subtle text-ink-secondary hover:text-ink'" @click="junkForm.small_video_mb = v">{{ v }} MB</button>
         </div>
       </div>
-      <div>
-        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">广告/垃圾文件后缀（逗号分隔）</label>
-        <input v-model="junkForm.ad_exts_text" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+
+      <div class="rounded-2xl border border-subtle bg-subtle/30 p-4 space-y-3">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <div class="text-[15px] font-bold text-ink">含广告词文件体积上限</div>
+            <p class="text-[13px] text-ink-muted mt-0.5">命中广告词且小于此体积的文件才判定为垃圾</p>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <input v-model.number="junkForm.ad_keyword_max_mb" type="number" min="0" class="w-24 h-10 px-3 rounded-xl text-base font-mono font-bold text-right border border-subtle bg-surface focus:outline-none focus:border-accent" />
+            <span class="text-sm font-semibold text-ink-muted">MB</span>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-xs text-ink-muted">常用预设：</span>
+          <button v-for="v in [10, 20, 50]" :key="v" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition" :class="junkForm.ad_keyword_max_mb === v ? 'bg-accent text-accent-fg' : 'bg-surface border border-subtle text-ink-secondary hover:text-ink'" @click="junkForm.ad_keyword_max_mb = v">{{ v }} MB</button>
+        </div>
       </div>
     </div>
-    <div>
-      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">广告关键词（每行一个或逗号分隔）</label>
-      <textarea v-model="junkForm.ad_keywords_text" rows="5" class="w-full p-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"></textarea>
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <div class="lg:col-span-5 rounded-2xl border border-subtle p-4 space-y-3.5">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="text-[15px] font-bold text-ink">广告 / 垃圾文件后缀</div>
+            <p class="text-[13px] text-ink-muted mt-0.5">匹配以下后缀自动归入待清理</p>
+          </div>
+          <span class="text-xs font-mono text-ink-muted">{{ parseChipList(junkForm.ad_exts_text, /[,，\s]+/).length }} 项</span>
+        </div>
+        <div class="flex gap-2">
+          <input v-model="newAdExt" placeholder="输入后缀如 .exe 按回车添加" class="flex-1 h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" @keyup.enter="addAdExts" />
+          <button class="shrink-0 h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold" @click="addAdExts">添加</button>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <span v-for="(ext, idx) in parseChipList(junkForm.ad_exts_text, /[,，\s]+/)" :key="ext + idx" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-mono bg-subtle border border-subtle text-ink">
+            <span>{{ ext }}</span>
+            <button class="text-ink-muted hover:text-rose-500 text-base leading-none" title="移除" @click="removeAdExt(idx)">×</button>
+          </span>
+        </div>
+      </div>
+
+      <div class="lg:col-span-7 rounded-2xl border border-subtle p-4 space-y-3.5">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="text-[15px] font-bold text-ink">广告关键词胶囊墙</div>
+            <p class="text-[13px] text-ink-muted mt-0.5">支持逗号分隔一次添加多个词，点击 × 即可移除</p>
+          </div>
+          <span class="text-xs font-mono text-ink-muted">{{ parseChipList(junkForm.ad_keywords_text, /[,，\n]+/).length }} 词</span>
+        </div>
+        <div class="flex gap-2">
+          <input v-model="newAdKeyword" placeholder="输入新广告词（支持逗号一次加多个），按回车添加" class="flex-1 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" @keyup.enter="addAdKeywords" />
+          <button class="shrink-0 h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold" @click="addAdKeywords">添加</button>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <span v-for="(kw, idx) in parseChipList(junkForm.ad_keywords_text, /[,，\n]+/)" :key="kw + idx" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm bg-subtle border border-subtle text-ink">
+            <span>{{ kw }}</span>
+            <button class="text-ink-muted hover:text-rose-500 text-base leading-none" title="移除" @click="removeAdKeyword(idx)">×</button>
+          </span>
+        </div>
+      </div>
     </div>
   </div>
 
