@@ -65,7 +65,6 @@ func (s *Server) loadUnpackConfig(ctx context.Context) UnpackConfig {
 		AutoExtractOffline:  boolPtr(true),
 		OutputDateDir:       boolPtr(true),
 		SquashRoot:          boolPtr(true),
-		OriginalAction:      "archive",
 		Passwords:           []string{},
 	}
 	_, _ = s.store.GetJSON(ctx, "unpack_config", &cfg)
