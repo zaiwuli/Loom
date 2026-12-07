@@ -77,43 +77,6 @@ func (s *Server) loadBarkTriggerConfig(ctx context.Context) BarkTriggerConfig {
 	return cfg
 }
 
-func (s *Server) effectiveBarkScanCID(cfg BarkTriggerConfig) string {
-	scanCID := strings.TrimSpace(cfg.ScanCID)
-	if scanCID == "" {
-		s.mu.RLock()
-		scanCID = strings.TrimSpace(s.p115.OfflineCID)
-		if scanCID == "" {
-			scanCID = strings.TrimSpace(s.p115.CloudRootCID)
-		}
-		s.mu.RUnlock()
-	}
-	return scanCID
-}
-
-func (s *Server) resolveEffectiveBarkPrefix(ctx context.Context, cfg BarkTriggerConfig) string {
-	if p := normalizeBarkPath(cfg.BarkPrefix); p != "" {
-		return p
-	}
-	scanCID := s.effectiveBarkScanCID(cfg)
-	if scanCID == "" || scanCID == "0" {
-		return ""
-	}
-	s.mu.RLock()
-	client := s.client
-	s.mu.RUnlock()
-	if client == nil {
-		return ""
-	}
-	if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-		return ""
-	}
-	segs, err := client.DirectoryPath(ctx, scanCID)
-	if err != nil || len(segs) == 0 {
-		return ""
-	}
-	return normalizeBarkPath("/" + strings.Join(segs, "/"))
-}
-
 func (s *Server) handleGetBarkTrigger(w http.ResponseWriter, r *http.Request) {
 	cfg := s.loadBarkTriggerConfig(r.Context())
 	s.barkWin.mu.Lock()
@@ -152,14 +115,9 @@ func (s *Server) handlePutBarkTrigger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.ForwardURL = fwd
-	req.ScanCID = strings.TrimSpace(req.ScanCID)
-	req.ScanName = strings.TrimSpace(req.ScanName)
+	req.ScanCID = ""
+	req.ScanName = ""
 	req.BarkPrefix = normalizeBarkPath(req.BarkPrefix)
-	if req.BarkPrefix == "" {
-		if autoPrefix := s.resolveEffectiveBarkPrefix(r.Context(), req); autoPrefix != "" {
-			req.BarkPrefix = autoPrefix
-		}
-	}
 	if err := s.store.SetJSON(r.Context(), "bark_trigger_config", req); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -299,17 +257,14 @@ func normalizeBarkPath(raw string) string {
 func matchBarkPrefix(reportedPath, prefix string) (relPath string, matched bool) {
 	reportedPath = normalizeBarkPath(reportedPath)
 	prefix = normalizeBarkPath(prefix)
-	if reportedPath == "" || prefix == "" {
+	if reportedPath == "" {
 		return "", false
 	}
-	if reportedPath == prefix {
-		return "", true
-	}
-	if !strings.HasPrefix(reportedPath, prefix+"/") {
+	if prefix != "" && reportedPath != prefix && !strings.HasPrefix(reportedPath, prefix+"/") {
 		return "", false
 	}
-	rel := strings.Trim(strings.TrimPrefix(reportedPath, prefix), "/")
-	if rel != "" && len(strings.Split(rel, "/")) > 8 {
+	rel := strings.Trim(reportedPath, "/")
+	if rel == "" || len(strings.Split(rel, "/")) > 8 {
 		return "", false
 	}
 	return rel, true
@@ -323,7 +278,7 @@ func (s *Server) ingestBarkSignal(ctx context.Context, cfg BarkTriggerConfig, ti
 		reported = normalizeBarkPath(m[1])
 	}
 
-	effectivePrefix := s.resolveEffectiveBarkPrefix(ctx, cfg)
+	effectivePrefix := normalizeBarkPath(cfg.BarkPrefix)
 	relPath, matched := matchBarkPrefix(reported, effectivePrefix)
 
 	// Passthrough forward to real Bark server if configured.
@@ -370,11 +325,12 @@ func (s *Server) ingestBarkSignal(ctx context.Context, cfg BarkTriggerConfig, ti
 
 	msg := fmt.Sprintf("收到 Bark 信号（当前窗口累计 %d 条，%d 秒后触发）", cnt, cfg.WindowSec)
 	if matched {
-		disp := "/"
-		if relPath != "" {
-			disp = "/" + relPath
+		disp := "/" + relPath
+		if effectivePrefix != "" {
+			msg += fmt.Sprintf("：命中前缀 %s → 定向路径 %s", effectivePrefix, disp)
+		} else {
+			msg += fmt.Sprintf("：定向路径 %s", disp)
 		}
-		msg += fmt.Sprintf("：命中前缀 %s → 相对路径 %s", effectivePrefix, disp)
 	} else if reported != "" {
 		msg += fmt.Sprintf("：路径 %s 未命中前缀 %s（已忽略防风控）", reported, effectivePrefix)
 	} else {
@@ -415,21 +371,11 @@ func (s *Server) fireBarkWindow(winID string) {
 	}
 
 	cfg := s.loadBarkTriggerConfig(ctx)
-	scanCID := s.effectiveBarkScanCID(cfg)
-	if scanCID == "" {
-		summary := fmt.Sprintf("Bark 窗口到期（合并 %d 条信号）：未配置有效监控目录 CID，已跳过", count)
-		s.barkWin.mu.Lock()
-		s.barkWin.lastSummary = summary
-		s.barkWin.mu.Unlock()
-		s.store.AppendLog(ctx, "bark", "warn", summary)
-		return
-	}
-
 	totalScanned := 0
 	submitted := 0
 	failedTargets := 0
 	for _, t := range targets {
-		scanned, sub, err := s.scanBarkTarget(ctx, scanCID, t, cfg.AutoExtract)
+		scanned, sub, err := s.scanBarkTarget(ctx, "0", t, cfg.AutoExtract)
 		if err != nil {
 			failedTargets++
 			disp := "/"

@@ -503,10 +503,10 @@ async function initCloudDirs() {
 }
 
 const PLUGIN_STATUS_STYLES = {
-  active: { pill: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 ring-emerald-500/20', dot: 'bg-emerald-500' },
-  idle:   { pill: 'bg-accent/10 text-accent ring-accent/20', dot: 'bg-accent' },
-  warn:   { pill: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 ring-amber-500/20', dot: 'bg-amber-500' },
-  off:    { pill: 'bg-subtle text-ink-muted ring-black/5 dark:ring-white/10', dot: 'bg-slate-400' }
+  active: { pill: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-emerald-500/30 font-semibold', dot: 'bg-emerald-500' },
+  idle:   { pill: 'bg-accent/12 text-accent ring-accent/25 font-medium', dot: 'bg-accent' },
+  warn:   { pill: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 ring-amber-500/30 font-semibold', dot: 'bg-amber-500' },
+  off:    { pill: 'bg-slate-500/10 text-ink-muted ring-slate-500/20 font-medium', dot: 'bg-slate-400' }
 }
 
 function getPluginStatus(pl) {
@@ -526,7 +526,7 @@ function getPluginStatus(pl) {
     return n > 0 ? { state: 'active', label: `${n} 条密码` } : { state: 'off', label: '暂无密码' }
   }
   if (id === 'ocr') {
-    return ocrForm.value.enabled ? { state: 'active', label: '已启用' } : { state: 'idle', label: '按需待机' }
+    return ocrForm.value.enabled ? { state: 'active', label: '已启用' } : { state: 'off', label: '未启用' }
   }
   if (id === 'categories') {
     const n = (rules.value?.categories || []).filter((c) => c.enabled).length
@@ -609,6 +609,7 @@ function openPlugin(p) {
 function closePlugin() {
   activePlugin.value = null
   try { history.replaceState(null, '', `#${tab.value}`) } catch {}
+  loadAll(false)
 }
 
 async function saveP115() {
@@ -1432,15 +1433,6 @@ onUnmounted(() => {
                   <button class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="openPicker(f => p115Form.cloud_root_cid = f.cid)">选目录</button>
                 </div>
               </div>
-              <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div>
-                  <div class="text-[15px] font-semibold text-ink">一键初始化标准云目录</div>
-                  <div class="text-xs text-ink-muted mt-0.5">在根目录下自动创建「离线下载 / 解压输出 / 归档区（含原包留存）」</div>
-                </div>
-                <button :disabled="initDirsBusy" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="initCloudDirs">
-                  {{ initDirsBusy ? '创建中...' : '一键创建标准目录' }}
-                </button>
-              </div>
             </div>
           </div>
 
@@ -1785,6 +1777,7 @@ onUnmounted(() => {
               @open-picker="openPicker"
               @save-rules="saveRulesPayload"
               @save-git="saveGitPlanCfg"
+              @saved="loadAll(false)"
               @toast="showToast"
               @jump-workbench="closePlugin(); switchTab('workbench'); aiMenuOpen = true"
             />
