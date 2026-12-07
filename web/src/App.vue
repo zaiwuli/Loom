@@ -112,6 +112,50 @@ const cacheClearing = ref(false)
 const extractingPickcode = ref('')
 const pwdModalItem = ref(null)
 const pwdModalInput = ref('')
+const cidNameMap = ref((() => {
+  try { return JSON.parse(localStorage.getItem('loom_cid_names') || '{}') } catch { return {} }
+})())
+const cidResolving = new Set()
+
+function rememberCIDName(cid, name) {
+  const k = String(cid || '').trim()
+  const v = String(name || '').trim()
+  if (!k || !v) return
+  if (cidNameMap.value[k] === v) return
+  cidNameMap.value = { ...cidNameMap.value, [k]: v }
+  try { localStorage.setItem('loom_cid_names', JSON.stringify(cidNameMap.value)) } catch {}
+}
+
+function resolveCIDNameLazy(cid) {
+  const k = String(cid || '').trim()
+  if (!k || k === '0' || cidNameMap.value[k] || cidResolving.has(k) || !health.value.p115_connected) return
+  if (!/^[1-9]\d*$/.test(k)) return
+  cidResolving.add(k)
+  api(`/api/v1/p115/folders?cid=${encodeURIComponent(k)}`)
+    .then((res) => {
+      const segs = Array.isArray(res?.path) && res.path.length
+        ? res.path
+        : (Array.isArray(res?.breadcrumbs) ? res.breadcrumbs.filter((b) => b.cid !== '0').map((b) => b.name) : [])
+      if (segs.length) rememberCIDName(k, segs[segs.length - 1])
+    })
+    .catch(() => {})
+    .finally(() => { cidResolving.delete(k) })
+}
+
+function displayCIDName(cid, explicitName = '', fallback = '根目录（默认）') {
+  const exp = String(explicitName || '').trim()
+  const k = String(cid || '').trim()
+  if (exp) {
+    if (k) rememberCIDName(k, exp)
+    return exp
+  }
+  if (!k) return fallback
+  if (k === '0') return '115 根目录'
+  if (cidNameMap.value[k]) return cidNameMap.value[k]
+  resolveCIDNameLazy(k)
+  return `目录 #${k}`
+}
+
 const toastMsg = ref('')
 const iconMissing = ref(false)
 const pickerOpen = ref(false)
@@ -185,6 +229,8 @@ async function loadAll(includeLogs = true) {
   if (results[3].status === 'fulfilled') {
     const p115 = results[3].value
     p115Form.value = { cookie: '', has_cookie: !!p115.has_cookie, cloud_root_cid: p115.cloud_root_cid || '', cloud_root_name: p115.cloud_root_name || '', offline_cid: p115.offline_cid || '', offline_name: p115.offline_name || '', scan_depth: p115.scan_depth || 3 }
+    if (p115.cloud_root_cid && p115.cloud_root_name) rememberCIDName(p115.cloud_root_cid, p115.cloud_root_name)
+    if (p115.offline_cid && p115.offline_name) rememberCIDName(p115.offline_cid, p115.offline_name)
     if (p115.offline_cid && !magnetTargetCid.value) { magnetTargetCid.value = p115.offline_cid; magnetTargetName.value = p115.offline_name || '离线下载' }
   }
   if (results[4].status === 'fulfilled') {
@@ -522,17 +568,22 @@ async function initCloudDirs() {
       body: { root_cid: p115Form.value.cloud_root_cid || '' },
       timeoutMs: 30000
     })
-    if (res.offline_cid && !magnetTargetCid.value) {
-      magnetTargetCid.value = res.offline_cid
-      magnetTargetName.value = '离线下载'
+    if (res.offline_cid) {
+      rememberCIDName(res.offline_cid, '离线下载')
+      if (!magnetTargetCid.value) {
+        magnetTargetCid.value = res.offline_cid
+        magnetTargetName.value = '离线下载'
+      }
     }
     if (res.extract_cid) {
+      rememberCIDName(res.extract_cid, '解压输出')
       if (!unpackForm.value.extract_output_cid) unpackForm.value.extract_output_cid = res.extract_cid
       if (!wbScanCid.value) {
         wbScanCid.value = res.extract_cid
         wbScanName.value = '解压输出'
       }
     }
+    if (res.archive_cid) rememberCIDName(res.archive_cid, '归档区')
     await loadAll(false)
     pathCenterRef.value?.refresh?.()
     showToast('已创建「离线下载 / 解压输出 / 归档区」，解压输出与日期折叠已自动关联')
@@ -1152,8 +1203,13 @@ const namingWordsList = computed(() =>
   stripPrefixLines.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
 )
 
-const selectedCategory = computed(() => {
+const sortedCategories = computed(() => {
   const list = rules.value?.categories || []
+  return [...list].sort((a, b) => (Number(a.priority) || 50) - (Number(b.priority) || 50))
+})
+
+const selectedCategory = computed(() => {
+  const list = sortedCategories.value
   if (!list.length) return null
   return list.find((c) => c.id === selectedCatId.value) || list[0]
 })
@@ -1225,8 +1281,10 @@ function addCategory() {
   selectedCatId.value = id
 }
 
-function removeCategory(idx) {
+function removeCategory(idOrIdx) {
   if (!rules.value?.categories) return
+  const idx = typeof idOrIdx === 'string' ? rules.value.categories.findIndex((c) => c.id === idOrIdx) : idOrIdx
+  if (idx < 0) return
   const target = rules.value.categories[idx]
   if (target?.builtin) return
   rules.value.categories.splice(idx, 1)
@@ -1310,6 +1368,7 @@ function openPicker(cbOrOpts) {
   pickerOpen.value = true
 }
 function onPicked(folder) {
+  if (folder?.cid && folder?.name) rememberCIDName(folder.cid, folder.name)
   if (typeof pickerTarget.value === 'function') pickerTarget.value(folder)
 }
 
@@ -1547,7 +1606,7 @@ onUnmounted(() => {
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
                   <div class="text-[15px] font-semibold text-ink">云根目录 CID</div>
-                  <div class="text-xs text-ink-muted mt-0.5">作为离线下载、扫描与目录初始化的默认根锚点</div>
+                  <div class="text-xs text-ink-muted mt-0.5">作为离线下载、扫描与目录初始化的默认根锚点<span v-if="p115Form.cloud_root_cid" class="text-accent font-medium"> · {{ displayCIDName(p115Form.cloud_root_cid, p115Form.cloud_root_name) }}</span></div>
                 </div>
                 <div class="flex gap-2 w-full sm:w-auto">
                   <input v-model="p115Form.cloud_root_cid" placeholder="默认 0" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -1577,7 +1636,7 @@ onUnmounted(() => {
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
                   <div class="text-[15px] font-semibold text-ink">默认解压输出目录 CID</div>
-                  <div class="text-xs text-ink-muted mt-0.5">云解压与本地解压产物统一落地到此目录（推荐指向「解压输出」）</div>
+                  <div class="text-xs text-ink-muted mt-0.5">云解压与本地解压产物统一落地到此目录<span v-if="unpackForm.extract_output_cid" class="text-accent font-medium"> · {{ displayCIDName(unpackForm.extract_output_cid, unpackForm.extract_output_name) }}</span></div>
                 </div>
                 <div class="flex gap-2 w-full sm:w-auto">
                   <input v-model="unpackForm.extract_output_cid" placeholder="留空则解压至源目录" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -1688,7 +1747,7 @@ onUnmounted(() => {
                 </div>
                 <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
                   <div
-                    v-for="c in rules.categories"
+                    v-for="c in sortedCategories"
                     :key="c.id"
                     class="p-4 flex items-center justify-between gap-3 cursor-pointer transition"
                     :class="selectedCategory?.id === c.id ? 'bg-accent/10 border-l-4 border-l-[rgb(var(--accent))]' : 'hover:bg-subtle/40'"
@@ -1715,7 +1774,7 @@ onUnmounted(() => {
                   <button
                     v-if="!selectedCategory.builtin"
                     class="h-9 px-3.5 rounded-xl text-sm font-semibold text-rose-500 hover:bg-rose-500/10"
-                    @click="removeCategory(rules.categories.indexOf(selectedCategory))"
+                    @click="removeCategory(selectedCategory.id)"
                   >删除分类</button>
                   <span v-else class="px-2.5 py-1 rounded-lg bg-subtle text-xs font-medium text-ink-muted">内置核心分类</span>
                 </div>
@@ -2074,7 +2133,7 @@ onUnmounted(() => {
               <div class="flex items-center gap-2 min-w-0">
                 <PluginIcon icon="folder" class="w-4 h-4 text-amber-500 shrink-0" />
                 <span class="text-ink-muted shrink-0">保存至</span>
-                <span class="font-medium text-ink truncate">{{ magnetTargetName || (magnetTargetCid ? `目录 #${magnetTargetCid}` : '根目录（默认）') }}</span>
+                <span class="font-medium text-ink truncate">{{ displayCIDName(magnetTargetCid, magnetTargetName, '根目录（默认）') }}</span>
               </div>
               <button class="text-accent hover:underline font-medium shrink-0" @click="openPicker(f => { magnetTargetCid = f.cid; magnetTargetName = f.name })">更改</button>
             </div>
@@ -2117,7 +2176,7 @@ onUnmounted(() => {
                     <PluginIcon icon="folder" class="w-4 h-4 text-amber-500 shrink-0" />
                     <div class="min-w-0">
                       <div class="text-xs text-ink-muted">待整理源目录</div>
-                      <div class="text-xs font-semibold text-ink truncate">{{ wbScanName || (wbScanCid ? `目录 #${wbScanCid}` : '根目录（默认）') }}</div>
+                      <div class="text-xs font-semibold text-ink truncate">{{ displayCIDName(wbScanCid, wbScanName, '根目录（默认）') }}</div>
                     </div>
                   </div>
                   <button class="shrink-0 h-7 px-2.5 rounded-md border border-subtle bg-surface hover:border-strong text-xs font-medium" @click="openPicker(f => { wbScanCid = f.cid; wbScanName = f.name; wbItems = [] })">选择</button>
@@ -2127,7 +2186,7 @@ onUnmounted(() => {
                     <PluginIcon icon="archive" class="w-4 h-4 text-accent shrink-0" />
                     <div class="min-w-0">
                       <div class="text-xs text-ink-muted">目标归档分类库（可选）</div>
-                      <div class="text-xs font-semibold text-ink truncate">{{ wbOutputName || (wbOutputCid ? `目录 #${wbOutputCid}` : (rules?.default_output_root_cid ? `默认归档分类库 #${rules.default_output_root_cid}` : '按预览结构整理')) }}</div>
+                      <div class="text-xs font-semibold text-ink truncate">{{ displayCIDName(wbOutputCid || rules?.default_output_root_cid, wbOutputName, '按预览结构整理') }}</div>
                     </div>
                   </div>
                   <div class="flex items-center gap-1 shrink-0">
@@ -2462,7 +2521,7 @@ onUnmounted(() => {
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 rounded-xl bg-subtle/50 border border-subtle p-3 text-xs">
             <div><span class="text-ink-muted block">当前状态</span><span class="font-semibold text-ink">{{ STATUS_LABELS[detailTask.status] || detailTask.status }}</span></div>
             <div><span class="text-ink-muted block">执行阶段</span><span class="font-semibold text-ink">{{ taskStageLabel(detailTask) }}</span></div>
-            <div><span class="text-ink-muted block">目标目录 CID</span><span class="font-mono text-ink">{{ detailTask.target_cid || '--' }}</span></div>
+            <div><span class="text-ink-muted block">目标目录</span><span class="font-medium text-ink break-all">{{ detailTask.target_cid ? displayCIDName(detailTask.target_cid, "", "--") : "--" }}</span></div>
             <div><span class="text-ink-muted block">创建时间</span><span class="font-mono text-ink">{{ formatTimeShort(detailTask.created_at) }}</span></div>
             <div><span class="text-ink-muted block">更新时间</span><span class="font-mono text-ink">{{ formatTimeShort(detailTask.updated_at) }}</span></div>
           </div>
@@ -2569,7 +2628,7 @@ onUnmounted(() => {
         </div>
         <div class="p-6 space-y-4 overflow-y-auto loom-scroll flex-1">
           <div class="rounded-xl bg-subtle/60 border border-subtle px-4 py-2.5 text-xs text-ink-secondary flex items-center justify-between gap-3">
-            <span class="truncate">匹配源目录：<strong class="text-ink">{{ wbScanName || (wbScanCid ? `目录 #${wbScanCid}` : '根目录（默认）') }}</strong></span>
+            <span class="truncate">匹配源目录：<strong class="text-ink">{{ displayCIDName(wbScanCid, wbScanName, '根目录（默认）') }}</strong></span>
             <span v-if="gitPlanCfg.has_token" class="shrink-0 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-xs font-semibold">Token 已保存</span>
           </div>
           <div class="rounded-xl border border-subtle bg-subtle/25 p-4 space-y-3">
