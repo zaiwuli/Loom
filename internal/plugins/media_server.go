@@ -212,7 +212,7 @@ func (p *MediaServerPlugin) Start(ctx context.Context, host Host) {
 					continue
 				}
 				p.mu.Lock()
-				if time.Since(p.lastFired) < 30*time.Second {
+				if time.Since(p.lastFired) < 2*time.Minute {
 					p.mu.Unlock()
 					continue
 				}

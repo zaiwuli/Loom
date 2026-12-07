@@ -88,6 +88,7 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 		pluginMgr:       plugins.NewDefaultManager(),
 		mux:             http.NewServeMux(),
 	}
+	s.initCircuitPersistence(context.Background())
 	s.reloadP115(context.Background())
 	s.reloadOCR(context.Background())
 	s.routes()
@@ -142,6 +143,26 @@ func (s *Server) StartBackground(ctx context.Context) {
 	s.pluginMgr.StartBackground(ctx, s)
 }
 
+type persistedCircuitState struct {
+	UntilUnix int64  `json:"until_unix"`
+	Code      string `json:"code"`
+}
+
+func (s *Server) initCircuitPersistence(ctx context.Context) {
+	var saved persistedCircuitState
+	if ok, err := s.store.GetJSON(ctx, "p115_circuit_state", &saved); err == nil && ok && saved.UntilUnix > time.Now().Unix() {
+		until := time.Unix(saved.UntilUnix, 0)
+		s.gov.RestoreCircuit(until, saved.Code)
+		s.gateway.TriggerCooldown(time.Until(until))
+	}
+	s.gov.SetOnCircuit(func(until time.Time, code string) {
+		_ = s.store.SetJSON(context.Background(), "p115_circuit_state", persistedCircuitState{
+			UntilUnix: until.Unix(),
+			Code:      code,
+		})
+	})
+}
+
 func (s *Server) reloadP115(ctx context.Context) {
 	var pc P115Config
 	if ok, err := s.store.GetJSON(ctx, "p115_config", &pc); err == nil && ok {
@@ -171,8 +192,6 @@ func (s *Server) reloadP115(ctx context.Context) {
 		s.p115 = pc
 		s.cookieDecryptErr = decryptFailed
 		if plainCookie != "" {
-			s.gov.ResetCircuit()
-			s.gateway.ResetCooldown()
 			if c, err := p115.NewClient(plainCookie, s.gov); err == nil {
 				c.SetOnCooldown(s.gateway.TriggerCooldown)
 				s.client = c
@@ -495,6 +514,7 @@ func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 	cur := s.p115
 	s.mu.RUnlock()
 
+	cookieUpdated := false
 	if c := strings.TrimSpace(req.Cookie); c != "" {
 		sealed, err := s.store.SealString(c)
 		if err != nil {
@@ -503,6 +523,7 @@ func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 		}
 		cur.CookieSealed = sealed
 		cur.HasCookie = true
+		cookieUpdated = true
 	}
 	cur.Cookie = ""
 	cur.CloudRootCID = strings.TrimSpace(req.CloudRootCID)
@@ -521,6 +542,11 @@ func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.SetJSON(r.Context(), "p115_config", cur); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	if cookieUpdated {
+		s.gov.ResetCircuit()
+		s.gateway.ResetCooldown()
+		_ = s.store.SetJSON(r.Context(), "p115_circuit_state", persistedCircuitState{})
 	}
 	s.reloadP115(r.Context())
 	s.store.AppendLog(r.Context(), "system", "info", "已更新 115 网盘连接配置")
@@ -600,22 +626,6 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 
 	var pathParts []string
 	breadcrumbs := []p115.PathSegment{{CID: "0", Name: "115 根目录"}}
-	if cid != "0" {
-		if err := s.gateway.Acquire(r.Context(), p115.P0Interactive); err == nil {
-			if segs, err := c.DirectoryBreadcrumbs(r.Context(), cid); err == nil && len(segs) > 0 {
-				breadcrumbs = segs
-				for _, seg := range segs {
-					if seg.CID != "0" {
-						pathParts = append(pathParts, seg.Name)
-					}
-				}
-			} else if s.gateway.Acquire(r.Context(), p115.P0Interactive) == nil {
-				if parts, err := c.DirectoryPath(r.Context(), cid); err == nil {
-					pathParts = parts
-				}
-			}
-		}
-	}
 
 	folders := make([]folderItem, 0, 32)
 	offset := 0
@@ -628,6 +638,14 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
+		}
+		if pageNum == 0 && len(page.Breadcrumbs) > 0 {
+			breadcrumbs = page.Breadcrumbs
+			for _, seg := range page.Breadcrumbs {
+				if seg.CID != "0" {
+					pathParts = append(pathParts, seg.Name)
+				}
+			}
 		}
 		for _, f := range page.Files {
 			if f.IsDir && f.FID != "" {

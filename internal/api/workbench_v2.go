@@ -105,58 +105,42 @@ func (s *Server) handleSyncOutputIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	type dirNode struct {
-		cid   string
-		rel   string
-		depth int
-	}
-	queue := []dirNode{{cid: rootCID, rel: "", depth: 0}}
 	entries := make(map[string]string, 256)
 	scanned := 0
-	const maxDepth = 4
 	const maxFiles = 5000
+	const maxPages = 6
 
-	for len(queue) > 0 && scanned < maxFiles {
+	// Use flat recursive listing (up to 1150 files/page -> 5000 files in ~5 calls instead of hundreds of BFS calls).
+	offset := 0
+	for pageNum := 0; pageNum < maxPages && scanned < maxFiles; pageNum++ {
 		if r.Context().Err() != nil {
 			break
 		}
-		cur := queue[0]
-		queue = queue[1:]
-		offset := 0
-		for pageNum := 0; pageNum < 5 && scanned < maxFiles; pageNum++ {
-			if err := s.gateway.Acquire(r.Context(), p115.P2Background); err != nil {
-				writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
-				return
+		if err := s.gateway.Acquire(r.Context(), p115.P2Background); err != nil {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
+			return
+		}
+		page, err := client.FilesRecursive(r.Context(), rootCID, offset)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "扫描归档分类库失败：" + err.Error()})
+			return
+		}
+		for _, f := range page.Files {
+			if f.IsDir {
+				continue
 			}
-			page, err := client.Files(r.Context(), cur.cid, offset)
-			if err != nil {
-				writeJSON(w, http.StatusBadGateway, map[string]any{"error": "扫描归档分类库失败：" + err.Error()})
-				return
+			scanned++
+			if sh := strings.ToLower(strings.TrimSpace(f.SHA1)); sh != "" {
+				entries[sh] = f.Name
 			}
-			for _, f := range page.Files {
-				rel := f.Name
-				if cur.rel != "" {
-					rel = cur.rel + "/" + f.Name
-				}
-				if f.IsDir {
-					if cur.depth < maxDepth && f.FID != "" {
-						queue = append(queue, dirNode{cid: f.FID, rel: rel, depth: cur.depth + 1})
-					}
-					continue
-				}
-				scanned++
-				if sh := strings.ToLower(strings.TrimSpace(f.SHA1)); sh != "" {
-					entries[sh] = rel
-				}
-				if scanned >= maxFiles {
-					break
-				}
-			}
-			if page.NextOffset == nil || *page.NextOffset <= offset {
+			if scanned >= maxFiles {
 				break
 			}
-			offset = *page.NextOffset
 		}
+		if page.NextOffset == nil || *page.NextOffset <= offset {
+			break
+		}
+		offset = *page.NextOffset
 	}
 
 	idx := OutputSHA1Index{
@@ -406,8 +390,15 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 	var errs []string
 	folderCache := map[string]string{}
 
-	// Reverse order restore: rename back + move back to original folder.
-	for i := len(target.Items) - 1; i >= 0; i-- {
+	// Group rollback moves & renames in batches of <=50 to prevent 115 write-rate bursts.
+	type moveKey struct{ src, dst string }
+	moveGroups := map[moveKey][]string{}
+	moveOrder := []moveKey{}
+	renameGroups := map[string]map[string]string{}
+	renameOrder := []string{}
+	fatalStop := false
+
+	for i := len(target.Items) - 1; i >= 0 && !fatalStop; i-- {
 		it := target.Items[i]
 		if strings.TrimSpace(it.FID) == "" || strings.TrimSpace(it.ParentCID) == "" {
 			continue
@@ -430,12 +421,16 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
 					errs = append(errs, err.Error())
 					destCID = ""
+					fatalStop = true
 					break
 				}
 				nextCID, err := client.EnsureFolder(r.Context(), destCID, seg)
 				if err != nil {
 					errs = append(errs, it.TargetName+": 创建还原目录失败 "+err.Error())
 					destCID = ""
+					if p115.IsFatalRiskError(err) {
+						fatalStop = true
+					}
 					break
 				}
 				folderCache[ck] = nextCID
@@ -447,23 +442,96 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if destCID != it.ParentCID {
+			mk := moveKey{src: it.ParentCID, dst: destCID}
+			if _, exists := moveGroups[mk]; !exists {
+				moveOrder = append(moveOrder, mk)
+			}
+			moveGroups[mk] = append(moveGroups[mk], it.FID)
+		}
+		if tn := strings.TrimSpace(it.TargetName); tn != "" {
+			if _, exists := renameGroups[destCID]; !exists {
+				renameGroups[destCID] = map[string]string{}
+				renameOrder = append(renameOrder, destCID)
+			}
+			renameGroups[destCID][it.FID] = tn
+		}
+	}
+
+	const rbChunk = 50
+	movedOK := map[string]bool{}
+	for _, mk := range moveOrder {
+		if fatalStop {
+			break
+		}
+		fids := moveGroups[mk]
+		for start := 0; start < len(fids); start += rbChunk {
+			end := min(start+rbChunk, len(fids))
+			chunk := fids[start:end]
 			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-				failed++
+				failed += len(chunk)
 				errs = append(errs, err.Error())
+				fatalStop = true
+				break
+			}
+			if err := client.BatchMove(r.Context(), mk.src, chunk, mk.dst); err != nil {
+				failed += len(chunk)
+				errs = append(errs, "批量移动还原失败: "+err.Error())
+				if p115.IsFatalRiskError(err) {
+					fatalStop = true
+					break
+				}
 				continue
 			}
-			if err := client.BatchMove(r.Context(), it.ParentCID, []string{it.FID}, destCID); err != nil {
-				failed++
-				errs = append(errs, it.TargetName+": 移动还原失败 "+err.Error())
-				continue
+			for _, id := range chunk {
+				movedOK[id] = true
+			}
+			restored += len(chunk)
+			if end < len(fids) {
+				time.Sleep(2500 * time.Millisecond)
 			}
 		}
-		if strings.TrimSpace(it.TargetName) != "" {
-			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err == nil {
-				_ = client.BatchRename(r.Context(), destCID, map[string]string{it.FID: it.TargetName})
+	}
+
+	for _, dCID := range renameOrder {
+		if fatalStop {
+			break
+		}
+		batch := map[string]string{}
+		flushRename := func() bool {
+			if len(batch) == 0 {
+				return true
+			}
+			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+				errs = append(errs, err.Error())
+				fatalStop = true
+				return false
+			}
+			if err := client.BatchRename(r.Context(), dCID, batch); err != nil {
+				errs = append(errs, "批量改名还原失败: "+err.Error())
+				if p115.IsFatalRiskError(err) {
+					fatalStop = true
+					return false
+				}
+			} else {
+				for id := range batch {
+					if !movedOK[id] {
+						restored++
+					}
+				}
+			}
+			batch = map[string]string{}
+			return true
+		}
+		for fid, tn := range renameGroups[dCID] {
+			batch[fid] = tn
+			if len(batch) >= rbChunk {
+				if !flushRename() {
+					break
+				}
+				time.Sleep(2500 * time.Millisecond)
 			}
 		}
-		restored++
+		_ = flushRename()
 	}
 
 	runs[idx].RolledBack = failed == 0

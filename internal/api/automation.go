@@ -250,7 +250,7 @@ func (s *Server) startAutomation(ctx context.Context) {
 						s.runDueSchedules(ctx, now)
 					}
 					dayKey := now.Format("2006-01-02")
-					if now.Hour() == 3 && now.Minute() >= 15 && lastFoldDay != dayKey {
+					if now.Hour() == 4 && now.Minute() >= 45 && lastFoldDay != dayKey {
 						lastFoldDay = dayKey
 						_, _ = s.executeDateFolding(ctx)
 					}

@@ -49,8 +49,9 @@ type CloudFile struct {
 }
 
 type FilePage struct {
-	Files      []CloudFile
-	NextOffset *int
+	Files       []CloudFile
+	NextOffset  *int
+	Breadcrumbs []PathSegment
 }
 
 type OfflineTask struct {
@@ -121,17 +122,40 @@ type Governor struct {
 	circuitUntil time.Time
 	circuitCode  string
 	hourlyLimit  int
+	dailyLimit   int
 	hourBucket   int64
 	hourCount    int
+	dayBucket    int64
+	dayCount     int
 	totalCalls   int64
 	totalErrors  int64
+	onCircuit    func(until time.Time, code string)
 }
 
 func NewGovernor(hourlyLimit int) *Governor {
 	if hourlyLimit <= 0 {
-		hourlyLimit = 2400
+		hourlyLimit = 600
 	}
-	return &Governor{hourlyLimit: hourlyLimit}
+	dailyLimit := hourlyLimit * 6
+	if dailyLimit < 4000 {
+		dailyLimit = 4000
+	}
+	return &Governor{hourlyLimit: hourlyLimit, dailyLimit: dailyLimit}
+}
+
+func (g *Governor) SetOnCircuit(fn func(until time.Time, code string)) {
+	g.mu.Lock()
+	g.onCircuit = fn
+	g.mu.Unlock()
+}
+
+func (g *Governor) RestoreCircuit(until time.Time, code string) {
+	g.mu.Lock()
+	if until.After(g.circuitUntil) {
+		g.circuitUntil = until
+		g.circuitCode = code
+	}
+	g.mu.Unlock()
 }
 
 func (g *Governor) Before(now time.Time) error {
@@ -145,26 +169,58 @@ func (g *Governor) Before(now time.Time) error {
 		g.hourBucket = bucket
 		g.hourCount = 0
 	}
-	if g.hourCount >= g.hourlyLimit {
+	day := now.Unix() / 86400
+	if day != g.dayBucket {
+		g.dayBucket = day
+		g.dayCount = 0
+	}
+	if g.hourCount >= g.hourlyLimit || (g.dailyLimit > 0 && g.dayCount >= g.dailyLimit) {
 		return &AdapterError{Code: "REQUEST_BUDGET_EXCEEDED"}
 	}
 	g.hourCount++
+	g.dayCount++
 	g.totalCalls++
 	return nil
 }
 
 func (g *Governor) Failure(code string, now time.Time) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	g.totalErrors++
+	var until time.Time
 	switch code {
 	case "AUTH_OR_CHALLENGE_REQUIRED":
-		g.circuitUntil = now.Add(30 * time.Minute)
+		until = now.Add(45 * time.Minute)
+		g.circuitUntil = until
 		g.circuitCode = code
 	case "REMOTE_RATE_LIMIT":
-		g.circuitUntil = now.Add(5 * time.Minute)
+		until = now.Add(10 * time.Minute)
+		g.circuitUntil = until
 		g.circuitCode = code
 	}
+	cb := g.onCircuit
+	g.mu.Unlock()
+	if !until.IsZero() && cb != nil {
+		cb(until, code)
+	}
+}
+
+// IsFatalRiskError reports whether err indicates an active 115 risk-control circuit, auth challenge,
+// rate limit, or budget exhaustion where callers MUST immediately break out of batch loops.
+func IsFatalRiskError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrCooldownActive) {
+		return true
+	}
+	var aErr *AdapterError
+	if errors.As(err, &aErr) {
+		switch aErr.Code {
+		case "REMOTE_CIRCUIT_OPEN", "AUTH_OR_CHALLENGE_REQUIRED", "REMOTE_RATE_LIMIT", "REQUEST_BUDGET_EXCEEDED":
+			return true
+		}
+	}
+	return false
 }
 
 func (g *Governor) CircuitErr(now time.Time) error {
@@ -234,7 +290,8 @@ type Client struct {
 
 	cacheMu   sync.Mutex
 	dirCache  map[string]cachedFilePage // "cid:offset" -> page
-	pathCache map[string]cachedPath     // "cid" -> breadcrumb
+	pathCache   map[string]cachedPath
+	natsortCIDs map[string]time.Time     // "cid" -> breadcrumb
 
 	snapMu    sync.Mutex
 	snapAt    time.Time
@@ -267,7 +324,7 @@ func NewClient(cookie string, gov *Governor) (*Client, error) {
 		lixianBase:  "https://115.com",
 		proAPIBase:  "https://proapi.115.com",
 		lifeAPIBase: "https://lifebehavior.115.com",
-		minInterval: 1 * time.Second,
+		minInterval: 1500 * time.Millisecond,
 		dirCache:    make(map[string]cachedFilePage),
 		pathCache:   make(map[string]cachedPath),
 	}, nil
@@ -323,6 +380,10 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 	if c.minInterval >= 500*time.Millisecond {
 		jitter = time.Duration(rand.IntN(450)) * time.Millisecond
 	}
+	if err := c.gov.CircuitErr(time.Now()); err != nil {
+		c.reqMu.Unlock()
+		return nil, nil, err
+	}
 	c.nextReqAt = time.Now().Add(c.minInterval + jitter)
 	c.reqMu.Unlock()
 
@@ -356,14 +417,14 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusForbidden {
 		c.gov.Failure("AUTH_OR_CHALLENGE_REQUIRED", time.Now())
 		if c.onCooldown != nil {
-			c.onCooldown(30 * time.Minute)
+			c.onCooldown(45 * time.Minute)
 		}
 		return nil, nil, &AdapterError{Code: "AUTH_OR_CHALLENGE_REQUIRED", RemoteCode: strconv.Itoa(resp.StatusCode)}
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		c.gov.Failure("REMOTE_RATE_LIMIT", time.Now())
 		if c.onCooldown != nil {
-			c.onCooldown(5 * time.Minute)
+			c.onCooldown(10 * time.Minute)
 		}
 		return nil, nil, &AdapterError{Code: "REMOTE_RATE_LIMIT", RemoteCode: "429"}
 	}
@@ -379,6 +440,14 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&parsed); err != nil {
+		low := strings.ToLower(string(raw[:min(len(raw), 512)]))
+		if strings.Contains(low, "<html") || strings.Contains(low, "<!doctype") || strings.Contains(low, "captcha") || strings.Contains(low, "验证") {
+			c.gov.Failure("AUTH_OR_CHALLENGE_REQUIRED", time.Now())
+			if c.onCooldown != nil {
+				c.onCooldown(45 * time.Minute)
+			}
+			return nil, nil, &AdapterError{Code: "AUTH_OR_CHALLENGE_REQUIRED", RemoteCode: "html_waf", Uncertain: mutation}
+		}
 		return nil, nil, &AdapterError{Code: "INVALID_REMOTE_RESPONSE", Uncertain: mutation}
 	}
 	if isStateFalse(parsed["state"]) {
@@ -388,20 +457,20 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 			msg = msg[:120]
 		}
 		switch code {
-		case "99", "401", "911":
+		case "99", "401", "911", "990001", "40101012", "40101017":
 			c.gov.Failure("AUTH_OR_CHALLENGE_REQUIRED", time.Now())
 			if c.onCooldown != nil {
-				c.onCooldown(30 * time.Minute)
+				c.onCooldown(45 * time.Minute)
 			}
 			return nil, nil, &AdapterError{Code: "AUTH_OR_CHALLENGE_REQUIRED", RemoteCode: code, Step: msg}
 		case "990009":
 			// 115 returns 990009 when a previous async move/delete is still in progress ("操作尚未执行完成，请稍后再试").
 			// Never trip the 30-minute auth circuit breaker for this transient busy state.
 			return nil, nil, &AdapterError{Code: "REMOTE_BUSY", RemoteCode: code, Step: msg}
-		case "429", "10001":
+		case "429", "10001", "10008", "50038":
 			c.gov.Failure("REMOTE_RATE_LIMIT", time.Now())
 			if c.onCooldown != nil {
-				c.onCooldown(5 * time.Minute)
+				c.onCooldown(10 * time.Minute)
 			}
 			return nil, nil, &AdapterError{Code: "REMOTE_RATE_LIMIT", RemoteCode: code, Step: msg}
 		default:
@@ -426,6 +495,30 @@ func isStateFalse(v any) bool {
 	}
 }
 
+func (c *Client) isNatsortCID(cid string) bool {
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if c.natsortCIDs == nil {
+		return false
+	}
+	if exp, ok := c.natsortCIDs[cid]; ok && time.Now().Before(exp) {
+		return true
+	}
+	return false
+}
+
+func (c *Client) markNatsortCID(cid string) {
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if c.natsortCIDs == nil {
+		c.natsortCIDs = make(map[string]time.Time)
+	}
+	if len(c.natsortCIDs) >= maxCacheBucket {
+		clear(c.natsortCIDs)
+	}
+	c.natsortCIDs[cid] = time.Now().Add(30 * time.Minute)
+}
+
 func (c *Client) fetchFilesJSON(ctx context.Context, cid string, offset, limit int) (map[string]any, error) {
 	q := url.Values{
 		"aid":      {"1"},
@@ -436,11 +529,15 @@ func (c *Client) fetchFilesJSON(ctx context.Context, cid string, offset, limit i
 		"cur":      {"1"},
 		"format":   {"json"},
 	}
+	if c.isNatsortCID(cid) {
+		q.Set("natsort", "1")
+		return c.doJSON(ctx, http.MethodGet, c.natsortBase+"/natsort/files.php?"+q.Encode(), nil, false)
+	}
 	resp, err := c.doJSON(ctx, http.MethodGet, c.webAPIBase+"/files?"+q.Encode(), nil, false)
 	if err != nil {
 		var aErr *AdapterError
 		if errors.As(err, &aErr) && aErr.RemoteCode == "20130827" {
-			// Natural-sort / custom-sort folder on 115 requires aps.115.com/natsort/files.php.
+			c.markNatsortCID(cid)
 			q.Set("natsort", "1")
 			return c.doJSON(ctx, http.MethodGet, c.natsortBase+"/natsort/files.php?"+q.Encode(), nil, false)
 		}
@@ -539,7 +636,7 @@ func (c *Client) Files(ctx context.Context, cid string, offset int) (FilePage, e
 		n := offset + len(rawList)
 		nextOffset = &n
 	}
-	page := FilePage{Files: files, NextOffset: nextOffset}
+	page := FilePage{Files: files, NextOffset: nextOffset, Breadcrumbs: extractBreadcrumbSegments(resp["path"])}
 
 	now := time.Now()
 	c.cacheMu.Lock()
