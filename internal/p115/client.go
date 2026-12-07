@@ -1352,6 +1352,113 @@ func (c *Client) LifeEvents(ctx context.Context, sinceUnix int64) ([]LifeEvent, 
 	return events, nil
 }
 
+// ExportDirResult represents the status of a 115 server-side directory tree export task.
+type ExportDirResult struct {
+	Done     bool   `json:"done"`
+	ExportID string `json:"export_id"`
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+	PickCode string `json:"pick_code"`
+}
+
+// ExportDirStart starts a 115 Web server-side directory tree export task (POST /files/export_dir).
+// When layerLimit <= 0, 115 exports all hierarchy levels server-side without client-side BFS spam.
+func (c *Client) ExportDirStart(ctx context.Context, cid string, layerLimit int) (string, error) {
+	if strings.TrimSpace(cid) == "" {
+		cid = "0"
+	}
+	form := url.Values{
+		"file_ids": {strings.TrimSpace(cid)},
+		"target":   {"U_1_0"},
+	}
+	if layerLimit > 0 {
+		if layerLimit > 25 {
+			layerLimit = 25
+		}
+		form.Set("layer_limit", strconv.Itoa(layerLimit))
+	}
+	resp, err := c.doJSON(ctx, http.MethodPost, c.webAPIBase+"/files/export_dir", form, true)
+	if err != nil {
+		return "", err
+	}
+	exportID := ""
+	if data, ok := resp["data"].(map[string]any); ok {
+		exportID = firstString(data, "export_id")
+	}
+	if exportID == "" {
+		exportID = firstString(resp, "export_id")
+	}
+	if exportID == "" {
+		return "", &AdapterError{Code: "EXPORT_DIR_START_FAILED"}
+	}
+	return exportID, nil
+}
+
+// ExportDirStatus polls a 115 server-side directory tree export task (GET /files/export_dir_status).
+func (c *Client) ExportDirStatus(ctx context.Context, exportID string) (ExportDirResult, error) {
+	q := url.Values{"export_id": {strings.TrimSpace(exportID)}}
+	resp, err := c.doJSON(ctx, http.MethodGet, c.webAPIBase+"/files/export_dir_status?"+q.Encode(), nil, false)
+	if err != nil {
+		return ExportDirResult{}, err
+	}
+	res := ExportDirResult{ExportID: strings.TrimSpace(exportID)}
+	data, ok := resp["data"].(map[string]any)
+	if !ok || len(data) == 0 {
+		return res, nil
+	}
+	if id := firstString(data, "export_id"); id != "" {
+		res.ExportID = id
+	}
+	res.FileID = firstString(data, "file_id")
+	res.FileName = firstString(data, "file_name")
+	res.PickCode = firstString(data, "pick_code")
+	if res.PickCode != "" || res.FileID != "" {
+		res.Done = true
+	}
+	return res, nil
+}
+
+// DownloadFileBytes downloads a 115 file into memory up to maxBytes using the resolved DownloadInfo headers.
+func (c *Client) DownloadFileBytes(ctx context.Context, info DownloadInfo, maxBytes int64) ([]byte, error) {
+	if strings.TrimSpace(info.URL) == "" {
+		return nil, &AdapterError{Code: "DOWNLOAD_URL_EMPTY"}
+	}
+	if maxBytes <= 0 {
+		maxBytes = 32 * 1024 * 1024
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.URL, nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range info.Headers {
+		if strings.TrimSpace(k) != "" && v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	if req.Header.Get("User-Agent") == "" && c.userAgent != "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
+	if req.Header.Get("Cookie") == "" && c.cookie != "" {
+		req.Header.Set("Cookie", c.cookie)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &AdapterError{Code: "DOWNLOAD_HTTP_ERROR", RemoteCode: strconv.Itoa(resp.StatusCode)}
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, &AdapterError{Code: "EXPORT_FILE_TOO_LARGE"}
+	}
+	return raw, nil
+}
+
 func (c *Client) DownloadURL(ctx context.Context, pickcode string) (DownloadInfo, error) {
 	key, err := GenerateM115Key()
 	if err != nil {

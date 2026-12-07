@@ -1,7 +1,9 @@
 package plan
 
 import (
+	"encoding/binary"
 	"strings"
+	"unicode/utf16"
 	"testing"
 )
 
@@ -73,5 +75,29 @@ func TestSanitizeRelPathAndValidateBasename(t *testing.T) {
 	got, err := SanitizeRelPath(`电影\2025/4K/`)
 	if err != nil || got != "电影/2025/4K" {
 		t.Fatalf("unexpected normalized path: %q, err=%v", got, err)
+	}
+}
+
+func TestParse115WebExportDirAndStripSingleRoot(t *testing.T) {
+	raw := "|——待整理\r\n|  |——电影A.mkv\r\n|  |——子目录\r\n|  |  |——深层目录\r\n|  |  |  |——花絮.mp4"
+	nodes := StripSingleRoot(Parse115TextTree(raw))
+	if len(nodes) != 4 {
+		t.Fatalf("expected 4 nodes after stripping root, got %d: %+v", len(nodes), nodes)
+	}
+	if nodes[0].Path != "电影A.mkv" || nodes[1].Path != "子目录" || !nodes[1].IsDir || nodes[3].Path != "子目录/深层目录/花絮.mp4" {
+		t.Fatalf("unexpected 115 web tree parse result: %+v", nodes)
+	}
+}
+
+func TestDecodeTextBytesUTF16LE(t *testing.T) {
+	sample := "|——根目录\r\n|  |——测试.mkv"
+	u16 := utf16.Encode([]rune(sample))
+	buf := make([]byte, 2+len(u16)*2)
+	buf[0], buf[1] = 0xFF, 0xFE
+	for i, v := range u16 {
+		binary.LittleEndian.PutUint16(buf[2+i*2:2+i*2+2], v)
+	}
+	if got := DecodeTextBytes(buf); got != sample {
+		t.Fatalf("UTF-16LE decode mismatch: got %q, want %q", got, sample)
 	}
 }

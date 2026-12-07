@@ -68,6 +68,7 @@ type Server struct {
 	httpClient       *http.Client
 	pluginMgr        *plugins.Manager
 	workbenchExecMu  sync.Mutex
+	exportDirMu      sync.Mutex
 	barkWin          barkWindowState
 	idemp            idempCache
 	mux              *http.ServeMux

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf16"
 )
 
 const (
@@ -228,7 +230,7 @@ func parseTreeLine(line string) (int, string) {
 			i++
 			// Consume branch connector dashes and up to 3 trailing spaces in the same indent column.
 			dashes := 0
-			for i < len(runes) && (runes[i] == '─' || runes[i] == '-') {
+			for i < len(runes) && (runes[i] == '─' || runes[i] == '—' || runes[i] == '–' || runes[i] == '-') {
 				dashes++
 				i++
 			}
@@ -248,4 +250,49 @@ func parseTreeLine(line string) (int, string) {
 		break
 	}
 	return depth, strings.TrimSpace(string(runes[i:]))
+}
+
+// DecodeTextBytes decodes UTF-16LE, UTF-16BE (with BOM), or UTF-8 bytes into a Go string.
+// 115 Web's exported directory tree .txt files are typically UTF-16LE with BOM (0xFF 0xFE).
+func DecodeTextBytes(raw []byte) string {
+	if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+		body := raw[2:]
+		u16 := make([]uint16, len(body)/2)
+		for i := range u16 {
+			u16[i] = binary.LittleEndian.Uint16(body[i*2 : i*2+2])
+		}
+		return string(utf16.Decode(u16))
+	}
+	if len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
+		body := raw[2:]
+		u16 := make([]uint16, len(body)/2)
+		for i := range u16 {
+			u16[i] = binary.BigEndian.Uint16(body[i*2 : i*2+2])
+		}
+		return string(utf16.Decode(u16))
+	}
+	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+		return string(raw[3:])
+	}
+	return string(raw)
+}
+
+// StripSingleRoot removes the single top-level wrapper folder emitted by 115 Web's export_dir
+// (e.g. "|——待整理" wrapping all children) so every path is cleanly relative to the exported CID.
+func StripSingleRoot(nodes []TreeNode) []TreeNode {
+	if len(nodes) <= 1 || !nodes[0].IsDir || strings.Contains(nodes[0].Path, "/") {
+		return nodes
+	}
+	prefix := nodes[0].Path + "/"
+	for _, n := range nodes[1:] {
+		if !strings.HasPrefix(n.Path, prefix) {
+			return nodes
+		}
+	}
+	out := make([]TreeNode, 0, len(nodes)-1)
+	for _, n := range nodes[1:] {
+		n.Path = strings.TrimPrefix(n.Path, prefix)
+		out = append(out, n)
+	}
+	return out
 }
