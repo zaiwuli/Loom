@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -27,59 +26,8 @@ var (
 
 // checkCloudSplitVolume inspects sibling filenames in the same 115 folder for split volumes and missing parts.
 func checkCloudSplitVolume(name string, siblings []string) (bool, string) {
-	if m := rePartRar.FindStringSubmatch(name); len(m) == 3 {
-		base := strings.ToLower(m[1])
-		partNum, _ := strconv.Atoi(m[2])
-		if partNum > 1 {
-			return true, "此为分卷非首卷（请对 .part1.rar 触发解压）"
-		}
-		parts := map[int]bool{}
-		maxPart := 1
-		for _, s := range siblings {
-			if sm := rePartRar.FindStringSubmatch(s); len(sm) == 3 && strings.ToLower(sm[1]) == base {
-				n, _ := strconv.Atoi(sm[2])
-				if n > 0 {
-					parts[n] = true
-					if n > maxPart {
-						maxPart = n
-					}
-				}
-			}
-		}
-		for i := 1; i <= maxPart; i++ {
-			if !parts[i] {
-				return true, fmt.Sprintf("分卷不完整：缺少 .part%d.rar（共检测到 %d 卷）", i, len(parts))
-			}
-		}
-		return true, ""
-	}
-	if m := reNumVol.FindStringSubmatch(name); len(m) == 3 {
-		base := strings.ToLower(m[1])
-		partNum, _ := strconv.Atoi(m[2])
-		if partNum > 1 {
-			return true, "此为分卷非首卷（请对 .001 触发解压）"
-		}
-		parts := map[int]bool{}
-		maxPart := 1
-		for _, s := range siblings {
-			if sm := reNumVol.FindStringSubmatch(s); len(sm) == 3 && strings.ToLower(sm[1]) == base {
-				n, _ := strconv.Atoi(sm[2])
-				if n > 0 {
-					parts[n] = true
-					if n > maxPart {
-						maxPart = n
-					}
-				}
-			}
-		}
-		for i := 1; i <= maxPart; i++ {
-			if !parts[i] {
-				return true, fmt.Sprintf("分卷不完整：缺少 .%03d（共检测到 %d 卷）", i, len(parts))
-			}
-		}
-		return true, ""
-	}
-	return false, ""
+	isSplit, _, warn := extract.InspectCloudVolumeSiblings(name, siblings)
+	return isSplit, warn
 }
 
 func (s *Server) cacheDir() string {

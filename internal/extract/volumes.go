@@ -150,3 +150,78 @@ func InspectVolume(filePath string) VolumeStatus {
 	}
 	return VolumeStatus{IsArchive: true, IsPrimary: true, Complete: true, Members: []string{filePath}}
 }
+
+var (
+	cloudPartRarRe = regexp.MustCompile(`(?i)^(.*)\.part(\d+)\.rar$`)
+	cloudNumVolRe  = regexp.MustCompile(`(?i)^(.*)\.(\d{3})$`)
+	cloudTailVolRe = regexp.MustCompile(`(?i)^(.*)\.(z\d{2}|r\d{2})$`)
+)
+
+// InspectCloudVolumeSiblings inspects sibling filenames in the same cloud folder for split-volume
+// membership, primary-part validation, and missing-part warnings.
+func InspectCloudVolumeSiblings(name string, siblings []string) (isSplit bool, memberCount int, warnMsg string) {
+	if cloudTailVolRe.MatchString(name) {
+		return true, 1, "此为分卷非首卷（请对主卷触发解压）"
+	}
+	if m := cloudPartRarRe.FindStringSubmatch(name); len(m) == 3 {
+		base := strings.ToLower(m[1])
+		partNum, _ := strconv.Atoi(m[2])
+		if partNum > 1 {
+			return true, 1, "此为分卷非首卷（请对 .part1.rar 触发解压）"
+		}
+		parts := map[int]bool{}
+		maxPart := 1
+		for _, s := range siblings {
+			if sm := cloudPartRarRe.FindStringSubmatch(s); len(sm) == 3 && strings.ToLower(sm[1]) == base {
+				n, _ := strconv.Atoi(sm[2])
+				if n > 0 {
+					parts[n] = true
+					if n > maxPart {
+						maxPart = n
+					}
+				}
+			}
+		}
+		cnt := len(parts)
+		if cnt == 0 {
+			cnt = 1
+		}
+		for i := 1; i <= maxPart; i++ {
+			if !parts[i] {
+				return true, cnt, fmt.Sprintf("分卷不完整：缺少 .part%d.rar（共检测到 %d 卷）", i, len(parts))
+			}
+		}
+		return true, cnt, ""
+	}
+	if m := cloudNumVolRe.FindStringSubmatch(name); len(m) == 3 {
+		base := strings.ToLower(m[1])
+		partNum, _ := strconv.Atoi(m[2])
+		if partNum > 1 {
+			return true, 1, "此为分卷非首卷（请对 .001 触发解压）"
+		}
+		parts := map[int]bool{}
+		maxPart := 1
+		for _, s := range siblings {
+			if sm := cloudNumVolRe.FindStringSubmatch(s); len(sm) == 3 && strings.ToLower(sm[1]) == base {
+				n, _ := strconv.Atoi(sm[2])
+				if n > 0 {
+					parts[n] = true
+					if n > maxPart {
+						maxPart = n
+					}
+				}
+			}
+		}
+		cnt := len(parts)
+		if cnt == 0 {
+			cnt = 1
+		}
+		for i := 1; i <= maxPart; i++ {
+			if !parts[i] {
+				return true, cnt, fmt.Sprintf("分卷不完整：缺少 .%03d（共检测到 %d 卷）", i, len(parts))
+			}
+		}
+		return true, cnt, ""
+	}
+	return false, 1, ""
+}
