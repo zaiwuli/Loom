@@ -10,7 +10,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,57 +62,10 @@ type OfflineTask struct {
 	AddTime  int64  `json:"add_time"`
 }
 
-type ArchiveEntry struct {
-	Path  string `json:"path"`
-	Size  int64  `json:"size"`
-	IsDir bool   `json:"is_dir"`
-}
-
 type DownloadInfo struct {
 	URL     string
 	Headers map[string]string
 	SHA1    string
-}
-
-type LifeEvent struct {
-	ID       string
-	Type     int
-	FID      string
-	CID      string
-	Name     string
-	Pickcode string
-	Size     int64
-	SHA1     string
-	Time     int64
-}
-
-type FileLocator struct {
-	FID  string `json:"fid"`
-	CID  string `json:"cid"`
-	Size int64  `json:"size"`
-	SHA1 string `json:"sha1"`
-}
-
-// Port defines the narrow boundary between Ark business logic and 115 remote APIs.
-type Port interface {
-	Files(ctx context.Context, cid string, offset int) (FilePage, error)
-	FilesRecursive(ctx context.Context, cid string, offset int) (FilePage, error)
-	DirectoryPath(ctx context.Context, cid string) ([]string, error)
-	EnsureFolder(ctx context.Context, parentCID, name string) (string, error)
-	MoveVerified(ctx context.Context, loc FileLocator, targetCID string) error
-	DeleteVerified(ctx context.Context, loc FileLocator) error
-	BatchMove(ctx context.Context, sourceCID string, fids []string, targetCID string) error
-	BatchDelete(ctx context.Context, sourceCID string, fids []string) error
-	BatchRename(ctx context.Context, sourceCID string, renames map[string]string) error
-	SubmitOffline(ctx context.Context, links []string, targetCID string) error
-	OfflineSnapshot(ctx context.Context) ([]OfflineTask, error)
-	PrepareExtract(ctx context.Context, pickcode, secret string) (string, error)
-	InspectExtract(ctx context.Context, pickcode string) (string, error)
-	StartExtract(ctx context.Context, pickcode, outputCID string) (string, error)
-	ExtractStatus(ctx context.Context, remoteID string) (string, error)
-	ArchiveManifest(ctx context.Context, pickcode string) ([]ArchiveEntry, error)
-	LifeEvents(ctx context.Context, sinceUnix int64) ([]LifeEvent, error)
-	DownloadURL(ctx context.Context, pickcode string) (DownloadInfo, error)
 }
 
 // Governor enforces circuit breaking and hourly/daily request budgets to protect the 115 account.
@@ -237,19 +189,6 @@ func (g *Governor) ResetCircuit() {
 	defer g.mu.Unlock()
 	g.circuitUntil = time.Time{}
 	g.circuitCode = ""
-}
-
-func (g *Governor) Stats() map[string]any {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return map[string]any{
-		"hourly_limit": g.hourlyLimit,
-		"hour_used":    g.hourCount,
-		"total_calls":  g.totalCalls,
-		"total_errors": g.totalErrors,
-		"circuit_open": time.Now().Before(g.circuitUntil),
-		"circuit_code": g.circuitCode,
-	}
 }
 
 type cachedFilePage struct {
@@ -821,55 +760,6 @@ func (c *Client) EnsureFolder(ctx context.Context, parentCID, name string) (stri
 	return cid, nil
 }
 
-func (c *Client) verifyLocator(ctx context.Context, loc FileLocator) (CloudFile, error) {
-	offset := 0
-	for range 100 {
-		page, err := c.Files(ctx, loc.CID, offset)
-		if err != nil {
-			return CloudFile{}, err
-		}
-		for _, f := range page.Files {
-			if f.FID == loc.FID {
-				if f.Size != loc.Size || (loc.SHA1 != "" && !strings.EqualFold(f.SHA1, loc.SHA1)) {
-					return CloudFile{}, &AdapterError{Code: "SOURCE_VERSION_NOT_VERIFIED"}
-				}
-				return f, nil
-			}
-		}
-		if page.NextOffset == nil {
-			break
-		}
-		offset = *page.NextOffset
-	}
-	return CloudFile{}, &AdapterError{Code: "SOURCE_VERSION_NOT_VERIFIED"}
-}
-
-func (c *Client) MoveVerified(ctx context.Context, loc FileLocator, targetCID string) error {
-	if _, err := c.verifyLocator(ctx, loc); err != nil {
-		return err
-	}
-	form := url.Values{"fid[0]": {loc.FID}, "pid": {targetCID}}
-	_, err := c.doJSON(ctx, http.MethodPost, c.webAPIBase+"/files/move", form, true)
-	if err == nil {
-		c.InvalidateDirCache(loc.CID, targetCID)
-	}
-	return err
-}
-
-func (c *Client) DeleteVerified(ctx context.Context, loc FileLocator) error {
-	if _, err := c.verifyLocator(ctx, loc); err != nil {
-		return err
-	}
-	form := url.Values{"fid[0]": {loc.FID}, "ignore_warn": {"1"}}
-	_, err := c.doJSON(ctx, http.MethodPost, c.webAPIBase+"/rb/delete", form, true)
-	if err == nil {
-		c.InvalidateDirCache(loc.CID)
-	}
-	return err
-}
-
-// BatchMove moves up to 50 FIDs per HTTP request into targetCID, drastically reducing 115 API calls.
-// Automatically retries transient 990009 ("previous move still running") responses.
 func (c *Client) BatchMove(ctx context.Context, sourceCID string, fids []string, targetCID string) error {
 	if len(fids) == 0 {
 		return nil
@@ -1254,102 +1144,6 @@ func (c *Client) ExtractStatus(ctx context.Context, remoteID string) (string, er
 		return "success", nil
 	}
 	return "running", nil
-}
-
-func (c *Client) ArchiveManifest(ctx context.Context, pickcode string) ([]ArchiveEntry, error) {
-	queue := []string{""}
-	var out []ArchiveEntry
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		marker := ""
-		for range 100 {
-			q := url.Values{
-				"pick_code":   {pickcode},
-				"file_name":   {cur},
-				"paths":       {"文件"},
-				"next_marker": {marker},
-				"page_count":  {"999"},
-			}
-			resp, err := c.doJSON(ctx, http.MethodGet, c.webAPIBase+"/files/extract_info?"+q.Encode(), nil, false)
-			if err != nil {
-				return nil, err
-			}
-			data, ok := resp["data"].(map[string]any)
-			if !ok {
-				return nil, &AdapterError{Code: "INVALID_ARCHIVE_MANIFEST"}
-			}
-			items, ok := data["list"].([]any)
-			if !ok {
-				return nil, &AdapterError{Code: "INVALID_ARCHIVE_MANIFEST"}
-			}
-			for _, raw := range items {
-				m, ok := raw.(map[string]any)
-				if !ok {
-					continue
-				}
-				name := firstString(m, "file_name")
-				if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-					return nil, &AdapterError{Code: "UNSAFE_ARCHIVE_PATH"}
-				}
-				rel := name
-				if cur != "" {
-					rel = path.Join(cur, name)
-				}
-				isDir := asInt64(m["file_category"]) == 0
-				if isDir {
-					queue = append(queue, rel)
-				} else {
-					out = append(out, ArchiveEntry{
-						Path:  rel,
-						Size:  asInt64(m["file_size"]),
-						IsDir: false,
-					})
-				}
-				if len(out)+len(queue) > 10000 {
-					return nil, &AdapterError{Code: "ARCHIVE_MANIFEST_BUDGET"}
-				}
-			}
-			marker = firstString(data, "next_marker")
-			if marker == "" {
-				break
-			}
-		}
-	}
-	return out, nil
-}
-
-func (c *Client) LifeEvents(ctx context.Context, sinceUnix int64) ([]LifeEvent, error) {
-	q := url.Values{
-		"type":       {""},
-		"limit":      {"100"},
-		"start_time": {strconv.FormatInt(sinceUnix, 10)},
-	}
-	resp, err := c.doJSON(ctx, http.MethodGet, c.lifeAPIBase+"/api/1.0/web/1.0/history/list?"+q.Encode(), nil, false)
-	if err != nil {
-		return nil, err
-	}
-	data, _ := resp["data"].(map[string]any)
-	rawList, _ := data["list"].([]any)
-	events := make([]LifeEvent, 0, len(rawList))
-	for _, entry := range rawList {
-		m, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		events = append(events, LifeEvent{
-			ID:       firstString(m, "id"),
-			Type:     int(asInt64(m["type"])),
-			FID:      firstString(m, "file_id", "fid"),
-			CID:      firstString(m, "parent_id", "cid"),
-			Name:     firstString(m, "file_name", "name"),
-			Pickcode: firstString(m, "pick_code", "pc"),
-			Size:     asInt64(m["file_size"]),
-			SHA1:     strings.ToLower(firstString(m, "sha1")),
-			Time:     asInt64(m["create_time"]),
-		})
-	}
-	return events, nil
 }
 
 // ExportDirResult represents the status of a 115 server-side directory tree export task.
