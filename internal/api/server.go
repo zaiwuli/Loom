@@ -375,14 +375,6 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	statuses := map[string]map[string]string{}
 
-	var srcCfg SourcesConfig
-	_, _ = s.store.GetJSON(ctx, "sources_config", &srcCfg)
-	if len(srcCfg.Items) > 0 {
-		statuses["sources"] = map[string]string{"state": "active", "label": fmt.Sprintf("%d 个来源", len(srcCfg.Items))}
-	} else {
-		statuses["sources"] = map[string]string{"state": "off", "label": "未配置"}
-	}
-
 	var scheds []archive.ScheduleConfig
 	_, _ = s.store.GetJSON(ctx, "schedules_config", &scheds)
 	enSched := 0
