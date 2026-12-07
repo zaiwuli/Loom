@@ -18,7 +18,6 @@ import (
 	"github.com/zaiwuli/Loom/internal/events"
 	"github.com/zaiwuli/Loom/internal/extract"
 	"github.com/zaiwuli/Loom/internal/p115"
-	"github.com/zaiwuli/Loom/internal/storage"
 )
 
 var barkPathLineRe = regexp.MustCompile(`(?im)(?:路径|path)\s*[：:]\s*([^\r\n]+)`)
@@ -455,7 +454,7 @@ func (s *Server) fireBarkWindow(winID string) {
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "bark", Message: summary})
 }
 
-func (s *Server) listAllDirFiles(ctx context.Context, client p115.Port, cid string) ([]p115.CloudFile, error) {
+func (s *Server) listAllDirFiles(ctx context.Context, client *p115.Client, cid string) ([]p115.CloudFile, error) {
 	var all []p115.CloudFile
 	offset := 0
 	for pageIdx := 0; pageIdx < 30; pageIdx++ {
@@ -565,102 +564,15 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 }
 
 func (s *Server) submitCloudExtractAuto(ctx context.Context, it WorkbenchPlanItem) error {
-	s.mu.RLock()
-	client := s.client
-	s.mu.RUnlock()
-	if client == nil {
-		return fmt.Errorf("未连接 115")
-	}
-	if !s.cloudExtractMu.TryLock() {
-		return fmt.Errorf("云端解压忙碌")
-	}
-	defer s.cloudExtractMu.Unlock()
-
-	unpackCfg := s.loadUnpackConfig(ctx)
-	attempts := []string{""}
-	for i, p := range unpackCfg.Passwords {
-		if i >= extract.Cloud115MaxPasswordTries {
-			break
-		}
-		attempts = append(attempts, p)
-	}
-	var st string
-	var err error
-	for _, pwd := range attempts {
-		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-			return err
-		}
-		st, err = client.PrepareExtract(ctx, it.Pickcode, pwd)
-		if err != nil {
-			return err
-		}
-		if st == "password" {
-			continue
-		}
-		for _, wait := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second} {
-			if st == "success" || st == "password" || st == "failed" {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(wait):
-			}
-			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-				return err
-			}
-			st, err = client.InspectExtract(ctx, it.Pickcode)
-			if err != nil {
-				return err
-			}
-		}
-		if st == "success" || st == "failed" {
-			break
-		}
-	}
-	if st != "success" {
-		return fmt.Errorf("预处理未就绪：%s", st)
-	}
-
-	targetCID := strings.TrimSpace(unpackCfg.ExtractOutputCID)
-	if targetCID == "" {
-		targetCID = it.SourceCID
-	}
-	if targetCID == "" {
-		targetCID = "0"
-	}
-	dateLabel := ""
-	if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
-		today := time.Now().Format("2006-01-02")
-		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-			return err
-		}
-		if dateCID, derr := client.EnsureFolder(ctx, targetCID, today); derr == nil && dateCID != "" {
-			targetCID = dateCID
-			dateLabel = today
-		}
-	}
-	if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-		return err
-	}
-	extractID, err := client.StartExtract(ctx, it.Pickcode, targetCID)
-	if err != nil {
-		return err
-	}
-	detail := "Bark 联动触发 115 云端解压，后台自动追踪进度"
-	if dateLabel != "" {
-		detail = fmt.Sprintf("Bark 联动解压至 %s 日期目录，后台自动追踪进度", dateLabel)
-	}
-	sourceMeta := fmt.Sprintf("%s|%s|%s", it.Pickcode, it.FID, it.SourceCID)
-	_, _ = s.store.CreateTask(ctx, storage.Task{
-		Kind:      "extract",
-		SourceURI: sourceMeta,
-		Identity:  extractID,
-		Title:     fmt.Sprintf("云端解压：%s", it.OriginalName),
-		Status:    "running",
-		Stage:     "extract_poll",
-		Detail:    detail,
-		TargetCID: targetCID,
+	_, err := s.startCloudExtract(ctx, cloudExtractParams{
+		Pickcode:          it.Pickcode,
+		FID:               it.FID,
+		SourceCID:         it.SourceCID,
+		FileName:          it.OriginalName,
+		FallbackToSource:  true,
+		TaskDetailDefault: "Bark 联动触发 115 云端解压，后台自动追踪进度",
+		TaskDetailDateFmt: "Bark 联动解压至 %s 日期目录，后台自动追踪进度",
+		EmitLogAndEvent:   false,
 	})
-	return nil
+	return err
 }
