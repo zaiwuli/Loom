@@ -504,7 +504,7 @@ async function initCloudDirs() {
 
 const PLUGIN_STATUS_STYLES = {
   active: { pill: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 ring-emerald-500/20', dot: 'bg-emerald-500' },
-  idle:   { pill: 'bg-accent/10 text-accent dark:text-blue-300 ring-accent/20', dot: 'bg-accent' },
+  idle:   { pill: 'bg-accent/10 text-accent ring-accent/20', dot: 'bg-accent' },
   warn:   { pill: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 ring-amber-500/20', dot: 'bg-amber-500' },
   off:    { pill: 'bg-subtle text-ink-muted ring-black/5 dark:ring-white/10', dot: 'bg-slate-400' }
 }
@@ -1252,10 +1252,10 @@ onUnmounted(() => {
 <template>
   <div class="min-h-screen md:h-screen md:overflow-hidden flex bg-canvas text-ink">
     <!-- Desktop Sidebar (Seamless Canvas + Sapphire Accent Pill) -->
-    <aside class="hidden md:flex flex-col w-52 shrink-0 bg-canvas px-3 py-3.5 gap-4 sticky top-0 h-screen select-none">
+    <aside class="hidden md:flex flex-col w-52 shrink-0 bg-canvas px-3 py-3.5 gap-4 sticky top-0 h-[100dvh] select-none">
       <div class="flex items-center gap-2.5 px-2 py-1">
         <img v-if="!iconMissing" :src="'/icon-192.png'" alt="Loom" class="w-7 h-7 rounded-lg shadow-sm object-cover shrink-0" @error="iconMissing = true" />
-        <div v-else class="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-600 text-white text-xs font-bold flex items-center justify-center shadow-sm shadow-blue-500/30 shrink-0">L</div>
+        <div v-else class="w-7 h-7 rounded-lg bg-accent text-accent-fg text-xs font-bold flex items-center justify-center  shrink-0">L</div>
         <div class="flex items-baseline gap-1.5 min-w-0">
           <span class="font-semibold text-[15px] tracking-tight text-ink">Loom</span>
           <span class="text-[11px] font-mono num-tabular text-ink-muted">{{ health.version }}</span>
@@ -1273,13 +1273,13 @@ onUnmounted(() => {
         ]" :key="item.id"
           class="group relative w-full h-9 flex items-center gap-2.5 px-2.5 rounded-lg text-[13px] transition-colors"
           :class="tab === item.id && !activePlugin
-            ? 'bg-accent/12 dark:bg-blue-500/15 text-accent dark:text-blue-400 font-semibold ring-1 ring-inset ring-accent/20 dark:ring-blue-400/25'
+            ? 'bg-accent/12 text-accent font-semibold ring-1 ring-inset ring-accent/20'
             : 'text-ink-secondary hover:bg-subtle hover:text-ink'"
           @click="switchTab(item.id)">
           <span v-if="tab === item.id && !activePlugin" class="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-accent"></span>
-          <PluginIcon :icon="item.icon" class="w-4 h-4 shrink-0" :class="tab === item.id && !activePlugin ? 'text-accent dark:text-blue-400' : 'text-ink-muted group-hover:text-ink-secondary'" />
+          <PluginIcon :icon="item.icon" class="w-4 h-4 shrink-0" :class="tab === item.id && !activePlugin ? 'text-accent' : 'text-ink-muted group-hover:text-ink-secondary'" />
           <span class="flex-1 text-left truncate">{{ item.label }}</span>
-          <span v-if="item.id === 'tasks' && taskStats.active > 0" class="px-1.5 py-0.5 rounded-md text-[10px] font-mono num-tabular bg-accent/15 text-accent dark:text-blue-300">{{ taskStats.active }}</span>
+          <span v-if="item.id === 'tasks' && taskStats.active > 0" class="px-1.5 py-0.5 rounded-md text-[10px] font-mono num-tabular bg-accent/15 text-accent">{{ taskStats.active }}</span>
         </button>
       </nav>
 
@@ -1310,7 +1310,7 @@ onUnmounted(() => {
             <span class="w-1.5 h-1.5 rounded-full" :class="health.p115_connected ? 'bg-emerald-500' : 'bg-amber-400'"></span>
             115
           </span>
-          <button v-if="!activePlugin && tab !== 'import'" class="hidden sm:inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold shadow-sm shadow-blue-500/20 transition active:scale-[0.98]" @click="switchTab('import')">
+          <button v-if="!activePlugin && tab !== 'import'" class="hidden sm:inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold  transition active:scale-[0.98]" @click="switchTab('import')">
             <PluginIcon icon="plus" class="w-3.5 h-3.5" />
             <span>新建离线</span>
           </button>
@@ -1328,14 +1328,14 @@ onUnmounted(() => {
       <div v-else-if="!health.p115_connected && (!activePlugin || activePlugin.id !== 'cloud115')"
            class="mx-4 sm:mx-5 mt-3 rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-700 dark:text-amber-300">
         <span>{{ health.cookie_decrypt_error ? '115 Cookie 解密失败，请重新保存 Cookie。' : '尚未连接 115 网盘，配置 Cookie 后即可开始离线与整理。' }}</span>
-        <button class="shrink-0 h-7 px-3 rounded-lg bg-accent text-white font-semibold" @click="openPluginById('cloud115')">去配置 →</button>
+        <button class="shrink-0 h-7 px-3 rounded-lg bg-accent text-accent-fg font-semibold" @click="openPluginById('cloud115')">去配置</button>
       </div>
 
       <!-- Full-Page Plugin Detail Sheet (macOS Grouped Settings Style) -->
       <main v-if="activePlugin" class="flex-1 overflow-y-auto loom-scroll p-4 sm:p-5 bg-canvas/35 dark:bg-canvas/20">
         <div class="w-full space-y-4">
-          <!-- Hero Identity Card -->
-          <div class="loom-card rounded-2xl p-4 sm:p-5 flex items-start sm:items-center justify-between gap-4 flex-wrap">
+          <!-- Flat Plugin Header Bar (no redundant card-in-card chrome) -->
+          <div class="pb-4 border-b border-subtle flex items-start sm:items-center justify-between gap-4 flex-wrap">
             <div class="flex items-center gap-3.5 min-w-0">
               <PluginIcon :icon="activePlugin.icon" :color="activePlugin.color" size="lg" />
               <div class="min-w-0">
@@ -1350,13 +1350,13 @@ onUnmounted(() => {
               </div>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <button v-if="activePlugin.id === 'cloud115'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveP115">保存</button>
-              <button v-else-if="activePlugin.id === 'ocr'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveOCR">保存</button>
-              <button v-else-if="activePlugin.id === 'unpack' || activePlugin.id === 'passwords'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveUnpack">保存</button>
-              <button v-else-if="activePlugin.id === 'storage'" :disabled="pathCenterRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50" @click="pathCenterRef?.save?.()">{{ pathCenterRef?.saving ? '保存中...' : '保存' }}</button>
-              <button v-else-if="activePlugin.id === 'categories' || activePlugin.id === 'naming' || activePlugin.id === 'regex_rules'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold" @click="saveRules">保存</button>
-              <button v-else-if="getPluginComponent(activePlugin.id)" :disabled="customPluginRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50" @click="customPluginRef?.save?.()">{{ customPluginRef?.saving ? '保存中...' : '保存' }}</button>
-              <button v-else-if="activePlugin.id !== 'api'" :disabled="extraFormRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50" @click="extraFormRef?.save?.()">{{ extraFormRef?.saving ? '保存中...' : '保存' }}</button>
+              <button v-if="activePlugin.id === 'cloud115'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold" @click="saveP115">保存</button>
+              <button v-else-if="activePlugin.id === 'ocr'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold" @click="saveOCR">保存</button>
+              <button v-else-if="activePlugin.id === 'unpack' || activePlugin.id === 'passwords'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold" @click="saveUnpack">保存</button>
+              <button v-else-if="activePlugin.id === 'storage'" :disabled="pathCenterRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-50" @click="pathCenterRef?.save?.()">{{ pathCenterRef?.saving ? '保存中...' : '保存' }}</button>
+              <button v-else-if="activePlugin.id === 'categories' || activePlugin.id === 'naming' || activePlugin.id === 'regex_rules'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold" @click="saveRules">保存</button>
+              <button v-else-if="getPluginComponent(activePlugin.id)" :disabled="customPluginRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-50" @click="customPluginRef?.save?.()">{{ customPluginRef?.saving ? '保存中...' : '保存' }}</button>
+              <button v-else-if="activePlugin.id !== 'api'" :disabled="extraFormRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-50" @click="extraFormRef?.save?.()">{{ extraFormRef?.saving ? '保存中...' : '保存' }}</button>
             </div>
           </div>
 
@@ -1364,7 +1364,7 @@ onUnmounted(() => {
           <div v-if="activePlugin.id === 'cloud115'" class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
             <div class="loom-card rounded-2xl p-4 space-y-2.5">
               <div class="flex items-center justify-between text-xs">
-                <span class="font-semibold text-ink">115 Cookie（AES-256-GCM 加密保存）</span>
+                <span class="font-semibold text-ink">115 Cookie（服务端加密保存）</span>
                 <span v-if="p115Form.has_cookie" class="text-emerald-600 dark:text-emerald-400 font-medium">已保存</span>
               </div>
               <textarea v-model="p115Form.cookie" rows="4" :placeholder="p115Form.has_cookie ? '已加密保存（留空保持不变，粘贴新 Cookie 则覆盖）' : '粘贴 UID=...; CID=...; SEID=...'" class="w-full p-3 rounded-xl font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"></textarea>
@@ -1385,7 +1385,7 @@ onUnmounted(() => {
                   <div class="text-[13px] font-medium text-ink">一键初始化标准云目录</div>
                   <div class="text-xs text-ink-muted mt-0.5">在根目录下自动创建「离线下载 / 解压输出 / 归档区（含原包留存）」</div>
                 </div>
-                <button :disabled="initDirsBusy" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent/10 text-accent dark:text-blue-300 ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-white text-xs font-semibold transition disabled:opacity-50" @click="initCloudDirs">
+                <button :disabled="initDirsBusy" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="initCloudDirs">
                   {{ initDirsBusy ? '创建中...' : '一键创建标准目录' }}
                 </button>
               </div>
@@ -1457,7 +1457,7 @@ onUnmounted(() => {
               </div>
               <div class="px-4 py-3.5 flex items-center justify-between gap-4">
                 <div>
-                  <div class="text-[13px] font-medium text-ink">拍平单层冗余外壳目录</div>
+                  <div class="text-[13px] font-medium text-ink">自动去除多余嵌套目录</div>
                   <div class="text-xs text-ink-muted mt-0.5">避免解压后出现「同名文件夹套同名文件夹」的多余嵌套</div>
                 </div>
                 <ToggleSwitch v-model="unpackForm.squash_root" />
@@ -1518,7 +1518,7 @@ onUnmounted(() => {
 
             <div class="flex items-center justify-between gap-3 px-0.5">
               <div class="text-xs text-ink-muted">按优先级从小到大依次匹配；点击右侧「编辑」可配置关键词、扩展名与二级子目录，改完点右上角保存。</div>
-              <button class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent text-xs font-semibold hover:bg-accent hover:text-white transition" @click="addCategory">+ 新增分类</button>
+              <button class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent text-xs font-semibold hover:bg-accent hover:text-accent-fg transition" @click="addCategory">+ 新增分类</button>
             </div>
 
             <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
@@ -1636,11 +1636,11 @@ onUnmounted(() => {
             <div class="loom-card rounded-2xl p-4 space-y-2.5">
               <div class="flex items-center justify-between gap-2">
                 <span class="text-xs font-semibold text-ink">实时试跑预览</span>
-                <button class="h-8 px-3 rounded-lg bg-accent/10 text-accent text-xs font-semibold hover:bg-accent hover:text-white transition" @click="addRegexRule">+ 新增正则</button>
+                <button class="h-8 px-3 rounded-lg bg-accent/10 text-accent text-xs font-semibold hover:bg-accent hover:text-accent-fg transition" @click="addRegexRule">+ 新增正则</button>
               </div>
               <div class="flex gap-2">
                 <input v-model="previewInput" placeholder="输入测试文件名查看清洗前后对比..." class="flex-1 h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" @keyup.enter="runRulePreview" />
-                <button class="shrink-0 h-9 px-3.5 rounded-lg bg-accent text-white text-xs font-semibold" @click="runRulePreview">试跑</button>
+                <button class="shrink-0 h-9 px-3.5 rounded-lg bg-accent text-accent-fg text-xs font-semibold" @click="runRulePreview">试跑</button>
               </div>
               <div v-if="previewOutput" class="px-3 py-2 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono break-all">清洗结果：{{ previewOutput }}</div>
             </div>
@@ -1708,7 +1708,7 @@ onUnmounted(() => {
                   { k: 'completed', label: '已完成', val: taskStats.completed, dot: 'bg-emerald-500' }
                 ]" :key="p.k"
                   class="h-8 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border transition"
-                  :class="taskStatFilter === p.k ? 'bg-accent/10 dark:bg-blue-500/15 border-accent/35 text-accent dark:text-blue-300 font-semibold' : 'border-transparent text-ink-secondary hover:bg-subtle'"
+                  :class="taskStatFilter === p.k ? 'bg-accent/10 dark:bg-blue-500/15 border-accent/35 text-accent font-semibold' : 'border-transparent text-ink-secondary hover:bg-subtle'"
                   @click="taskStatFilter = p.k; taskPage = 1">
                   <span v-if="p.dot" class="w-1.5 h-1.5 rounded-full" :class="p.dot"></span>
                   <span>{{ p.label }}</span>
@@ -1718,7 +1718,7 @@ onUnmounted(() => {
               <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle gap-0.5 text-xs">
                 <button v-for="k in [{ v: '', l: '全部' }, { v: 'offline', l: '离线' }, { v: 'extract', l: '解压' }]" :key="k.v"
                   class="h-7 px-2.5 rounded-md font-medium transition"
-                  :class="taskKindFilter === k.v ? 'bg-accent text-white shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
+                  :class="taskKindFilter === k.v ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
                   @click="taskKindFilter = k.v; taskPage = 1">{{ k.l }}</button>
               </div>
             </div>
@@ -1795,7 +1795,7 @@ onUnmounted(() => {
 
                     <div class="flex justify-end">
                       <button v-if="t.status === 'done' && t.target_cid" class="h-7 w-[64px] rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-medium transition" @click="jumpToWorkbench(t.target_cid)">去整理</button>
-                      <button v-else-if="t.status === 'paused' || t.status === 'failed'" :disabled="!!busyTaskIds[t.id]" class="h-7 w-[64px] rounded-lg border border-accent/25 bg-accent/10 text-accent dark:text-blue-300 hover:bg-accent hover:text-white text-xs font-medium transition disabled:opacity-45" @click="resumeTask(t.id)">续跑</button>
+                      <button v-else-if="t.status === 'paused' || t.status === 'failed'" :disabled="!!busyTaskIds[t.id]" class="h-7 w-[64px] rounded-lg border border-accent/25 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-medium transition disabled:opacity-45" @click="resumeTask(t.id)">续跑</button>
                       <button v-else-if="t.status === 'running' || t.status === 'queued'" :disabled="!!busyTaskIds[t.id]" class="h-7 w-[64px] rounded-lg border border-subtle bg-surface text-ink-secondary hover:text-rose-600 hover:border-rose-500/30 hover:bg-rose-500/10 text-xs font-medium transition disabled:opacity-45" @click="cancelTask(t.id)">取消</button>
                       <span v-else class="text-[11px] text-ink-muted">--</span>
                     </div>
@@ -1852,7 +1852,7 @@ onUnmounted(() => {
                   <button class="hover:text-rose-500 font-bold" @click="importFileName = ''">×</button>
                 </span>
               </div>
-              <button :disabled="submittingMagnet || !magnetText.trim()" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm shadow-blue-500/20 transition disabled:opacity-45" @click="submitMagnets">
+              <button :disabled="submittingMagnet || !magnetText.trim()" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold  transition disabled:opacity-45" @click="submitMagnets">
                 {{ submittingMagnet ? '提交中...' : '提交任务' }}
               </button>
             </div>
@@ -1891,7 +1891,7 @@ onUnmounted(() => {
 
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-2">
-                  <button class="h-8 px-3 rounded-lg border border-accent/30 bg-accent/10 text-accent dark:text-blue-300 text-xs font-semibold hover:bg-accent/15 transition" @click="aiMenuOpen = !aiMenuOpen">
+                  <button class="h-8 px-3 rounded-lg border border-accent/30 bg-accent/10 text-accent text-xs font-semibold hover:bg-accent/15 transition" @click="aiMenuOpen = !aiMenuOpen">
                     AI 外部方案 {{ aiMenuOpen ? '▴' : '▾' }}
                   </button>
                   <button class="text-[11px] text-ink-muted hover:text-ink" @click="showRawCidInput = !showRawCidInput">{{ showRawCidInput ? '收起 CID' : '手动 CID' }}</button>
@@ -1902,7 +1902,7 @@ onUnmounted(() => {
                   <button :disabled="wbScanning" class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold disabled:opacity-50" @click="scanWorkbench">
                     {{ wbScanning ? '扫描中...' : '扫描预览' }}
                   </button>
-                  <button :disabled="wbExecuting || !selectedWbCount || wbCollisionCount > 0" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm shadow-blue-500/20 disabled:opacity-45" @click="wbConfirmTrash = false; confirmExecOpen = true">
+                  <button :disabled="wbExecuting || !selectedWbCount || wbCollisionCount > 0" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold  disabled:opacity-45" @click="wbConfirmTrash = false; confirmExecOpen = true">
                     {{ wbExecuting ? (wbExecProgress.total ? `执行中 ${wbExecProgress.done}/${wbExecProgress.total}` : '执行中...') : `执行归档 (${selectedWbCount})` }}
                   </button>
                 </div>
@@ -1934,11 +1934,11 @@ onUnmounted(() => {
                   导入本地方案
                   <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadPlanFile" />
                 </label>
-                <button class="h-8 px-3 rounded-lg bg-accent text-white font-semibold hover:bg-accent-hover" @click="openGitPlanModal">从 Git 拉取</button>
+                <button class="h-8 px-3 rounded-lg bg-accent text-accent-fg font-semibold hover:bg-accent-hover" @click="openGitPlanModal">从 Git 拉取</button>
               </div>
             </div>
 
-            <div v-if="wbPlanSummary" class="rounded-xl bg-accent/10 border border-accent/25 px-3.5 py-2 text-xs text-accent dark:text-blue-300">
+            <div v-if="wbPlanSummary" class="rounded-xl bg-accent/10 border border-accent/25 px-3.5 py-2 text-xs text-accent">
               <strong>方案说明：</strong>{{ wbPlanSummary }}
             </div>
             <div v-if="wbTruncateWarn" class="rounded-xl bg-amber-500/10 border border-amber-500/25 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300">
@@ -1995,7 +1995,7 @@ onUnmounted(() => {
                   { k: 'notify', l: '通知' }
                 ]" :key="f.k"
                   class="h-8 px-3 rounded-lg font-medium transition"
-                  :class="pluginFilter === f.k ? 'bg-accent text-white shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
+                  :class="pluginFilter === f.k ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
                   @click="pluginFilter = f.k">{{ f.l }}</button>
               </div>
               <div class="relative w-full sm:w-60">
@@ -2144,7 +2144,7 @@ onUnmounted(() => {
         { id: 'logs', label: '日志', icon: 'logs' }
       ]" :key="m.id"
         class="flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium transition"
-        :class="tab === m.id && !activePlugin ? 'text-accent dark:text-blue-400 font-semibold' : 'text-ink-muted'"
+        :class="tab === m.id && !activePlugin ? 'text-accent font-semibold' : 'text-ink-muted'"
         @click="switchTab(m.id)">
         <span class="px-2 py-0.5 rounded-full" :class="tab === m.id && !activePlugin ? 'bg-accent/12' : ''">
           <PluginIcon :icon="m.icon" class="w-4 h-4" />
@@ -2183,13 +2183,13 @@ onUnmounted(() => {
           </div>
           <div v-if="selectedWbCount > 10" class="space-y-2.5 rounded-xl bg-subtle/60 border border-subtle p-4 text-xs">
             <label class="flex items-center gap-2.5 font-medium text-ink cursor-pointer">
-              <input type="checkbox" v-model="wbCanaryMode" class="w-4 h-4 accent-blue-600" />
+              <input type="checkbox" v-model="wbCanaryMode" class="w-4 h-4 accent-[rgb(var(--accent))]" />
               <span>分批试跑：先动前几项核对效果后再继续全量执行</span>
             </label>
             <div v-if="wbCanaryMode" class="flex items-center gap-2 pl-6">
               <span class="text-ink-muted">首批试跑数量：</span>
-              <button class="px-3 py-1 rounded-lg border text-xs font-semibold transition" :class="wbCanaryLimit === 10 ? 'border-accent bg-accent text-white' : 'border-subtle bg-surface text-ink-secondary'" @click="wbCanaryLimit = 10">10 项</button>
-              <button class="px-3 py-1 rounded-lg border text-xs font-semibold transition" :class="wbCanaryLimit === 50 ? 'border-accent bg-accent text-white' : 'border-subtle bg-surface text-ink-secondary'" @click="wbCanaryLimit = 50">50 项</button>
+              <button class="px-3 py-1 rounded-lg border text-xs font-semibold transition" :class="wbCanaryLimit === 10 ? 'border-accent bg-accent text-accent-fg' : 'border-subtle bg-surface text-ink-secondary'" @click="wbCanaryLimit = 10">10 项</button>
+              <button class="px-3 py-1 rounded-lg border text-xs font-semibold transition" :class="wbCanaryLimit === 50 ? 'border-accent bg-accent text-accent-fg' : 'border-subtle bg-surface text-ink-secondary'" @click="wbCanaryLimit = 50">50 项</button>
             </div>
           </div>
           <label v-if="wbExecStats.trashCount > 0" class="flex items-start gap-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 p-4 text-xs text-rose-600 dark:text-rose-300 cursor-pointer">
@@ -2199,7 +2199,7 @@ onUnmounted(() => {
         </div>
         <div class="px-6 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
           <button class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmExecOpen = false">取消</button>
-          <button :disabled="wbExecStats.trashCount > 0 && !wbConfirmTrash" class="h-9 px-5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm shadow-blue-500/20 disabled:opacity-45 transition" @click="executeWorkbench(wbCanaryMode)">确认执行</button>
+          <button :disabled="wbExecStats.trashCount > 0 && !wbConfirmTrash" class="h-9 px-5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold  disabled:opacity-45 transition" @click="executeWorkbench(wbCanaryMode)">确认执行</button>
         </div>
       </div>
     </div>
@@ -2222,7 +2222,7 @@ onUnmounted(() => {
         </div>
         <div class="px-6 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
           <button class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="pwdModalItem = null">取消</button>
-          <button class="h-9 px-5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm shadow-blue-500/20 transition" @click="triggerCloudExtract(pwdModalItem, pwdModalInput)">重试云解压</button>
+          <button class="h-9 px-5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold  transition" @click="triggerCloudExtract(pwdModalItem, pwdModalInput)">重试云解压</button>
         </div>
       </div>
     </div>
@@ -2250,7 +2250,7 @@ onUnmounted(() => {
             </div>
             <div class="flex flex-col sm:flex-row gap-2.5">
               <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空不变）' : '私有库只读 Token（公开库留空）'" class="flex-1 h-10 px-3.5 rounded-xl text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
-              <button :disabled="gitLoading" class="shrink-0 h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50 transition" @click="saveGitPlanCfg">{{ gitLoading ? '刷新中...' : '保存并刷新列表' }}</button>
+              <button :disabled="gitLoading" class="shrink-0 h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-50 transition" @click="saveGitPlanCfg">{{ gitLoading ? '刷新中...' : '保存并刷新列表' }}</button>
             </div>
           </div>
           <div class="space-y-2 min-h-[200px]">
@@ -2260,7 +2260,7 @@ onUnmounted(() => {
             <div v-else class="space-y-2">
               <div v-for="f in gitPlanFiles" :key="f.path" class="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-subtle bg-surface hover:border-accent transition">
                 <span class="text-xs font-mono text-ink truncate">{{ f.name }}</span>
-                <button :disabled="gitPulling" class="shrink-0 h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50 transition" @click="pullGitPlan(f.path)">{{ gitPulling ? '拉取中...' : '拉取预览' }}</button>
+                <button :disabled="gitPulling" class="shrink-0 h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-50 transition" @click="pullGitPlan(f.path)">{{ gitPulling ? '拉取中...' : '拉取预览' }}</button>
               </div>
             </div>
           </div>

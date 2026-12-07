@@ -408,7 +408,7 @@ defineExpose({ save, saving })
     <div v-for="(sc, i) in schedules" :key="sc.id || i" class="p-3.5 rounded-xl border border-subtle space-y-2.5">
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 flex-1 min-w-0 text-xs font-semibold">
-          <input type="checkbox" v-model="sc.enabled" class="w-4 h-4 accent-blue-600 shrink-0" />
+          <input type="checkbox" v-model="sc.enabled" class="w-4 h-4 accent-[rgb(var(--accent))] shrink-0" />
           <input v-model="sc.name" class="flex-1 min-w-0 h-8 px-2 rounded-lg border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent text-xs font-semibold" />
         </div>
         <button class="text-xs text-rose-500 font-semibold" @click="removeSchedule(i)">删除</button>
@@ -453,7 +453,7 @@ defineExpose({ save, saving })
       </div>
     </div>
     <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
-      <input type="checkbox" v-model="folding.clean_empty" class="w-4 h-4 accent-blue-600" />
+      <input type="checkbox" v-model="folding.clean_empty" class="w-4 h-4 accent-[rgb(var(--accent))]" />
       <span>归档完成后自动清理遗留的空日期外壳目录</span>
     </label>
     <div class="flex items-center gap-2">
@@ -473,7 +473,7 @@ defineExpose({ save, saving })
       <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已加密保存只读 Token（留空不变）' : '私有仓库只读 Token（公开库留空）'" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
     <div class="flex items-center gap-2 flex-wrap">
-      <button class="h-10 px-4 rounded-xl border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-300 text-sm font-semibold" @click="emit('jump-workbench')">前往工作台使用 AI 方案 →</button>
+      <button class="h-10 px-4 rounded-xl border border-accent/30 text-accent hover:bg-accent/10 text-sm font-semibold" @click="emit('jump-workbench')">前往工作台使用 AI 方案</button>
     </div>
   </div>
 
@@ -485,7 +485,7 @@ defineExpose({ save, saving })
     </label>
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
       <div>
-        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">Bot Token（AES-256-GCM 加密保存）</label>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">Bot Token（服务端加密保存）</label>
         <input v-model="tg.bot_token" type="password" :placeholder="tg.has_token ? '已加密保存（留空保持不变，输入则更新）' : '123456:ABC-DEF...'" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
       <div>
@@ -502,10 +502,10 @@ defineExpose({ save, saving })
       </div>
     </div>
     <div class="flex items-center gap-4 flex-wrap text-xs">
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_done" class="w-4 h-4 accent-blue-600" /> 离线/解压完成</label>
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_failed" class="w-4 h-4 accent-blue-600" /> 任务失败告警</label>
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_archive" class="w-4 h-4 accent-blue-600" /> 归档完成汇总</label>
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.bot_menu" class="w-4 h-4 accent-blue-600" /> 启用机器人快捷指令菜单</label>
+      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_done" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 离线/解压完成</label>
+      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_failed" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 任务失败告警</label>
+      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_archive" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 归档完成汇总</label>
+      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.bot_menu" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 启用机器人快捷指令菜单</label>
     </div>
     <div class="flex items-center gap-2">
       <button :disabled="testing" class="h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold disabled:opacity-50" @click="testTelegram">{{ testing ? '发送中...' : '发送测试消息' }}</button>
@@ -538,9 +538,9 @@ defineExpose({ save, saving })
       <input v-model="wh.secret" type="password" :placeholder="wh.has_secret ? '已加密保存（留空保持不变）' : '可选签名密钥'" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
     <div class="flex items-center gap-4 flex-wrap text-xs">
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_done" class="w-4 h-4 accent-blue-600" /> 任务完成</label>
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_failed" class="w-4 h-4 accent-blue-600" /> 异常失败</label>
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_archive" class="w-4 h-4 accent-blue-600" /> 归档完成</label>
+      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_done" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 任务完成</label>
+      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_failed" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 异常失败</label>
+      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_archive" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 归档完成</label>
     </div>
     <div class="flex items-center gap-2">
       <button :disabled="testing" class="h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold disabled:opacity-50" @click="testWebhook">{{ testing ? '测试中...' : '发送测试通知' }}</button>
@@ -604,7 +604,7 @@ defineExpose({ save, saving })
       <p class="text-xs text-ink-secondary">生成独立访问令牌用于 iOS 快捷指令、浏览器扩展或 NAS 自动化脚本向 Loom 提交离线任务。</p>
       <div class="flex gap-2">
         <input v-model="newTokenName" placeholder="令牌备注名（如 iPhone 快捷指令）" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-        <button :disabled="saving" class="shrink-0 h-10 px-4 rounded-xl bg-accent text-white text-xs font-semibold disabled:opacity-50" @click="createToken">生成新令牌</button>
+        <button :disabled="saving" class="shrink-0 h-10 px-4 rounded-xl bg-accent text-accent-fg text-xs font-semibold disabled:opacity-50" @click="createToken">生成新令牌</button>
       </div>
       <div v-if="createdPlainToken" class="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-2">
         <div class="text-xs font-semibold text-emerald-700 dark:text-emerald-300">新令牌仅显示这一次，请立即复制保存：</div>
