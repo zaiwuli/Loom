@@ -26,11 +26,10 @@ type UnpackConfig struct {
 	OutputDateDir       *bool    `json:"output_date_dir"`
 	SquashRoot          *bool    `json:"squash_root"`
 	OriginalAction      string   `json:"original_action"`      // archive | keep | delete
-	CloudFailureAction  string   `json:"cloud_failure_action"` // confirm_local | auto_local | move_failed
 	ExtractOutputCID    string   `json:"extract_output_cid"`
 	ExtractOutputName   string   `json:"extract_output_name,omitempty"`
 	OriginalArchiveCID  string   `json:"original_archive_cid,omitempty"`
-	KeepOriginalArchive bool     `json:"keep_original_archive"`
+	KeepOriginalArchive *bool    `json:"keep_original_archive,omitempty"` // legacy read-only fallback
 	SplitPhotoSet       bool     `json:"split_photo_set,omitempty"`
 	Passwords           []string `json:"passwords"`
 	PasswordsSealed     string   `json:"passwords_sealed,omitempty"`
@@ -67,8 +66,6 @@ func (s *Server) loadUnpackConfig(ctx context.Context) UnpackConfig {
 		OutputDateDir:       boolPtr(true),
 		SquashRoot:          boolPtr(true),
 		OriginalAction:      "archive",
-		CloudFailureAction:  "confirm_local",
-		KeepOriginalArchive: true,
 		Passwords:           []string{},
 	}
 	_, _ = s.store.GetJSON(ctx, "unpack_config", &cfg)
@@ -84,18 +81,13 @@ func (s *Server) loadUnpackConfig(ctx context.Context) UnpackConfig {
 	switch cfg.OriginalAction {
 	case "archive", "keep", "delete":
 	default:
-		if cfg.KeepOriginalArchive {
-			cfg.OriginalAction = "archive"
-		} else {
+		if cfg.KeepOriginalArchive != nil && !*cfg.KeepOriginalArchive {
 			cfg.OriginalAction = "delete"
+		} else {
+			cfg.OriginalAction = "archive"
 		}
 	}
-	cfg.KeepOriginalArchive = cfg.OriginalAction != "delete"
-	switch cfg.CloudFailureAction {
-	case "confirm_local", "auto_local", "move_failed":
-	default:
-		cfg.CloudFailureAction = "confirm_local"
-	}
+	cfg.KeepOriginalArchive = nil
 	if cfg.PasswordsSealed != "" {
 		if raw, err := s.store.OpenString(cfg.PasswordsSealed); err == nil {
 			var list []string
@@ -152,21 +144,15 @@ func (s *Server) saveUnpackConfig(ctx context.Context, req UnpackConfig) error {
 	default:
 		req.OriginalAction = "archive"
 	}
-	switch req.CloudFailureAction {
-	case "confirm_local", "auto_local", "move_failed":
-	default:
-		req.CloudFailureAction = "confirm_local"
-	}
+
 	persisted := UnpackConfig{
 		AutoExtractOffline:  req.AutoExtractOffline,
 		OutputDateDir:       req.OutputDateDir,
 		SquashRoot:          req.SquashRoot,
 		OriginalAction:      req.OriginalAction,
-		CloudFailureAction:  req.CloudFailureAction,
 		ExtractOutputCID:    strings.TrimSpace(req.ExtractOutputCID),
 		ExtractOutputName:   strings.TrimSpace(req.ExtractOutputName),
 		OriginalArchiveCID:  origArchCID,
-		KeepOriginalArchive: req.OriginalAction != "delete",
 		SplitPhotoSet:       req.SplitPhotoSet,
 		PasswordsSealed:     sealedPwds,
 	}
@@ -229,7 +215,7 @@ func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archi
 	if cfg.DeleteBeforeYear > 1990 {
 		yr := cfg.MatchFolderYearOverride(relPath)
 		if yr == 0 {
-			yr = extractYearFromName(name)
+			yr = archive.ExtractDate(name).Year
 		}
 		if yr > 1990 && yr < cfg.DeleteBeforeYear {
 			return archive.CatDelete, fmt.Sprintf("%s/%d年前旧资源", archive.CatDelete, cfg.DeleteBeforeYear), "delete", false
@@ -291,7 +277,8 @@ func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archi
 		if baseTarget == "" {
 			baseTarget = dateTreeCat.Name
 		}
-		yr, mo := extractYearMonthFromName(name)
+		dt := archive.ExtractDate(name)
+		yr, mo := dt.Year, dt.Month
 		if yr == 0 {
 			yr = cfg.MatchFolderYearOverride(relPath)
 		}
@@ -307,32 +294,6 @@ func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archi
 	return "默认归档", "", "move", false
 }
 
-func extractYearMonthFromName(name string) (int, int) {
-	yr := extractYearFromName(name)
-	if yr == 0 {
-		return 0, 0
-	}
-	yrStr := fmt.Sprintf("%d", yr)
-	idx := strings.Index(name, yrStr)
-	if idx >= 0 && idx+4 < len(name) {
-		rest := name[idx+4:]
-		if len(rest) >= 3 && (rest[0] == '-' || rest[0] == '.' || rest[0] == '_' || rest[0] == '/') {
-			if rest[1] >= '0' && rest[1] <= '9' && rest[2] >= '0' && rest[2] <= '9' {
-				m := int(rest[1]-'0')*10 + int(rest[2]-'0')
-				if m >= 1 && m <= 12 {
-					return yr, m
-				}
-			}
-		} else if len(rest) >= 2 && rest[0] >= '0' && rest[0] <= '1' && rest[1] >= '0' && rest[1] <= '9' {
-			m := int(rest[0]-'0')*10 + int(rest[1]-'0')
-			if m >= 1 && m <= 12 {
-				return yr, m
-			}
-		}
-	}
-	return yr, 0
-}
-
 func hasExtMatch(ext string, list []string) bool {
 	if ext == "" {
 		return false
@@ -343,21 +304,6 @@ func hasExtMatch(ext string, list []string) bool {
 		}
 	}
 	return false
-}
-
-func extractYearFromName(name string) int {
-	for i := 0; i+4 <= len(name); i++ {
-		sub := name[i : i+4]
-		if (sub[0] == '1' && sub[1] == '9') || (sub[0] == '2' && sub[1] == '0') {
-			if sub[2] >= '0' && sub[2] <= '9' && sub[3] >= '0' && sub[3] <= '9' {
-				yr := int(sub[0]-'0')*1000 + int(sub[1]-'0')*100 + int(sub[2]-'0')*10 + int(sub[3]-'0')
-				if yr >= 1995 && yr <= 2035 {
-					return yr
-				}
-			}
-		}
-	}
-	return 0
 }
 
 func (s *Server) scanWorkbenchItems(ctx context.Context, rawCID string) ([]WorkbenchPlanItem, error) {
@@ -1062,64 +1008,59 @@ moveLoop:
 	})
 }
 
-func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Pickcode  string `json:"pickcode"`
-		OutputCID string `json:"output_cid"`
-		Password  string `json:"password"`
-		FileName  string `json:"file_name"`
-		FID       string `json:"fid"`
-		SourceCID string `json:"source_cid"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
-		return
-	}
-	req.Pickcode = strings.TrimSpace(req.Pickcode)
-	req.OutputCID = strings.TrimSpace(req.OutputCID)
-	if req.Pickcode == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pickcode 不能为空"})
-		return
-	}
+type cloudExtractParams struct {
+	Pickcode           string
+	FID                string
+	SourceCID          string
+	FileName           string
+	ExplicitPassword   string
+	OutputCID          string
+	FallbackToSource   bool
+	TaskDetailDefault  string
+	TaskDetailDateFmt  string
+	EmitLogAndEvent    bool
+}
 
+type cloudExtractError struct {
+	HTTPStatus    int
+	ExtractStatus string
+	Message       string
+}
+
+func (e *cloudExtractError) Error() string { return e.Message }
+
+func (s *Server) startCloudExtract(ctx context.Context, p cloudExtractParams) (string, error) {
 	s.mu.RLock()
 	client := s.client
 	s.mu.RUnlock()
 	if client == nil {
-		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
-		return
+		return "", &cloudExtractError{HTTPStatus: http.StatusPreconditionFailed, Message: "请先配置 115 Cookie"}
 	}
-
 	if !s.cloudExtractMu.TryLock() {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "当前已有云端解压任务在排队执行，请等待完成后再提交"})
-		return
+		return "", &cloudExtractError{HTTPStatus: http.StatusConflict, Message: "当前已有云端解压任务在排队执行，请等待完成后再提交"}
 	}
 	defer s.cloudExtractMu.Unlock()
 
-	unpackCfg := s.loadUnpackConfig(r.Context())
-
-	// Build password attempts: explicit password first, else empty + up to 3 saved passwords.
-	attempts := []string{req.Password}
-	if req.Password == "" {
-		for i, p := range unpackCfg.Passwords {
+	unpackCfg := s.loadUnpackConfig(ctx)
+	attempts := []string{p.ExplicitPassword}
+	if p.ExplicitPassword == "" {
+		for i, pwd := range unpackCfg.Passwords {
 			if i >= extract.Cloud115MaxPasswordTries {
 				break
 			}
-			attempts = append(attempts, p)
+			attempts = append(attempts, pwd)
 		}
 	}
 
 	var st string
 	var err error
 	for _, pwd := range attempts {
-		if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
-			return
+		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+			return "", &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error()}
 		}
-		st, err = client.PrepareExtract(r.Context(), req.Pickcode, pwd)
+		st, err = client.PrepareExtract(ctx, p.Pickcode, pwd)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "提交云解压预处理失败：" + err.Error()})
-			return
+			return "", &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "提交云解压预处理失败：" + err.Error()}
 		}
 		if st == "password" {
 			continue
@@ -1129,19 +1070,16 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			select {
-			case <-r.Context().Done():
-				writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "请求已取消"})
-				return
+			case <-ctx.Done():
+				return "", &cloudExtractError{HTTPStatus: http.StatusRequestTimeout, Message: "请求已取消"}
 			case <-time.After(wait):
 			}
-			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-				writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
-				return
+			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+				return "", &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error()}
 			}
-			st, err = client.InspectExtract(r.Context(), req.Pickcode)
+			st, err = client.InspectExtract(ctx, p.Pickcode)
 			if err != nil {
-				writeJSON(w, http.StatusBadGateway, map[string]any{"error": "查询云解压预处理状态失败：" + err.Error()})
-				return
+				return "", &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "查询云解压预处理状态失败：" + err.Error()}
 			}
 		}
 		if st == "success" || st == "failed" {
@@ -1149,22 +1087,21 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if st == "password" {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "压缩包需要密码或密码错误", "status": st})
-		return
+		return "", &cloudExtractError{HTTPStatus: http.StatusUnprocessableEntity, ExtractStatus: st, Message: "压缩包需要密码或密码错误"}
 	}
 	if st == "failed" {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "115 云端解压预处理失败（格式不支持或包已损坏）", "status": st})
-		return
+		return "", &cloudExtractError{HTTPStatus: http.StatusUnprocessableEntity, ExtractStatus: st, Message: "115 云端解压预处理失败（格式不支持或包已损坏）"}
 	}
 	if st != "success" {
-		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": "115 云端准备解压超时，请稍后重试", "status": st})
-		return
+		return "", &cloudExtractError{HTTPStatus: http.StatusGatewayTimeout, ExtractStatus: st, Message: "115 云端准备解压超时，请稍后重试"}
 	}
 
-	targetCID := req.OutputCID
+	targetCID := strings.TrimSpace(p.OutputCID)
 	if targetCID == "" || targetCID == "0" {
 		if strings.TrimSpace(unpackCfg.ExtractOutputCID) != "" {
 			targetCID = strings.TrimSpace(unpackCfg.ExtractOutputCID)
+		} else if p.FallbackToSource && strings.TrimSpace(p.SourceCID) != "" {
+			targetCID = strings.TrimSpace(p.SourceCID)
 		}
 	}
 	if targetCID == "" {
@@ -1173,39 +1110,36 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 	dateLabel := ""
 	if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
 		today := time.Now().Format("2006-01-02")
-		if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
-			return
+		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+			return "", &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error()}
 		}
-		if dateCID, derr := client.EnsureFolder(r.Context(), targetCID, today); derr == nil && dateCID != "" {
+		if dateCID, derr := client.EnsureFolder(ctx, targetCID, today); derr == nil && dateCID != "" {
 			targetCID = dateCID
 			dateLabel = today
 		}
 	}
 
-	if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
-		return
+	if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+		return "", &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error()}
 	}
-	extractID, err := client.StartExtract(r.Context(), req.Pickcode, targetCID)
+	extractID, err := client.StartExtract(ctx, p.Pickcode, targetCID)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "启动云端解压失败：" + err.Error()})
-		return
+		return "", &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "启动云端解压失败：" + err.Error()}
 	}
 
-	detailMsg := "115 云端解压进行中，后台将自动同步完成状态"
-	if dateLabel != "" {
-		detailMsg = fmt.Sprintf("115 云端解压至 %s 日期目录，后台自动追踪进度", dateLabel)
+	detailMsg := p.TaskDetailDefault
+	if dateLabel != "" && p.TaskDetailDateFmt != "" {
+		detailMsg = fmt.Sprintf(p.TaskDetailDateFmt, dateLabel)
 	}
-	taskTitle := strings.TrimSpace(req.FileName)
+	taskTitle := strings.TrimSpace(p.FileName)
 	if taskTitle == "" {
-		taskTitle = req.Pickcode
+		taskTitle = p.Pickcode
 	}
-	sourceMeta := req.Pickcode
-	if strings.TrimSpace(req.FID) != "" && strings.TrimSpace(req.SourceCID) != "" {
-		sourceMeta = fmt.Sprintf("%s|%s|%s", req.Pickcode, strings.TrimSpace(req.FID), strings.TrimSpace(req.SourceCID))
+	sourceMeta := p.Pickcode
+	if strings.TrimSpace(p.FID) != "" && strings.TrimSpace(p.SourceCID) != "" {
+		sourceMeta = fmt.Sprintf("%s|%s|%s", p.Pickcode, strings.TrimSpace(p.FID), strings.TrimSpace(p.SourceCID))
 	}
-	_, _ = s.store.CreateTask(r.Context(), storage.Task{
+	_, _ = s.store.CreateTask(ctx, storage.Task{
 		Kind:      "extract",
 		SourceURI: sourceMeta,
 		Identity:  extractID,
@@ -1215,7 +1149,53 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		Detail:    detailMsg,
 		TargetCID: targetCID,
 	})
-	s.store.AppendLog(r.Context(), "extract", "info", fmt.Sprintf("已提交 115 云端解压任务（extract_id=%s）", extractID))
-	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交 115 云端解压任务，后台自动追踪进度"})
+	if p.EmitLogAndEvent {
+		s.store.AppendLog(ctx, "extract", "info", fmt.Sprintf("已提交 115 云端解压任务（extract_id=%s）", extractID))
+		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交 115 云端解压任务，后台自动追踪进度"})
+	}
+	return extractID, nil
+}
+
+func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Pickcode  string `json:"pickcode"`
+		FID       string `json:"fid"`
+		SourceCID string `json:"source_cid"`
+		OutputCID string `json:"output_cid"`
+		Password  string `json:"password"`
+		FileName  string `json:"file_name"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	req.Pickcode = strings.TrimSpace(req.Pickcode)
+	if req.Pickcode == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 pickcode"})
+		return
+	}
+	extractID, err := s.startCloudExtract(r.Context(), cloudExtractParams{
+		Pickcode:          req.Pickcode,
+		FID:               req.FID,
+		SourceCID:         req.SourceCID,
+		FileName:          req.FileName,
+		ExplicitPassword:  req.Password,
+		OutputCID:         req.OutputCID,
+		TaskDetailDefault: "115 云端解压进行中，后台将自动同步完成状态",
+		TaskDetailDateFmt: "115 云端解压至 %s 日期目录，后台自动追踪进度",
+		EmitLogAndEvent:   true,
+	})
+	if err != nil {
+		if ce, ok := err.(*cloudExtractError); ok {
+			payload := map[string]any{"error": ce.Message}
+			if ce.ExtractStatus != "" {
+				payload["status"] = ce.ExtractStatus
+			}
+			writeJSON(w, ce.HTTPStatus, payload)
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "extract_id": extractID})
 }
