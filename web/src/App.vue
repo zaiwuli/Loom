@@ -1466,9 +1466,12 @@ onUnmounted(() => {
           </div>
 
           <!-- Password Book -->
-          <div v-else-if="activePlugin.id === 'passwords'" class="loom-card rounded-2xl p-4 space-y-2.5">
-            <div class="text-xs text-ink-secondary">每行一条常用解压密码，服务端加密存储，云解压与本地解压自动依次尝试：</div>
-            <textarea v-model="passwordLines" rows="8" placeholder="每行一条密码" class="w-full p-3 rounded-xl font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"></textarea>
+          <div v-else-if="activePlugin.id === 'passwords'" class="loom-card rounded-2xl p-5 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <label class="text-xs font-medium text-ink-secondary">每行一条常用解压密码，服务端加密存储，云解压与本地解压自动依次尝试</label>
+              <span class="text-xs font-mono text-ink-muted">{{ passwordLines.split(/\r?\n/).filter(x => x.trim()).length }} 条</span>
+            </div>
+            <textarea v-model="passwordLines" rows="14" placeholder="每行一条密码" class="w-full min-h-[44vh] p-4 rounded-xl font-mono text-sm leading-6 bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent resize-y"></textarea>
           </div>
 
           <!-- OCR Sidecar -->
@@ -1620,9 +1623,12 @@ onUnmounted(() => {
           </div>
 
           <!-- Naming Strip Prefixes -->
-          <div v-else-if="activePlugin.id === 'naming' && rules" class="loom-card rounded-2xl p-4 space-y-2.5">
-            <div class="text-xs text-ink-secondary">每行一个需要从文件名中自动剥离的推广前缀或水印词：</div>
-            <textarea v-model="stripPrefixLines" rows="10" class="w-full p-3 rounded-xl text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"></textarea>
+          <div v-else-if="activePlugin.id === 'naming' && rules" class="loom-card rounded-2xl p-5 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <label class="text-xs font-medium text-ink-secondary">每行一个需要从文件名中自动剥离的推广前缀或水印词</label>
+              <span class="text-xs font-mono text-ink-muted">{{ stripPrefixLines.split(/\r?\n/).filter(x => x.trim()).length }} 条</span>
+            </div>
+            <textarea v-model="stripPrefixLines" rows="18" placeholder="每行一条前缀词或水印词" class="w-full min-h-[56vh] p-4 rounded-xl text-sm font-mono leading-6 bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent resize-y"></textarea>
           </div>
 
           <!-- Regex Rules -->
