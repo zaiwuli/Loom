@@ -57,7 +57,6 @@ func NewManager() *Manager {
 // Register new built-in plugins here (1 line per plugin).
 func NewDefaultManager() *Manager {
 	m := NewManager()
-	m.Register(NewMediaServerPlugin())
 	return m
 }
 

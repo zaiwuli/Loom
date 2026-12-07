@@ -1,7 +1,6 @@
 package plugins
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -29,7 +28,29 @@ func (h *testHost) DecodeJSON(w http.ResponseWriter, r *http.Request, maxBytes i
 	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes)).Decode(dst)
 }
 
-func TestPluginManagerAndMediaServerLifecycle(t *testing.T) {
+type dummyPlugin struct {
+	started bool
+}
+
+func (d *dummyPlugin) Meta() PluginMeta {
+	return PluginMeta{ID: "dummy_ext", Category: "notify", Name: "示例扩展", Desc: "测试插件", Icon: "box", Color: "blue", Ready: true}
+}
+
+func (d *dummyPlugin) RegisterRoutes(mux *http.ServeMux, host Host) {
+	mux.HandleFunc("GET /api/v1/plugins/dummy-ext", func(w http.ResponseWriter, r *http.Request) {
+		host.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+}
+
+func (d *dummyPlugin) Status(_ context.Context, _ Host) Status {
+	return Status{State: "active", Label: "运行中"}
+}
+
+func (d *dummyPlugin) Start(_ context.Context, _ Host) {
+	d.started = true
+}
+
+func TestPluginManagerLifecycle(t *testing.T) {
 	st, err := storage.Open(filepath.Join(t.TempDir(), "loom.db"))
 	if err != nil {
 		t.Fatalf("storage.Open: %v", err)
@@ -38,79 +59,36 @@ func TestPluginManagerAndMediaServerLifecycle(t *testing.T) {
 	host := &testHost{store: st, bus: events.NewBus()}
 
 	mgr := NewDefaultManager()
+	dummy := &dummyPlugin{}
+	mgr.Register(dummy)
+
 	cat := mgr.Catalog()
 	found := false
 	for _, c := range cat {
-		if c.ID == "media_server" {
+		if c.ID == "dummy_ext" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected media_server plugin in Catalog(), got %d items", len(cat))
+		t.Fatalf("expected dummy_ext in Catalog(), got %d items", len(cat))
 	}
 
 	mux := http.NewServeMux()
 	mgr.RegisterAllRoutes(mux, host)
+	mgr.StartBackground(context.Background(), host)
+	if !dummy.started {
+		t.Fatal("expected BackgroundPlugin.Start to be invoked")
+	}
 
-	// Mock Jellyfin server
-	refreshed := false
-	var gotToken string
-	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/Library/Refresh" {
-			refreshed = true
-			gotToken = r.Header.Get("X-Emby-Token")
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer jf.Close()
-
-	// 1. Save config
-	saveBody, _ := json.Marshal(map[string]any{
-		"enabled":            true,
-		"server_type":        "jellyfin",
-		"endpoint":           jf.URL,
-		"api_key":            "jf-secret-token",
-		"refresh_on_archive": true,
-		"refresh_on_extract": true,
-	})
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/plugins/media-server", bytes.NewReader(saveBody)))
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/plugins/dummy-ext", nil))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT media-server expected 200, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 from plugin route, got %d", rec.Code)
 	}
 
-	// 2. Status should be active
 	statuses := mgr.Statuses(context.Background(), host)
-	if statuses["media_server"]["state"] != "active" {
-		t.Fatalf("expected active status, got %+v", statuses["media_server"])
-	}
-
-	// 3. Trigger manual refresh
-	recRef := httptest.NewRecorder()
-	mux.ServeHTTP(recRef, httptest.NewRequest(http.MethodPost, "/api/v1/plugins/media-server/refresh", nil))
-	if recRef.Code != http.StatusOK || !refreshed || gotToken != "jf-secret-token" {
-		t.Fatalf("refresh failed: code=%d refreshed=%v token=%q", recRef.Code, refreshed, gotToken)
-	}
-
-	// 4. Changing endpoint host without supplying api_key must clear old sealed key
-	chgBody, _ := json.Marshal(map[string]any{
-		"enabled":     true,
-		"server_type": "jellyfin",
-		"endpoint":    "http://evil.example.com",
-	})
-	recChg := httptest.NewRecorder()
-	mux.ServeHTTP(recChg, httptest.NewRequest(http.MethodPut, "/api/v1/plugins/media-server", bytes.NewReader(chgBody)))
-	if recChg.Code != http.StatusOK {
-		t.Fatalf("PUT host change expected 200, got %d", recChg.Code)
-	}
-	var chgResp struct {
-		Config MediaServerConfig `json:"config"`
-	}
-	_ = json.Unmarshal(recChg.Body.Bytes(), &chgResp)
-	if chgResp.Config.HasAPIKey {
-		t.Fatalf("expected old API key cleared when endpoint host changed")
+	if statuses["dummy_ext"]["state"] != "active" {
+		t.Fatalf("expected active status, got %+v", statuses["dummy_ext"])
 	}
 }
