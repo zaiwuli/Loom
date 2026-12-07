@@ -1306,11 +1306,11 @@ onUnmounted(() => {
     <!-- Desktop Sidebar (Seamless Canvas + Sapphire Accent Pill) -->
     <aside class="hidden md:flex flex-col w-56 shrink-0 bg-canvas px-3.5 py-4 gap-4 sticky top-0 h-[100dvh] select-none">
       <div class="flex items-center gap-2.5 px-2 py-1">
-        <img v-if="!iconMissing" :src="'/icon-192.png'" alt="织机" class="w-8 h-8 rounded-xl shadow-sm object-cover shrink-0" @error="iconMissing = true" />
+        <img v-if="!iconMissing" :src="'/icon-192.png?v=2'" alt="织机" class="w-9 h-9 rounded-xl shadow-sm object-cover shrink-0" @error="iconMissing = true" />
         <div v-else class="w-7 h-7 rounded-lg bg-accent text-accent-fg text-xs font-bold flex items-center justify-center  shrink-0">织</div>
         <div class="flex items-baseline gap-1.5 min-w-0">
-          <span class="font-bold text-base tracking-tight text-ink">织机</span>
-          <span class="text-[11px] font-mono num-tabular text-ink-muted">{{ health.version }}</span>
+          <span class="font-bold text-lg tracking-tight text-ink">织机</span>
+          <span class="text-xs font-mono num-tabular text-ink-muted">{{ health.version }}</span>
         </div>
       </div>
 
@@ -1323,7 +1323,7 @@ onUnmounted(() => {
           { id: 'plugins', label: '插件中心', icon: 'plugins' },
           { id: 'logs', label: '运行日志', icon: 'logs' }
         ]" :key="item.id"
-          class="group relative w-full h-10 flex items-center gap-3 px-3 rounded-xl text-sm transition-colors"
+          class="group relative w-full h-11 flex items-center gap-3 px-3 rounded-xl text-[15px] transition-colors"
           :class="tab === item.id && !activePlugin
             ? 'bg-accent/12 text-accent font-semibold ring-1 ring-inset ring-accent/20'
             : 'text-ink-secondary hover:bg-subtle hover:text-ink'"
@@ -1331,7 +1331,7 @@ onUnmounted(() => {
           <span v-if="tab === item.id && !activePlugin" class="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-accent"></span>
           <PluginIcon :icon="item.icon" class="w-[18px] h-[18px] shrink-0" :class="tab === item.id && !activePlugin ? 'text-accent' : 'text-ink-muted group-hover:text-ink-secondary'" />
           <span class="flex-1 text-left truncate">{{ item.label }}</span>
-          <span v-if="item.id === 'tasks' && taskStats.active > 0" class="px-1.5 py-0.5 rounded-md text-[10px] font-mono num-tabular bg-accent/15 text-accent">{{ taskStats.active }}</span>
+          <span v-if="item.id === 'tasks' && taskStats.active > 0" class="px-1.5 py-0.5 rounded-md text-xs font-mono num-tabular bg-accent/15 text-accent">{{ taskStats.active }}</span>
         </button>
       </nav>
 
@@ -1355,10 +1355,10 @@ onUnmounted(() => {
           <span class="text-ink-muted">/</span>
           <span class="font-semibold text-ink truncate">{{ activePlugin.name }}</span>
         </div>
-        <h1 v-else class="font-semibold text-base text-ink truncate">{{ TAB_TITLES[tab] }}</h1>
+        <h1 v-else class="font-semibold text-lg text-ink truncate">{{ TAB_TITLES[tab] }}</h1>
 
         <div class="flex items-center gap-2 shrink-0">
-          <span class="md:hidden inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] bg-subtle text-ink-secondary">
+          <span class="md:hidden inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs bg-subtle text-ink-secondary">
             <span class="w-1.5 h-1.5 rounded-full" :class="health.p115_connected ? 'bg-emerald-500' : 'bg-amber-400'"></span>
             115
           </span>
@@ -1393,7 +1393,7 @@ onUnmounted(() => {
               <div class="min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
                   <h2 class="text-xl font-bold text-ink tracking-tight">{{ activePlugin.name }}</h2>
-                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(activePlugin).state].pill">
+                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(activePlugin).state].pill">
                     <span class="w-1.5 h-1.5 rounded-full" :class="PLUGIN_STATUS_STYLES[getPluginStatus(activePlugin).state].dot"></span>
                     {{ getPluginStatus(activePlugin).label }}
                   </span>
@@ -1425,7 +1425,7 @@ onUnmounted(() => {
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
                   <div class="text-[15px] font-semibold text-ink">云根目录 CID</div>
-                  <div class="text-[13px] text-ink-muted mt-0.5">作为离线下载、扫描与目录初始化的默认根锚点</div>
+                  <div class="text-xs text-ink-muted mt-0.5">作为离线下载、扫描与目录初始化的默认根锚点</div>
                 </div>
                 <div class="flex gap-2 w-full sm:w-auto">
                   <input v-model="p115Form.cloud_root_cid" placeholder="默认 0" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -1435,7 +1435,7 @@ onUnmounted(() => {
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
                   <div class="text-[15px] font-semibold text-ink">一键初始化标准云目录</div>
-                  <div class="text-[13px] text-ink-muted mt-0.5">在根目录下自动创建「离线下载 / 解压输出 / 归档区（含原包留存）」</div>
+                  <div class="text-xs text-ink-muted mt-0.5">在根目录下自动创建「离线下载 / 解压输出 / 归档区（含原包留存）」</div>
                 </div>
                 <button :disabled="initDirsBusy" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="initCloudDirs">
                   {{ initDirsBusy ? '创建中...' : '一键创建标准目录' }}
@@ -1464,7 +1464,7 @@ onUnmounted(() => {
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
                   <div class="text-[15px] font-semibold text-ink">默认解压输出目录 CID</div>
-                  <div class="text-[13px] text-ink-muted mt-0.5">云解压与本地解压产物统一落地到此目录（推荐指向「解压输出」）</div>
+                  <div class="text-xs text-ink-muted mt-0.5">云解压与本地解压产物统一落地到此目录（推荐指向「解压输出」）</div>
                 </div>
                 <div class="flex gap-2 w-full sm:w-auto">
                   <input v-model="unpackForm.extract_output_cid" placeholder="留空则解压至源目录" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -1474,7 +1474,7 @@ onUnmounted(() => {
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
                   <div class="text-[15px] font-semibold text-ink">解压成功后原压缩包处理</div>
-                  <div class="text-[13px] text-ink-muted mt-0.5">云端与本地解压统一复用此策略（默认移入原包留存）</div>
+                  <div class="text-xs text-ink-muted mt-0.5">云端与本地解压统一复用此策略（默认移入原包留存）</div>
                 </div>
                 <select v-model="unpackForm.original_action" class="h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
                   <option value="archive">移入归档区/原包留存（推荐）</option>
@@ -1485,7 +1485,7 @@ onUnmounted(() => {
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
                   <div class="text-[15px] font-semibold text-ink">本地 7-Zip 流式兜底与临时缓存</div>
-                  <div class="text-[13px] text-ink-muted mt-0.5">7-Zip 状态：{{ cacheStatus.sevenzip_available ? '已就绪' : '未检测到' }} · 当前临时缓存 {{ cacheStatus.cache_mb || '0.0' }} MB（解压完自动清理）</div>
+                  <div class="text-xs text-ink-muted mt-0.5">7-Zip 状态：{{ cacheStatus.sevenzip_available ? '已就绪' : '未检测到' }} · 当前临时缓存 {{ cacheStatus.cache_mb || '0.0' }} MB（解压完自动清理）</div>
                 </div>
                 <button :disabled="cacheClearing" class="shrink-0 h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold transition disabled:opacity-50" @click="clearLocalCache">
                   {{ cacheClearing ? '清理中...' : '清理残留缓存' }}
@@ -1496,21 +1496,21 @@ onUnmounted(() => {
               <div class="px-4 py-3.5 flex items-center justify-between gap-4">
                 <div>
                   <div class="text-[15px] font-semibold text-ink">离线完成后自动接力云解压</div>
-                  <div class="text-[13px] text-ink-muted mt-0.5">默认开启，115 离线任务完成后自动扫描落盘目录并提交压缩包云解压</div>
+                  <div class="text-xs text-ink-muted mt-0.5">默认开启，115 离线任务完成后自动扫描落盘目录并提交压缩包云解压</div>
                 </div>
                 <ToggleSwitch v-model="unpackForm.auto_extract_offline" />
               </div>
               <div class="px-4 py-3.5 flex items-center justify-between gap-4">
                 <div>
                   <div class="text-[15px] font-semibold text-ink">按当天日期创建子目录（YYYY-MM-DD）</div>
-                  <div class="text-[13px] text-ink-muted mt-0.5">默认开启，解压产物落盘到「解压输出/YYYY-MM-DD/」，便于后续整理与日期折叠</div>
+                  <div class="text-xs text-ink-muted mt-0.5">默认开启，解压产物落盘到「解压输出/YYYY-MM-DD/」，便于后续整理与日期折叠</div>
                 </div>
                 <ToggleSwitch v-model="unpackForm.output_date_dir" />
               </div>
               <div class="px-4 py-3.5 flex items-center justify-between gap-4">
                 <div>
                   <div class="text-[15px] font-semibold text-ink">自动去除多余嵌套目录</div>
-                  <div class="text-[13px] text-ink-muted mt-0.5">避免解压后出现「同名文件夹套同名文件夹」的多余嵌套</div>
+                  <div class="text-xs text-ink-muted mt-0.5">避免解压后出现「同名文件夹套同名文件夹」的多余嵌套</div>
                 </div>
                 <ToggleSwitch v-model="unpackForm.squash_root" />
               </div>
@@ -1532,12 +1532,12 @@ onUnmounted(() => {
               <div class="px-4 py-3.5 flex items-center justify-between gap-4">
                 <div>
                   <div class="text-[15px] font-semibold text-ink">启用独立 OCR 容器（loom-ocr）</div>
-                  <div class="text-[13px] text-ink-muted mt-0.5">空闲 10 分钟自动卸载模型，极低常驻内存</div>
+                  <div class="text-xs text-ink-muted mt-0.5">空闲 10 分钟自动卸载模型，极低常驻内存</div>
                 </div>
                 <ToggleSwitch v-model="ocrForm.enabled" />
               </div>
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <span class="text-[13px] font-medium text-ink">服务地址</span>
+                <span class="text-xs font-medium text-ink">服务地址</span>
                 <div class="flex gap-2 w-full sm:w-auto">
                   <input v-model="ocrForm.endpoint" placeholder="http://loom-ocr:8080" class="flex-1 sm:w-60 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
                   <button class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="pingOCR">检测连接</button>
@@ -1562,7 +1562,7 @@ onUnmounted(() => {
             <div class="loom-card rounded-2xl px-5 py-4 flex items-center justify-between gap-4">
               <div>
                 <div class="text-sm font-semibold text-ink">拆分「写真套包」为视频与图集</div>
-                <div class="text-[13px] text-ink-muted mt-0.5">关闭时默认整目录原子移动，保护混合图+视频套包不被拆散</div>
+                <div class="text-xs text-ink-muted mt-0.5">关闭时默认整目录原子移动，保护混合图+视频套包不被拆散</div>
               </div>
               <ToggleSwitch v-model="rules.split_photo_set" />
             </div>
@@ -1584,7 +1584,7 @@ onUnmounted(() => {
                     <div class="min-w-0">
                       <div class="flex items-center gap-2">
                         <span class="text-sm font-semibold text-ink truncate">{{ c.name || '未命名分类' }}</span>
-                        <span v-if="!c.builtin" class="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-accent/15 text-accent shrink-0">自定义</span>
+                        <span v-if="!c.builtin" class="px-1.5 py-0.5 rounded text-xs font-semibold bg-accent/15 text-accent shrink-0">自定义</span>
                       </div>
                       <div class="text-xs text-ink-muted font-mono mt-0.5">优先级 {{ c.priority }} · {{ categoryModeLabel(c.mode) }}</div>
                     </div>
@@ -1597,7 +1597,7 @@ onUnmounted(() => {
                 <div class="flex items-center justify-between gap-3 pb-4 border-b border-subtle">
                   <div>
                     <div class="text-lg font-bold text-ink">{{ selectedCategory.name || '未命名分类' }}</div>
-                    <div class="text-[13px] text-ink-muted mt-0.5">选中左侧任意分类即可直接编辑规则，完成后点右上角保存</div>
+                    <div class="text-xs text-ink-muted mt-0.5">选中左侧任意分类即可直接编辑规则，完成后点右上角保存</div>
                   </div>
                   <button
                     v-if="!selectedCategory.builtin"
@@ -1658,7 +1658,7 @@ onUnmounted(() => {
                       <span class="text-sm font-semibold text-ink">二级子目录规则</span>
                       <button class="h-8 px-3 rounded-lg bg-subtle hover:bg-subtle/80 text-xs font-semibold text-ink" @click="addCategorySubRule(selectedCategory)">+ 添加子目录</button>
                     </div>
-                    <div v-if="!(selectedCategory.sub_rules && selectedCategory.sub_rules.length)" class="text-[13px] text-ink-muted px-4 py-3 rounded-xl bg-subtle/40">暂无二级子目录规则；直接填写上方「匹配关键词」或点击右上角添加子目录。</div>
+                    <div v-if="!(selectedCategory.sub_rules && selectedCategory.sub_rules.length)" class="text-xs text-ink-muted px-4 py-3 rounded-xl bg-subtle/40">暂无二级子目录规则；直接填写上方「匹配关键词」或点击右上角添加子目录。</div>
                     <div v-else class="space-y-2.5">
                       <div v-for="(sr, sIdx) in selectedCategory.sub_rules" :key="sIdx" class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                         <input v-model="sr.folder" placeholder="子目录名（如：动漫）" class="sm:w-52 h-10 px-3 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -1681,7 +1681,7 @@ onUnmounted(() => {
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <div class="text-base font-bold text-ink">自动剥离的推广前缀与水印词（{{ namingWordsList.length }} 条）</div>
-                <p class="text-[13px] text-ink-muted mt-0.5">默认以标签胶囊平铺铺满宽屏，需要一次粘贴几十条时可切换到批量文本模式</p>
+                <p class="text-xs text-ink-muted mt-0.5">默认以标签胶囊平铺铺满宽屏，需要一次粘贴几十条时可切换到批量文本模式</p>
               </div>
               <div class="inline-flex rounded-xl bg-subtle p-1 shrink-0 self-start">
                 <button class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition" :class="!namingBatchMode ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted'" @click="namingBatchMode = false">胶囊视图</button>
@@ -1727,7 +1727,7 @@ onUnmounted(() => {
             <div class="xl:col-span-5 xl:sticky xl:top-0 loom-card rounded-2xl p-5 space-y-4">
               <div>
                 <div class="text-base font-bold text-ink">实时试跑实验室</div>
-                <p class="text-[13px] text-ink-muted mt-0.5">输入测试文件名点击试跑，同步观察每条规则命中状态</p>
+                <p class="text-xs text-ink-muted mt-0.5">输入测试文件名点击试跑，同步观察每条规则命中状态</p>
               </div>
               <div class="space-y-2">
                 <div class="flex gap-2">
@@ -1749,7 +1749,7 @@ onUnmounted(() => {
               </div>
               <div class="space-y-1.5">
                 <div class="text-xs font-semibold text-ink-muted">逐条规则状态</div>
-                <div v-for="(st, sIdx) in regexTrace" :key="sIdx" class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-subtle/70 text-[13px]">
+                <div v-for="(st, sIdx) in regexTrace" :key="sIdx" class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-subtle/70 text-xs">
                   <span class="truncate text-ink-secondary">{{ st.name }}</span>
                   <span v-if="st.error" class="text-xs text-rose-500 font-medium shrink-0">正则语法待校验</span>
                   <span v-else-if="st.matched" class="text-xs px-2 py-0.5 rounded-full bg-accent/15 text-accent font-semibold shrink-0">已命中</span>
@@ -1811,7 +1811,7 @@ onUnmounted(() => {
                   @click="taskStatFilter = p.k; taskPage = 1">
                   <span v-if="p.dot" class="w-1.5 h-1.5 rounded-full" :class="p.dot"></span>
                   <span>{{ p.label }}</span>
-                  <span class="font-mono num-tabular text-[11px] text-ink-muted">{{ p.val }}</span>
+                  <span class="font-mono num-tabular text-xs text-ink-muted">{{ p.val }}</span>
                 </button>
               </div>
               <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle gap-0.5 text-xs">
@@ -1842,7 +1842,7 @@ onUnmounted(() => {
               </div>
 
               <!-- Desktop Fixed-Width Column Header -->
-              <div class="hidden md:grid md:grid-cols-[minmax(0,1fr)_84px_104px_76px] md:items-center md:gap-4 px-4 h-8 border-b border-subtle bg-subtle/40 text-[11px] font-medium text-ink-muted">
+              <div class="hidden md:grid md:grid-cols-[minmax(0,1fr)_84px_104px_76px] md:items-center md:gap-4 px-4 h-8 border-b border-subtle bg-subtle/40 text-xs font-medium text-ink-muted">
                 <span>任务名称</span>
                 <span class="text-center">状态</span>
                 <span class="text-right">更新时间</span>
@@ -1863,14 +1863,14 @@ onUnmounted(() => {
                       <PluginIcon :icon="t.kind === 'extract' ? 'box' : 'import'" class="w-4 h-4" />
                     </div>
                     <div class="min-w-0 flex-1">
-                      <div class="text-[13px] font-medium text-ink truncate" :title="t.title">{{ t.title }}</div>
-                      <div class="text-[11px] text-ink-muted truncate mt-0.5" :title="t.detail">{{ t.detail }}</div>
+                      <div class="text-xs font-medium text-ink truncate" :title="t.title">{{ t.title }}</div>
+                      <div class="text-xs text-ink-muted truncate mt-0.5" :title="t.detail">{{ t.detail }}</div>
                     </div>
                   </div>
 
                   <div class="flex items-center justify-between md:contents">
                     <div class="md:flex md:justify-center">
-                      <span class="inline-flex items-center justify-center gap-1.5 w-[72px] py-0.5 rounded-full text-[11px] font-medium ring-1 ring-inset"
+                      <span class="inline-flex items-center justify-center gap-1.5 w-[72px] py-0.5 rounded-full text-xs font-medium ring-1 ring-inset"
                             :class="{
                               'bg-blue-500/10 text-blue-600 dark:text-blue-300 ring-blue-500/20': t.status === 'running' || t.status === 'queued',
                               'bg-amber-500/10 text-amber-700 dark:text-amber-300 ring-amber-500/20': t.status === 'paused',
@@ -1890,13 +1890,13 @@ onUnmounted(() => {
                       </span>
                     </div>
 
-                    <span class="text-[11px] font-mono num-tabular text-ink-muted md:text-right whitespace-nowrap">{{ formatTimeShort(t.updated_at || t.created_at) }}</span>
+                    <span class="text-xs font-mono num-tabular text-ink-muted md:text-right whitespace-nowrap">{{ formatTimeShort(t.updated_at || t.created_at) }}</span>
 
                     <div class="flex justify-end">
                       <button v-if="t.status === 'done' && t.target_cid" class="h-7 w-[64px] rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-medium transition" @click="jumpToWorkbench(t.target_cid)">去整理</button>
                       <button v-else-if="t.status === 'paused' || t.status === 'failed'" :disabled="!!busyTaskIds[t.id]" class="h-7 w-[64px] rounded-lg border border-accent/25 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-medium transition disabled:opacity-45" @click="resumeTask(t.id)">续跑</button>
                       <button v-else-if="t.status === 'running' || t.status === 'queued'" :disabled="!!busyTaskIds[t.id]" class="h-7 w-[64px] rounded-lg border border-subtle bg-surface text-ink-secondary hover:text-rose-600 hover:border-rose-500/30 hover:bg-rose-500/10 text-xs font-medium transition disabled:opacity-45" @click="cancelTask(t.id)">取消</button>
-                      <span v-else class="text-[11px] text-ink-muted">--</span>
+                      <span v-else class="text-xs text-ink-muted">--</span>
                     </div>
                   </div>
                 </div>
@@ -1933,7 +1933,7 @@ onUnmounted(() => {
             <div class="relative">
               <textarea v-model="magnetText" rows="7"
                 placeholder="粘贴 magnet / ed2k / http 链接（每行一条），或直接将 .torrent / .txt 文件拖入此处..."
-                class="w-full block p-4 text-[13px] leading-relaxed font-mono bg-transparent text-ink placeholder:text-ink-muted focus:outline-none resize-y"></textarea>
+                class="w-full block p-4 text-xs leading-relaxed font-mono bg-transparent text-ink placeholder:text-ink-muted focus:outline-none resize-y"></textarea>
               <div v-if="importDropOver" class="pointer-events-none absolute inset-0 bg-accent/[0.08] flex items-center justify-center">
                 <span class="px-3.5 py-2 rounded-lg bg-surface border border-accent/40 text-xs font-semibold text-accent shadow-md">松开即可解析 .torrent / .txt</span>
               </div>
@@ -1967,7 +1967,7 @@ onUnmounted(() => {
                   <div class="flex items-center gap-2 min-w-0">
                     <PluginIcon icon="folder" class="w-4 h-4 text-amber-500 shrink-0" />
                     <div class="min-w-0">
-                      <div class="text-[11px] text-ink-muted">待整理源目录</div>
+                      <div class="text-xs text-ink-muted">待整理源目录</div>
                       <div class="text-xs font-semibold text-ink truncate">{{ wbScanName || (wbScanCid ? `目录 #${wbScanCid}` : '根目录（默认）') }}</div>
                     </div>
                   </div>
@@ -1977,7 +1977,7 @@ onUnmounted(() => {
                   <div class="flex items-center gap-2 min-w-0">
                     <PluginIcon icon="archive" class="w-4 h-4 text-accent shrink-0" />
                     <div class="min-w-0">
-                      <div class="text-[11px] text-ink-muted">目标归档分类库（可选）</div>
+                      <div class="text-xs text-ink-muted">目标归档分类库（可选）</div>
                       <div class="text-xs font-semibold text-ink truncate">{{ wbOutputName || (wbOutputCid ? `目录 #${wbOutputCid}` : (rules?.default_output_root_cid ? `默认归档分类库 #${rules.default_output_root_cid}` : '按预览结构整理')) }}</div>
                     </div>
                   </div>
@@ -1993,7 +1993,7 @@ onUnmounted(() => {
                   <button class="h-8 px-3 rounded-lg border border-accent/30 bg-accent/10 text-accent text-xs font-semibold hover:bg-accent/15 transition" @click="aiMenuOpen = !aiMenuOpen">
                     AI 外部方案 {{ aiMenuOpen ? '▴' : '▾' }}
                   </button>
-                  <button class="text-[11px] text-ink-muted hover:text-ink" @click="showRawCidInput = !showRawCidInput">{{ showRawCidInput ? '收起 CID' : '手动 CID' }}</button>
+                  <button class="text-xs text-ink-muted hover:text-ink" @click="showRawCidInput = !showRawCidInput">{{ showRawCidInput ? '收起 CID' : '手动 CID' }}</button>
                 </div>
                 <div class="flex gap-2 flex-wrap">
                   <button v-if="undoRuns.length" class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary" @click="undoModalOpen = true">撤回历史 ({{ undoRuns.length }})</button>
@@ -2125,11 +2125,11 @@ onUnmounted(() => {
                       </div>
                     </div>
                     <div class="pt-2.5 border-t border-subtle flex items-center justify-between gap-2">
-                      <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
+                      <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
                         <span class="w-1.5 h-1.5 rounded-full" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].dot"></span>
                         {{ getPluginStatus(p).label }}
                       </span>
-                      <span class="text-[11px] text-ink-muted">{{ CATEGORY_LABELS[p.category] || p.category }}</span>
+                      <span class="text-xs text-ink-muted">{{ CATEGORY_LABELS[p.category] || p.category }}</span>
                     </div>
                   </button>
                 </div>
@@ -2155,11 +2155,11 @@ onUnmounted(() => {
                       </div>
                     </div>
                     <div class="pt-2.5 border-t border-subtle flex items-center justify-between gap-2">
-                      <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
+                      <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
                         <span class="w-1.5 h-1.5 rounded-full" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].dot"></span>
                         {{ getPluginStatus(p).label }}
                       </span>
-                      <span class="text-[11px] text-ink-muted">{{ grp.label }}</span>
+                      <span class="text-xs text-ink-muted">{{ grp.label }}</span>
                     </div>
                   </button>
                 </div>
@@ -2182,11 +2182,11 @@ onUnmounted(() => {
                   </div>
                 </div>
                 <div class="pt-2.5 border-t border-subtle flex items-center justify-between gap-2">
-                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
+                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
                     <span class="w-1.5 h-1.5 rounded-full" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].dot"></span>
                     {{ getPluginStatus(p).label }}
                   </span>
-                  <span class="text-[11px] text-ink-muted">{{ CATEGORY_LABELS[p.category] || p.category }}</span>
+                  <span class="text-xs text-ink-muted">{{ CATEGORY_LABELS[p.category] || p.category }}</span>
                 </div>
               </button>
             </div>
@@ -2266,15 +2266,15 @@ onUnmounted(() => {
           <div class="grid grid-cols-3 gap-3 text-center">
             <div class="p-3 rounded-xl bg-subtle/70 border border-subtle">
               <div class="text-lg font-bold font-mono num-tabular text-accent">{{ wbExecStats.moveCount }}</div>
-              <div class="text-[13px] text-ink-muted mt-0.5">移动文件</div>
+              <div class="text-xs text-ink-muted mt-0.5">移动文件</div>
             </div>
             <div class="p-3 rounded-xl bg-subtle/70 border border-subtle">
               <div class="text-lg font-bold font-mono num-tabular text-ink">{{ wbExecStats.renameOnlyCount }}</div>
-              <div class="text-[13px] text-ink-muted mt-0.5">仅改名</div>
+              <div class="text-xs text-ink-muted mt-0.5">仅改名</div>
             </div>
             <div class="p-3 rounded-xl bg-subtle/70 border border-subtle">
               <div class="text-lg font-bold font-mono num-tabular text-ink">{{ wbExecStats.newDirCount }}</div>
-              <div class="text-[13px] text-ink-muted mt-0.5">涉及目录</div>
+              <div class="text-xs text-ink-muted mt-0.5">涉及目录</div>
             </div>
           </div>
           <div class="rounded-xl bg-subtle/50 border border-subtle px-4 py-3 text-xs text-ink-secondary leading-relaxed">
@@ -2339,7 +2339,7 @@ onUnmounted(() => {
         <div class="p-6 space-y-4 overflow-y-auto loom-scroll flex-1">
           <div class="rounded-xl bg-subtle/60 border border-subtle px-4 py-2.5 text-xs text-ink-secondary flex items-center justify-between gap-3">
             <span class="truncate">匹配源目录：<strong class="text-ink">{{ wbScanName || (wbScanCid ? `目录 #${wbScanCid}` : '根目录（默认）') }}</strong></span>
-            <span v-if="gitPlanCfg.has_token" class="shrink-0 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-semibold">Token 已保存</span>
+            <span v-if="gitPlanCfg.has_token" class="shrink-0 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-xs font-semibold">Token 已保存</span>
           </div>
           <div class="rounded-xl border border-subtle bg-subtle/25 p-4 space-y-3">
             <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
