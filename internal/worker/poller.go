@@ -44,6 +44,23 @@ type Poller struct {
 
 	mu         sync.Mutex
 	lastWarnAt time.Time
+	firstSeen  map[int64]time.Time
+	nextPollAt map[int64]time.Time
+}
+
+// NextOfflinePollDelay implements Ark's 4-tier stepped backoff for long-running/stalled offline tasks:
+// <2m: 15s | 2m-10m: 60s | 10m-60m: 180s | >60m: 300s.
+func NextOfflinePollDelay(age time.Duration) time.Duration {
+	switch {
+	case age < 2*time.Minute:
+		return 15 * time.Second
+	case age < 10*time.Minute:
+		return 60 * time.Second
+	case age < 60*time.Minute:
+		return 180 * time.Second
+	default:
+		return 300 * time.Second
+	}
 }
 
 func NewPoller(store TaskStore, bus *events.Bus, gateway *p115.Gateway, getClient func() OfflineClient, interval time.Duration) *Poller {
@@ -51,11 +68,13 @@ func NewPoller(store TaskStore, bus *events.Bus, gateway *p115.Gateway, getClien
 		interval = 20 * time.Second
 	}
 	return &Poller{
-		store:     store,
-		bus:       bus,
-		gateway:   gateway,
-		getClient: getClient,
-		interval:  interval,
+		store:      store,
+		bus:        bus,
+		gateway:    gateway,
+		getClient:  getClient,
+		interval:   interval,
+		firstSeen:  make(map[int64]time.Time),
+		nextPollAt: make(map[int64]time.Time),
 	}
 }
 
@@ -131,9 +150,45 @@ func (p *Poller) PollOnce(ctx context.Context) int {
 
 	updated := 0
 
-	if len(offlineTasks) > 0 {
+	now := time.Now()
+	activeOfflineIDs := make(map[int64]bool, len(offlineTasks))
+	dueOffline := make([]TaskItem, 0, len(offlineTasks))
+	p.mu.Lock()
+	if p.firstSeen == nil {
+		p.firstSeen = make(map[int64]time.Time)
+	}
+	if p.nextPollAt == nil {
+		p.nextPollAt = make(map[int64]time.Time)
+	}
+	for _, t := range offlineTasks {
+		activeOfflineIDs[t.ID] = true
+		if _, ok := p.firstSeen[t.ID]; !ok {
+			p.firstSeen[t.ID] = now
+			dueOffline = append(dueOffline, t)
+			continue
+		}
+		nextAt, hasNext := p.nextPollAt[t.ID]
+		if !hasNext || !now.Before(nextAt) {
+			dueOffline = append(dueOffline, t)
+		}
+	}
+	for id := range p.firstSeen {
+		if !activeOfflineIDs[id] {
+			delete(p.firstSeen, id)
+			delete(p.nextPollAt, id)
+		}
+	}
+	p.mu.Unlock()
+
+	if len(dueOffline) > 0 {
 		if p.gateway == nil || p.gateway.Acquire(ctx, p115.P1ActiveTask) == nil {
 			snap, err := client.OfflineSnapshot(ctx)
+			p.mu.Lock()
+			for _, t := range dueOffline {
+				age := now.Sub(p.firstSeen[t.ID])
+				p.nextPollAt[t.ID] = now.Add(NextOfflinePollDelay(age))
+			}
+			p.mu.Unlock()
 			if err != nil {
 				p.warnThrottled(ctx, "拉取 115 离线进度失败（请检查 Cookie 或网络）："+err.Error())
 			} else {

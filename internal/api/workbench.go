@@ -646,6 +646,7 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 
 	succeeded := 0
 	failed := 0
+	wave := newWriteWaveLimiter()
 	var errs []string
 	var doneIDs []string
 	var failedIDs []string
@@ -888,6 +889,9 @@ moveLoop:
 				errs = append(errs, fmt.Sprintf("批量移动 %d 项（%s）失败：%v", len(chunk), sampleNames(chunk), err))
 				continue
 			}
+			wave.AfterBatch(r.Context(), len(chunk), func(total int) {
+				s.store.AppendLog(r.Context(), "archive", "info", fmt.Sprintf("防风控波次休眠：已连续处理 %d 项，休眠 30 秒", total))
+			})
 			if len(renames) > 0 {
 				renameErr := s.gateway.Acquire(r.Context(), p115.P1ActiveTask)
 				if renameErr == nil {

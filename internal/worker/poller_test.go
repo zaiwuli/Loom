@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/zaiwuli/Loom/internal/events"
 	"github.com/zaiwuli/Loom/internal/p115"
@@ -82,5 +83,20 @@ func TestPollerTransitionsSuccessAndFailed(t *testing.T) {
 	}
 	if st.tasks[0].Status != "done" || st.tasks[1].Status != "failed" {
 		t.Fatalf("unexpected task statuses: %+v", st.tasks)
+	}
+}
+
+func TestNextOfflinePollDelayFourTiers(t *testing.T) {
+	if got := NextOfflinePollDelay(30 * time.Second); got != 15*time.Second {
+		t.Fatalf("<2m want 15s, got %v", got)
+	}
+	if got := NextOfflinePollDelay(5 * time.Minute); got != 60*time.Second {
+		t.Fatalf("2-10m want 60s, got %v", got)
+	}
+	if got := NextOfflinePollDelay(30 * time.Minute); got != 180*time.Second {
+		t.Fatalf("10-60m want 180s, got %v", got)
+	}
+	if got := NextOfflinePollDelay(2 * time.Hour); got != 300*time.Second {
+		t.Fatalf(">60m want 300s, got %v", got)
 	}
 }
