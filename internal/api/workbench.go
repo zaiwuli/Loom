@@ -951,7 +951,7 @@ moveLoop:
 	rollbackEncoded := ""
 	if len(rollbackItems) > 0 {
 		baseRoot := strings.TrimSpace(req.SourceCID)
-		if outputRoot != "" {
+		if baseRoot == "" {
 			baseRoot = outputRoot
 		}
 		rbSummary := fmt.Sprintf("归档撤回（共 %d 项，%s）", len(rollbackItems), time.Now().Format("01-02 15:04"))
