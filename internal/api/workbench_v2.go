@@ -43,6 +43,42 @@ type UndoRunRecord struct {
 	Items      []plan.PlanItem `json:"items,omitempty"`
 }
 
+const (
+	writeWaveThreshold = 1500
+	writeWaveSleep     = 30 * time.Second
+)
+
+type writeWaveLimiter struct {
+	processed int
+	nextWave  int
+}
+
+func newWriteWaveLimiter() *writeWaveLimiter {
+	return &writeWaveLimiter{nextWave: writeWaveThreshold}
+}
+
+func (wl *writeWaveLimiter) AfterBatch(ctx context.Context, count int, onSleep func(total int)) {
+	if count <= 0 {
+		return
+	}
+	wl.processed += count
+	if wl.processed < wl.nextWave {
+		return
+	}
+	for wl.processed >= wl.nextWave {
+		wl.nextWave += writeWaveThreshold
+	}
+	if onSleep != nil {
+		onSleep(wl.processed)
+	}
+	timer := time.NewTimer(writeWaveSleep)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
 type OutputSHA1Index struct {
 	OutputRootCID string            `json:"output_root_cid"`
 	UpdatedAt     int64             `json:"updated_at"`
@@ -458,6 +494,7 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	const rbChunk = 50
+	wave := newWriteWaveLimiter()
 	movedOK := map[string]bool{}
 	for _, mk := range moveOrder {
 		if fatalStop {
@@ -486,6 +523,9 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 				movedOK[id] = true
 			}
 			restored += len(chunk)
+			wave.AfterBatch(r.Context(), len(chunk), func(total int) {
+				s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("防风控波次休眠：撤回已连续处理 %d 项，休眠 30 秒", total))
+			})
 			if end < len(fids) {
 				time.Sleep(2500 * time.Millisecond)
 			}
