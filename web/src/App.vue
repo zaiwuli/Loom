@@ -1523,7 +1523,7 @@ onUnmounted(() => {
             <div class="flex items-center gap-3.5 min-w-0">
               <PluginIcon :icon="activePlugin.icon" :color="activePlugin.color" size="lg" />
               <div class="min-w-0">
-                <div class="flex items-center gap-2 flex-wrap">
+                <div class="flex items-center gap-2 overflow-x-auto sm:flex-wrap pb-0.5 sm:pb-0">
                   <h2 class="text-xl font-bold text-ink tracking-tight">{{ activePlugin.name }}</h2>
                   <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(activePlugin).state].pill">
                     <span class="w-1.5 h-1.5 rounded-full" :class="PLUGIN_STATUS_STYLES[getPluginStatus(activePlugin).state].dot"></span>
@@ -1921,35 +1921,32 @@ onUnmounted(() => {
         <!-- 1. Ark-Style Task Center -->
         <template v-if="tab === 'tasks'">
           <div class="space-y-4">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center justify-between gap-2">
               <div class="inline-flex p-1 rounded-xl bg-subtle border border-subtle gap-1 text-xs">
                 <button v-for="k in [{ v: '', l: '全部任务' }, { v: 'extract', l: '解压任务' }, { v: 'offline', l: '离线任务' }]" :key="k.v"
-                  class="h-8 px-3.5 rounded-lg font-medium transition"
+                  class="h-8 px-3 sm:px-3.5 rounded-lg font-medium whitespace-nowrap transition"
                   :class="taskKindFilter === k.v ? 'bg-surface text-accent shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
                   @click="taskKindFilter = k.v; taskPage = 1">{{ k.l }}</button>
               </div>
-              <div class="flex items-center gap-2">
-                <button class="h-8 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink transition" @click="switchTab('extract')">去解压中心</button>
-                <button class="h-8 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink transition" @click="switchTab('workbench')">整理工作台</button>
-              </div>
             </div>
 
-            <!-- 4 KPI Cards -->
-            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <!-- 4 KPI Cards (Single Compact Row on Mobile, Full Ark Cards on Desktop) -->
+            <div class="grid grid-cols-4 gap-1.5 sm:grid-cols-2 lg:grid-cols-4 sm:gap-3">
               <button v-for="c in [
-                { k: 'active', label: '进行中', val: taskStats.active, icon: 'activity', iconBg: 'bg-blue-500/12 text-blue-600 dark:text-blue-400' },
-                { k: 'attention', label: '待处理 / 待确认', val: taskStats.attention, icon: 'clock', iconBg: 'bg-amber-500/12 text-amber-600 dark:text-amber-400' },
-                { k: 'failed', label: '处理失败', val: taskStats.failed, icon: 'alert', iconBg: 'bg-rose-500/12 text-rose-600 dark:text-rose-400' },
-                { k: 'completed', label: '已完成', val: taskStats.completed, icon: 'check', iconBg: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400' }
+                { k: 'active', label: '进行中', short: '进行中', val: taskStats.active, icon: 'activity', iconBg: 'bg-blue-500/12 text-blue-600 dark:text-blue-400' },
+                { k: 'attention', label: '待处理 / 待确认', short: '待处理', val: taskStats.attention, icon: 'clock', iconBg: 'bg-amber-500/12 text-amber-600 dark:text-amber-400' },
+                { k: 'failed', label: '处理失败', short: '失败', val: taskStats.failed, icon: 'alert', iconBg: 'bg-rose-500/12 text-rose-600 dark:text-rose-400' },
+                { k: 'completed', label: '已完成', short: '已完成', val: taskStats.completed, icon: 'check', iconBg: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400' }
               ]" :key="c.k" type="button"
-                class="loom-card text-left rounded-2xl p-4 flex items-center justify-between gap-3 transition hover:border-strong"
+                class="loom-card text-center sm:text-left rounded-xl sm:rounded-2xl px-2 py-2 sm:p-4 flex flex-col sm:flex-row items-center sm:justify-between gap-0.5 sm:gap-3 transition hover:border-strong"
                 :class="taskStatFilter === c.k ? 'ring-2 ring-accent/30 border-accent' : ''"
                 @click="setTaskStatFilter(c.k)">
-                <div>
-                  <div class="text-xs text-ink-muted font-medium">{{ c.label }}</div>
-                  <div class="text-2xl font-bold font-mono num-tabular text-ink mt-1">{{ c.val }}</div>
+                <div class="min-w-0">
+                  <div class="sm:hidden text-[11px] text-ink-muted font-medium truncate">{{ c.short }}</div>
+                  <div class="hidden sm:block text-xs text-ink-muted font-medium">{{ c.label }}</div>
+                  <div class="text-base sm:text-2xl font-bold font-mono num-tabular text-ink sm:mt-1">{{ c.val }}</div>
                 </div>
-                <div class="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" :class="c.iconBg">
+                <div class="hidden sm:flex w-10 h-10 rounded-xl items-center justify-center shrink-0" :class="c.iconBg">
                   <PluginIcon :icon="c.icon" class="w-5 h-5" />
                 </div>
               </button>
@@ -2242,7 +2239,7 @@ onUnmounted(() => {
                 { k: 'archive', l: `整理与归档 (${pluginCategoryCount('archive')})` },
                 { k: 'notify', l: `通知与接入 (${pluginCategoryCount('notify')})` }
               ]" :key="f.k"
-                class="h-9 px-4 rounded-full text-xs font-medium border transition"
+                class="shrink-0 h-9 px-3.5 sm:px-4 rounded-full text-xs font-medium border whitespace-nowrap transition"
                 :class="pluginFilter === f.k ? 'bg-accent border-accent text-accent-fg shadow-sm font-semibold' : 'bg-surface border-subtle text-ink-secondary hover:border-strong hover:text-ink'"
                 @click="pluginFilter = f.k">{{ f.l }}</button>
             </div>
@@ -2347,7 +2344,7 @@ onUnmounted(() => {
         <template v-else-if="tab === 'logs'">
           <div class="space-y-3.5">
             <div class="flex items-center justify-between gap-3 flex-wrap">
-              <div class="inline-flex p-1 rounded-xl bg-subtle border border-subtle gap-1 text-xs flex-wrap">
+              <div class="inline-flex max-w-full overflow-x-auto p-1 rounded-xl bg-subtle border border-subtle gap-1 text-xs">
                 <button v-for="lf in [
                   { k: 'all', l: '最近运行事件' },
                   { k: 'archive', l: '整理与归档日志' },
@@ -2355,7 +2352,7 @@ onUnmounted(() => {
                   { k: 'extract_offline', l: '解压与离线' },
                   { k: 'warn_err', l: '告警与错误' }
                 ]" :key="lf.k"
-                  class="h-8 px-3 rounded-lg font-medium transition"
+                  class="shrink-0 h-8 px-3 rounded-lg font-medium whitespace-nowrap transition"
                   :class="logLevelFilter === lf.k ? 'bg-surface text-accent shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
                   @click="logLevelFilter = lf.k">{{ lf.l }}</button>
               </div>
