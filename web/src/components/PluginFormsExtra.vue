@@ -70,9 +70,33 @@ const folding = ref({ enabled: false, keep_days: 7, parent_cid: '', parent_name:
 
 // 7. Telegram
 const tg = ref({ enabled: false, bot_token: '', has_token: false, chat_id: '', api_base: '', proxy_url: '', bot_menu: true, notify_done: true, notify_failed: true, notify_archive: true })
+const tgNotifyScope = ref('all') // all | partial
+function syncTgScope() {
+  tgNotifyScope.value = (tg.value.notify_done && tg.value.notify_failed && tg.value.notify_archive) ? 'all' : 'partial'
+}
+function setTgScope(mode) {
+  tgNotifyScope.value = mode
+  if (mode === 'all') {
+    tg.value.notify_done = true
+    tg.value.notify_failed = true
+    tg.value.notify_archive = true
+  }
+}
 
 // 8. Webhook
 const wh = ref({ enabled: false, preset: 'bark', url: '', secret: '', has_secret: false, notify_done: true, notify_failed: true, notify_archive: true })
+const whNotifyScope = ref('all') // all | partial
+function syncWhScope() {
+  whNotifyScope.value = (wh.value.notify_done && wh.value.notify_failed && wh.value.notify_archive) ? 'all' : 'partial'
+}
+function setWhScope(mode) {
+  whNotifyScope.value = mode
+  if (mode === 'all') {
+    wh.value.notify_done = true
+    wh.value.notify_failed = true
+    wh.value.notify_archive = true
+  }
+}
 
 // 9. Bark Trigger
 const bark = ref({ enabled: false, device_key: '', window_sec: 90, scan_cid: '', scan_name: '', bark_prefix: '', auto_extract: true, forward_url: '' })
@@ -594,12 +618,25 @@ defineExpose({ save, saving })
         <input v-model="tg.proxy_url" placeholder="如 http://192.168.1.2:7890 或 socks5://..." class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </div>
-    <div class="flex items-center gap-4 flex-wrap text-xs">
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_done" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 离线/解压完成</label>
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_failed" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 任务失败告警</label>
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_archive" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 归档完成汇总</label>
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.bot_menu" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 启用机器人快捷指令菜单</label>
+    <div class="rounded-xl bg-subtle/50 border border-subtle p-3.5 space-y-3">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <span class="text-sm font-semibold text-ink-secondary">推送事件范围</span>
+        <div class="inline-flex p-0.5 rounded-lg bg-surface border border-subtle gap-0.5 text-xs">
+          <button type="button" class="h-7 px-3 rounded-md font-medium transition" :class="tgNotifyScope === 'all' ? 'bg-accent text-accent-fg font-semibold' : 'text-ink-secondary hover:text-ink'" @click="setTgScope('all')">全部通知</button>
+          <button type="button" class="h-7 px-3 rounded-md font-medium transition" :class="tgNotifyScope === 'partial' ? 'bg-accent text-accent-fg font-semibold' : 'text-ink-secondary hover:text-ink'" @click="setTgScope('partial')">部分通知</button>
+        </div>
+      </div>
+      <div v-if="tgNotifyScope === 'partial'" class="flex items-center gap-4 flex-wrap text-xs pt-1">
+        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_done" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 离线/解压完成</label>
+        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_failed" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 任务失败告警</label>
+        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="tg.notify_archive" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 归档完成汇总</label>
+      </div>
+      <div v-else class="text-xs text-ink-muted">已选择推送全部事件（离线/解压完成、任务失败告警、归档完成汇总）。</div>
     </div>
+    <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
+      <input type="checkbox" v-model="tg.bot_menu" class="w-4 h-4 accent-[rgb(var(--accent))]" />
+      <span>启用机器人快捷指令菜单</span>
+    </label>
     <div class="flex items-center gap-2">
       <button :disabled="testing" class="h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold disabled:opacity-50" @click="testTelegram">{{ testing ? '发送中...' : '发送测试消息' }}</button>
     </div>
@@ -630,10 +667,20 @@ defineExpose({ save, saving })
       <label class="block text-sm font-semibold text-ink-secondary mb-1.5">回调密钥（可选，通过 X-Webhook-Secret 请求头发送）</label>
       <input v-model="wh.secret" type="password" :placeholder="wh.has_secret ? '已加密保存（留空保持不变）' : '可选签名密钥'" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
-    <div class="flex items-center gap-4 flex-wrap text-xs">
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_done" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 任务完成</label>
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_failed" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 异常失败</label>
-      <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_archive" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 归档完成</label>
+    <div class="rounded-xl bg-subtle/50 border border-subtle p-3.5 space-y-3">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <span class="text-sm font-semibold text-ink-secondary">推送事件范围</span>
+        <div class="inline-flex p-0.5 rounded-lg bg-surface border border-subtle gap-0.5 text-xs">
+          <button type="button" class="h-7 px-3 rounded-md font-medium transition" :class="whNotifyScope === 'all' ? 'bg-accent text-accent-fg font-semibold' : 'text-ink-secondary hover:text-ink'" @click="setWhScope('all')">全部通知</button>
+          <button type="button" class="h-7 px-3 rounded-md font-medium transition" :class="whNotifyScope === 'partial' ? 'bg-accent text-accent-fg font-semibold' : 'text-ink-secondary hover:text-ink'" @click="setWhScope('partial')">部分通知</button>
+        </div>
+      </div>
+      <div v-if="whNotifyScope === 'partial'" class="flex items-center gap-4 flex-wrap text-xs pt-1">
+        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_done" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 任务完成</label>
+        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_failed" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 异常失败</label>
+        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="wh.notify_archive" class="w-4 h-4 accent-[rgb(var(--accent))]" /> 归档完成</label>
+      </div>
+      <div v-else class="text-xs text-ink-muted">已选择推送全部事件（任务完成、异常失败、归档完成）。</div>
     </div>
     <div class="flex items-center gap-2">
       <button :disabled="testing" class="h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold disabled:opacity-50" @click="testWebhook">{{ testing ? '测试中...' : '发送测试通知' }}</button>
