@@ -1304,12 +1304,12 @@ onUnmounted(() => {
 <template>
   <div class="min-h-screen md:h-screen md:overflow-hidden flex bg-canvas text-ink">
     <!-- Desktop Sidebar (Seamless Canvas + Sapphire Accent Pill) -->
-    <aside class="hidden md:flex flex-col w-52 shrink-0 bg-canvas px-3 py-3.5 gap-4 sticky top-0 h-[100dvh] select-none">
+    <aside class="hidden md:flex flex-col w-56 shrink-0 bg-canvas px-3.5 py-4 gap-4 sticky top-0 h-[100dvh] select-none">
       <div class="flex items-center gap-2.5 px-2 py-1">
-        <img v-if="!iconMissing" :src="'/icon-192.png'" alt="Loom" class="w-7 h-7 rounded-lg shadow-sm object-cover shrink-0" @error="iconMissing = true" />
+        <img v-if="!iconMissing" :src="'/icon-192.png'" alt="Loom" class="w-8 h-8 rounded-xl shadow-sm object-cover shrink-0" @error="iconMissing = true" />
         <div v-else class="w-7 h-7 rounded-lg bg-accent text-accent-fg text-xs font-bold flex items-center justify-center  shrink-0">L</div>
         <div class="flex items-baseline gap-1.5 min-w-0">
-          <span class="font-semibold text-[15px] tracking-tight text-ink">Loom</span>
+          <span class="font-bold text-base tracking-tight text-ink">Loom</span>
           <span class="text-[11px] font-mono num-tabular text-ink-muted">{{ health.version }}</span>
         </div>
       </div>
@@ -1323,19 +1323,19 @@ onUnmounted(() => {
           { id: 'plugins', label: '插件中心', icon: 'plugins' },
           { id: 'logs', label: '运行日志', icon: 'logs' }
         ]" :key="item.id"
-          class="group relative w-full h-9 flex items-center gap-2.5 px-2.5 rounded-lg text-[13px] transition-colors"
+          class="group relative w-full h-10 flex items-center gap-3 px-3 rounded-xl text-sm transition-colors"
           :class="tab === item.id && !activePlugin
             ? 'bg-accent/12 text-accent font-semibold ring-1 ring-inset ring-accent/20'
             : 'text-ink-secondary hover:bg-subtle hover:text-ink'"
           @click="switchTab(item.id)">
           <span v-if="tab === item.id && !activePlugin" class="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-accent"></span>
-          <PluginIcon :icon="item.icon" class="w-4 h-4 shrink-0" :class="tab === item.id && !activePlugin ? 'text-accent' : 'text-ink-muted group-hover:text-ink-secondary'" />
+          <PluginIcon :icon="item.icon" class="w-[18px] h-[18px] shrink-0" :class="tab === item.id && !activePlugin ? 'text-accent' : 'text-ink-muted group-hover:text-ink-secondary'" />
           <span class="flex-1 text-left truncate">{{ item.label }}</span>
           <span v-if="item.id === 'tasks' && taskStats.active > 0" class="px-1.5 py-0.5 rounded-md text-[10px] font-mono num-tabular bg-accent/15 text-accent">{{ taskStats.active }}</span>
         </button>
       </nav>
 
-      <div class="px-2 py-1.5 flex items-center justify-between text-[11px] text-ink-muted">
+      <div class="px-2.5 py-2 flex items-center justify-between text-xs text-ink-muted">
         <span class="inline-flex items-center gap-1.5 text-ink-secondary">
           <span class="w-1.5 h-1.5 rounded-full" :class="health.p115_connected ? 'bg-emerald-500' : 'bg-amber-400'"></span>
           {{ health.p115_connected ? '115 在线' : '115 未连接' }}
@@ -1346,8 +1346,8 @@ onUnmounted(() => {
 
     <!-- Main Inset Floating Surface (Full Width) -->
     <div class="flex-1 min-w-0 flex flex-col md:my-2 md:mr-2 md:rounded-2xl md:border md:border-subtle md:bg-surface md:overflow-hidden pb-[calc(4.6rem+env(safe-area-inset-bottom))] md:pb-0">
-      <header class="h-12 px-4 sm:px-5 bg-surface/85 backdrop-blur-md border-b border-subtle sticky top-0 z-20 flex items-center justify-between gap-2 shrink-0">
-        <div v-if="activePlugin" class="flex items-center gap-2 text-sm min-w-0">
+      <header class="h-14 px-5 sm:px-6 bg-surface/85 backdrop-blur-md border-b border-subtle sticky top-0 z-20 flex items-center justify-between gap-2 shrink-0">
+        <div v-if="activePlugin" class="flex items-center gap-2.5 text-[15px] min-w-0">
           <button class="text-ink-muted hover:text-ink inline-flex items-center gap-1 shrink-0 transition" @click="closePlugin">
             <PluginIcon icon="arrowLeft" class="w-3.5 h-3.5" />
             <span>插件中心</span>
@@ -1355,14 +1355,14 @@ onUnmounted(() => {
           <span class="text-ink-muted">/</span>
           <span class="font-semibold text-ink truncate">{{ activePlugin.name }}</span>
         </div>
-        <h1 v-else class="font-semibold text-[15px] text-ink truncate">{{ TAB_TITLES[tab] }}</h1>
+        <h1 v-else class="font-semibold text-base text-ink truncate">{{ TAB_TITLES[tab] }}</h1>
 
         <div class="flex items-center gap-2 shrink-0">
           <span class="md:hidden inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] bg-subtle text-ink-secondary">
             <span class="w-1.5 h-1.5 rounded-full" :class="health.p115_connected ? 'bg-emerald-500' : 'bg-amber-400'"></span>
             115
           </span>
-          <button v-if="!activePlugin && tab !== 'import'" class="hidden sm:inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold  transition active:scale-[0.98]" @click="switchTab('import')">
+          <button v-if="!activePlugin && tab !== 'import'" class="hidden sm:inline-flex items-center gap-1 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold  transition active:scale-[0.98]" @click="switchTab('import')">
             <PluginIcon icon="plus" class="w-3.5 h-3.5" />
             <span>新建离线</span>
           </button>
@@ -1402,13 +1402,13 @@ onUnmounted(() => {
               </div>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <button v-if="activePlugin.id === 'cloud115'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold" @click="saveP115">保存</button>
-              <button v-else-if="activePlugin.id === 'ocr'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold" @click="saveOCR">保存</button>
-              <button v-else-if="activePlugin.id === 'unpack' || activePlugin.id === 'passwords'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold" @click="saveUnpack">保存</button>
-              <button v-else-if="activePlugin.id === 'storage'" :disabled="pathCenterRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-50" @click="pathCenterRef?.save?.()">{{ pathCenterRef?.saving ? '保存中...' : '保存' }}</button>
-              <button v-else-if="activePlugin.id === 'categories' || activePlugin.id === 'naming' || activePlugin.id === 'regex_rules'" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold" @click="saveRules">保存</button>
-              <button v-else-if="getPluginComponent(activePlugin.id)" :disabled="customPluginRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-50" @click="customPluginRef?.save?.()">{{ customPluginRef?.saving ? '保存中...' : '保存' }}</button>
-              <button v-else-if="activePlugin.id !== 'api'" :disabled="extraFormRef?.saving" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-50" @click="extraFormRef?.save?.()">{{ extraFormRef?.saving ? '保存中...' : '保存' }}</button>
+              <button v-if="activePlugin.id === 'cloud115'" class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold" @click="saveP115">保存</button>
+              <button v-else-if="activePlugin.id === 'ocr'" class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold" @click="saveOCR">保存</button>
+              <button v-else-if="activePlugin.id === 'unpack' || activePlugin.id === 'passwords'" class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold" @click="saveUnpack">保存</button>
+              <button v-else-if="activePlugin.id === 'storage'" :disabled="pathCenterRef?.saving" class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold disabled:opacity-50" @click="pathCenterRef?.save?.()">{{ pathCenterRef?.saving ? '保存中...' : '保存' }}</button>
+              <button v-else-if="activePlugin.id === 'categories' || activePlugin.id === 'naming' || activePlugin.id === 'regex_rules'" class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold" @click="saveRules">保存</button>
+              <button v-else-if="getPluginComponent(activePlugin.id)" :disabled="customPluginRef?.saving" class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold disabled:opacity-50" @click="customPluginRef?.save?.()">{{ customPluginRef?.saving ? '保存中...' : '保存' }}</button>
+              <button v-else-if="activePlugin.id !== 'api'" :disabled="extraFormRef?.saving" class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold disabled:opacity-50" @click="extraFormRef?.save?.()">{{ extraFormRef?.saving ? '保存中...' : '保存' }}</button>
             </div>
           </div>
 
@@ -1419,23 +1419,23 @@ onUnmounted(() => {
                 <span class="font-semibold text-ink">115 Cookie（服务端加密保存）</span>
                 <span v-if="p115Form.has_cookie" class="text-emerald-600 dark:text-emerald-400 font-medium">已保存</span>
               </div>
-              <textarea v-model="p115Form.cookie" rows="4" :placeholder="p115Form.has_cookie ? '已加密保存（留空保持不变，粘贴新 Cookie 则覆盖）' : '粘贴 UID=...; CID=...; SEID=...'" class="w-full p-3 rounded-xl font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"></textarea>
+              <textarea v-model="p115Form.cookie" rows="4" :placeholder="p115Form.has_cookie ? '已加密保存（留空保持不变，粘贴新 Cookie 则覆盖）' : '粘贴 UID=...; CID=...; SEID=...'" class="w-full p-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"></textarea>
             </div>
             <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
-                  <div class="text-[13px] font-medium text-ink">云根目录 CID</div>
-                  <div class="text-xs text-ink-muted mt-0.5">作为离线下载、扫描与目录初始化的默认根锚点</div>
+                  <div class="text-[15px] font-semibold text-ink">云根目录 CID</div>
+                  <div class="text-[13px] text-ink-muted mt-0.5">作为离线下载、扫描与目录初始化的默认根锚点</div>
                 </div>
                 <div class="flex gap-2 w-full sm:w-auto">
-                  <input v-model="p115Form.cloud_root_cid" placeholder="默认 0" class="flex-1 sm:w-52 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-                  <button class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openPicker(f => p115Form.cloud_root_cid = f.cid)">选目录</button>
+                  <input v-model="p115Form.cloud_root_cid" placeholder="默认 0" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                  <button class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="openPicker(f => p115Form.cloud_root_cid = f.cid)">选目录</button>
                 </div>
               </div>
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
-                  <div class="text-[13px] font-medium text-ink">一键初始化标准云目录</div>
-                  <div class="text-xs text-ink-muted mt-0.5">在根目录下自动创建「离线下载 / 解压输出 / 归档区（含原包留存）」</div>
+                  <div class="text-[15px] font-semibold text-ink">一键初始化标准云目录</div>
+                  <div class="text-[13px] text-ink-muted mt-0.5">在根目录下自动创建「离线下载 / 解压输出 / 归档区（含原包留存）」</div>
                 </div>
                 <button :disabled="initDirsBusy" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="initCloudDirs">
                   {{ initDirsBusy ? '创建中...' : '一键创建标准目录' }}
@@ -1463,20 +1463,20 @@ onUnmounted(() => {
             <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
-                  <div class="text-[13px] font-medium text-ink">默认解压输出目录 CID</div>
-                  <div class="text-xs text-ink-muted mt-0.5">云解压与本地解压产物统一落地到此目录（推荐指向「解压输出」）</div>
+                  <div class="text-[15px] font-semibold text-ink">默认解压输出目录 CID</div>
+                  <div class="text-[13px] text-ink-muted mt-0.5">云解压与本地解压产物统一落地到此目录（推荐指向「解压输出」）</div>
                 </div>
                 <div class="flex gap-2 w-full sm:w-auto">
-                  <input v-model="unpackForm.extract_output_cid" placeholder="留空则解压至源目录" class="flex-1 sm:w-52 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-                  <button class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openPicker(f => unpackForm.extract_output_cid = f.cid)">选目录</button>
+                  <input v-model="unpackForm.extract_output_cid" placeholder="留空则解压至源目录" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                  <button class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="openPicker(f => unpackForm.extract_output_cid = f.cid)">选目录</button>
                 </div>
               </div>
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
-                  <div class="text-[13px] font-medium text-ink">解压成功后原压缩包处理</div>
-                  <div class="text-xs text-ink-muted mt-0.5">云端与本地解压统一复用此策略（默认移入原包留存）</div>
+                  <div class="text-[15px] font-semibold text-ink">解压成功后原压缩包处理</div>
+                  <div class="text-[13px] text-ink-muted mt-0.5">云端与本地解压统一复用此策略（默认移入原包留存）</div>
                 </div>
-                <select v-model="unpackForm.original_action" class="h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
+                <select v-model="unpackForm.original_action" class="h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
                   <option value="archive">移入归档区/原包留存（推荐）</option>
                   <option value="keep">保留在原目录不动</option>
                   <option value="delete">解压成功后直接删除原包</option>
@@ -1484,10 +1484,10 @@ onUnmounted(() => {
               </div>
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
-                  <div class="text-[13px] font-medium text-ink">本地 7-Zip 流式兜底与临时缓存</div>
-                  <div class="text-xs text-ink-muted mt-0.5">7-Zip 状态：{{ cacheStatus.sevenzip_available ? '已就绪' : '未检测到' }} · 当前临时缓存 {{ cacheStatus.cache_mb || '0.0' }} MB（解压完自动清理）</div>
+                  <div class="text-[15px] font-semibold text-ink">本地 7-Zip 流式兜底与临时缓存</div>
+                  <div class="text-[13px] text-ink-muted mt-0.5">7-Zip 状态：{{ cacheStatus.sevenzip_available ? '已就绪' : '未检测到' }} · 当前临时缓存 {{ cacheStatus.cache_mb || '0.0' }} MB（解压完自动清理）</div>
                 </div>
-                <button :disabled="cacheClearing" class="shrink-0 h-9 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold transition disabled:opacity-50" @click="clearLocalCache">
+                <button :disabled="cacheClearing" class="shrink-0 h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold transition disabled:opacity-50" @click="clearLocalCache">
                   {{ cacheClearing ? '清理中...' : '清理残留缓存' }}
                 </button>
               </div>
@@ -1495,22 +1495,22 @@ onUnmounted(() => {
             <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
               <div class="px-4 py-3.5 flex items-center justify-between gap-4">
                 <div>
-                  <div class="text-[13px] font-medium text-ink">离线完成后自动接力云解压</div>
-                  <div class="text-xs text-ink-muted mt-0.5">默认开启，115 离线任务完成后自动扫描落盘目录并提交压缩包云解压</div>
+                  <div class="text-[15px] font-semibold text-ink">离线完成后自动接力云解压</div>
+                  <div class="text-[13px] text-ink-muted mt-0.5">默认开启，115 离线任务完成后自动扫描落盘目录并提交压缩包云解压</div>
                 </div>
                 <ToggleSwitch v-model="unpackForm.auto_extract_offline" />
               </div>
               <div class="px-4 py-3.5 flex items-center justify-between gap-4">
                 <div>
-                  <div class="text-[13px] font-medium text-ink">按当天日期创建子目录（YYYY-MM-DD）</div>
-                  <div class="text-xs text-ink-muted mt-0.5">默认开启，解压产物落盘到「解压输出/YYYY-MM-DD/」，便于后续整理与日期折叠</div>
+                  <div class="text-[15px] font-semibold text-ink">按当天日期创建子目录（YYYY-MM-DD）</div>
+                  <div class="text-[13px] text-ink-muted mt-0.5">默认开启，解压产物落盘到「解压输出/YYYY-MM-DD/」，便于后续整理与日期折叠</div>
                 </div>
                 <ToggleSwitch v-model="unpackForm.output_date_dir" />
               </div>
               <div class="px-4 py-3.5 flex items-center justify-between gap-4">
                 <div>
-                  <div class="text-[13px] font-medium text-ink">自动去除多余嵌套目录</div>
-                  <div class="text-xs text-ink-muted mt-0.5">避免解压后出现「同名文件夹套同名文件夹」的多余嵌套</div>
+                  <div class="text-[15px] font-semibold text-ink">自动去除多余嵌套目录</div>
+                  <div class="text-[13px] text-ink-muted mt-0.5">避免解压后出现「同名文件夹套同名文件夹」的多余嵌套</div>
                 </div>
                 <ToggleSwitch v-model="unpackForm.squash_root" />
               </div>
@@ -1531,16 +1531,16 @@ onUnmounted(() => {
             <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
               <div class="px-4 py-3.5 flex items-center justify-between gap-4">
                 <div>
-                  <div class="text-[13px] font-medium text-ink">启用独立 OCR 容器（loom-ocr）</div>
-                  <div class="text-xs text-ink-muted mt-0.5">空闲 10 分钟自动卸载模型，极低常驻内存</div>
+                  <div class="text-[15px] font-semibold text-ink">启用独立 OCR 容器（loom-ocr）</div>
+                  <div class="text-[13px] text-ink-muted mt-0.5">空闲 10 分钟自动卸载模型，极低常驻内存</div>
                 </div>
                 <ToggleSwitch v-model="ocrForm.enabled" />
               </div>
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <span class="text-[13px] font-medium text-ink">服务地址</span>
                 <div class="flex gap-2 w-full sm:w-auto">
-                  <input v-model="ocrForm.endpoint" placeholder="http://loom-ocr:8080" class="flex-1 sm:w-60 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-                  <button class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pingOCR">检测连接</button>
+                  <input v-model="ocrForm.endpoint" placeholder="http://loom-ocr:8080" class="flex-1 sm:w-60 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                  <button class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="pingOCR">检测连接</button>
                 </div>
               </div>
               <div v-if="ocrPingStatus" class="px-4 py-2.5 text-xs text-ink-secondary bg-subtle/40">{{ ocrPingStatus }}</div>
@@ -1951,7 +1951,7 @@ onUnmounted(() => {
                   <button class="hover:text-rose-500 font-bold" @click="importFileName = ''">×</button>
                 </span>
               </div>
-              <button :disabled="submittingMagnet || !magnetText.trim()" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold  transition disabled:opacity-45" @click="submitMagnets">
+              <button :disabled="submittingMagnet || !magnetText.trim()" class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold  transition disabled:opacity-45" @click="submitMagnets">
                 {{ submittingMagnet ? '提交中...' : '提交任务' }}
               </button>
             </div>
@@ -2001,7 +2001,7 @@ onUnmounted(() => {
                   <button :disabled="wbScanning" class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold disabled:opacity-50" @click="scanWorkbench">
                     {{ wbScanning ? '扫描中...' : '扫描预览' }}
                   </button>
-                  <button :disabled="wbExecuting || !selectedWbCount || wbCollisionCount > 0" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold  disabled:opacity-45" @click="wbConfirmTrash = false; confirmExecOpen = true">
+                  <button :disabled="wbExecuting || !selectedWbCount || wbCollisionCount > 0" class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold  disabled:opacity-45" @click="wbConfirmTrash = false; confirmExecOpen = true">
                     {{ wbExecuting ? (wbExecProgress.total ? `执行中 ${wbExecProgress.done}/${wbExecProgress.total}` : '执行中...') : `执行归档 (${selectedWbCount})` }}
                   </button>
                 </div>
@@ -2266,15 +2266,15 @@ onUnmounted(() => {
           <div class="grid grid-cols-3 gap-3 text-center">
             <div class="p-3 rounded-xl bg-subtle/70 border border-subtle">
               <div class="text-lg font-bold font-mono num-tabular text-accent">{{ wbExecStats.moveCount }}</div>
-              <div class="text-xs text-ink-muted mt-0.5">移动文件</div>
+              <div class="text-[13px] text-ink-muted mt-0.5">移动文件</div>
             </div>
             <div class="p-3 rounded-xl bg-subtle/70 border border-subtle">
               <div class="text-lg font-bold font-mono num-tabular text-ink">{{ wbExecStats.renameOnlyCount }}</div>
-              <div class="text-xs text-ink-muted mt-0.5">仅改名</div>
+              <div class="text-[13px] text-ink-muted mt-0.5">仅改名</div>
             </div>
             <div class="p-3 rounded-xl bg-subtle/70 border border-subtle">
               <div class="text-lg font-bold font-mono num-tabular text-ink">{{ wbExecStats.newDirCount }}</div>
-              <div class="text-xs text-ink-muted mt-0.5">涉及目录</div>
+              <div class="text-[13px] text-ink-muted mt-0.5">涉及目录</div>
             </div>
           </div>
           <div class="rounded-xl bg-subtle/50 border border-subtle px-4 py-3 text-xs text-ink-secondary leading-relaxed">
