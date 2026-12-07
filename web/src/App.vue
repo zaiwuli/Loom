@@ -1036,6 +1036,84 @@ async function triggerCloudExtract(item, pwd = '') {
   }
 }
 
+const expandedCategoryId = ref('')
+
+const CATEGORY_MODE_LABELS = {
+  junk: '广告垃圾清理',
+  quarantine: '旧资源隔离',
+  keyword_sub: '关键词 / 子分类',
+  archive: '压缩包分类',
+  date_tree: '按年月分目录',
+  fallback: '兜底归档'
+}
+
+function categoryModeLabel(mode) {
+  return CATEGORY_MODE_LABELS[mode] || mode || '关键词 / 子分类'
+}
+
+function isSystemFixedCategory(c) {
+  return !!c?.builtin && ['junk', 'quarantine', 'fallback'].includes(c.mode)
+}
+
+function parseTagList(text) {
+  return String(text || '')
+    .split(/[,，\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function joinTagList(list) {
+  return Array.isArray(list) ? list.join(', ') : ''
+}
+
+function addCategory() {
+  if (!rules.value) return
+  if (!Array.isArray(rules.value.categories)) rules.value.categories = []
+  const id = `cat_custom_${Date.now()}`
+  const customCount = rules.value.categories.filter((c) => !c.builtin).length + 1
+  const name = `自定义分类 ${customCount}`
+  rules.value.categories.push({
+    id,
+    name,
+    target_path: name,
+    mode: 'keyword_sub',
+    default_action: 'file_move',
+    keywords: [],
+    extensions: [],
+    sub_rules: [],
+    priority: 35,
+    enabled: true,
+    builtin: false
+  })
+  expandedCategoryId.value = id
+}
+
+function removeCategory(idx) {
+  if (!rules.value?.categories) return
+  const target = rules.value.categories[idx]
+  if (target?.builtin) return
+  rules.value.categories.splice(idx, 1)
+  if (expandedCategoryId.value === target?.id) expandedCategoryId.value = ''
+}
+
+function addCategorySubRule(c) {
+  if (!Array.isArray(c.sub_rules)) c.sub_rules = []
+  c.sub_rules.push({ folder: '', keywords: [] })
+}
+
+function removeCategorySubRule(c, subIdx) {
+  if (!Array.isArray(c.sub_rules)) return
+  c.sub_rules.splice(subIdx, 1)
+}
+
+function categorySummaryText(c) {
+  const parts = []
+  if (c.keywords?.length) parts.push(`${c.keywords.length} 关键词`)
+  if (c.extensions?.length) parts.push(`${c.extensions.length} 扩展名`)
+  if (c.sub_rules?.length) parts.push(`${c.sub_rules.length} 子目录`)
+  return parts.join(' · ')
+}
+
 function addRegexRule() {
   if (!rules.value) return
   if (!rules.value.clean_options) rules.value.clean_options = { regex_rules: [] }
@@ -1443,17 +1521,110 @@ onUnmounted(() => {
               </div>
               <ToggleSwitch v-model="rules.split_photo_set" />
             </div>
+
+            <div class="flex items-center justify-between gap-3 px-0.5">
+              <div class="text-xs text-ink-muted">按优先级从小到大依次匹配；点击右侧「编辑」可配置关键词、扩展名与二级子目录，改完点右上角保存。</div>
+              <button class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent text-xs font-semibold hover:bg-accent hover:text-white transition" @click="addCategory">+ 新增分类</button>
+            </div>
+
             <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-            <div v-for="c in rules.categories" :key="c.id" class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div class="flex items-center gap-3 min-w-0">
-                <ToggleSwitch v-model="c.enabled" />
-                <div class="min-w-0">
-                  <div class="text-[13px] font-semibold text-ink truncate">{{ c.name }}</div>
-                  <div class="text-[11px] text-ink-muted font-mono">优先级 {{ c.priority }} · {{ c.mode }}</div>
+              <div v-for="(c, idx) in rules.categories" :key="c.id || idx" class="p-4 space-y-3">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <ToggleSwitch v-model="c.enabled" />
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-1.5 flex-wrap">
+                        <span class="text-[13px] font-semibold text-ink truncate">{{ c.name || '未命名分类' }}</span>
+                        <span v-if="!c.builtin" class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-accent/10 text-accent">自定义</span>
+                      </div>
+                      <div class="text-[11px] text-ink-muted font-mono">
+                        优先级 {{ c.priority }} · {{ categoryModeLabel(c.mode) }}<span v-if="categorySummaryText(c)"> · {{ categorySummaryText(c) }}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <input v-model="c.target_path" placeholder="目标子目录" class="flex-1 sm:w-48 h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                    <button
+                      class="h-9 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary"
+                      @click="expandedCategoryId = expandedCategoryId === c.id ? '' : c.id"
+                    >{{ expandedCategoryId === c.id ? '收起' : '编辑' }}</button>
+                    <button
+                      v-if="!c.builtin"
+                      class="h-9 px-2.5 rounded-lg text-xs font-medium text-rose-500 hover:bg-rose-500/10"
+                      @click="removeCategory(idx)"
+                    >删除</button>
+                  </div>
+                </div>
+
+                <div v-if="expandedCategoryId === c.id" class="pt-3 border-t border-subtle/80 space-y-3">
+                  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    <label class="space-y-1">
+                      <span class="text-[11px] text-ink-muted">分类名称</span>
+                      <input v-model="c.name" placeholder="例如：电影 / 动漫" class="w-full h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                    </label>
+                    <label class="space-y-1">
+                      <span class="text-[11px] text-ink-muted">目标子目录</span>
+                      <input v-model="c.target_path" placeholder="例如：影视/动漫" class="w-full h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                    </label>
+                    <label class="space-y-1">
+                      <span class="text-[11px] text-ink-muted">匹配模式</span>
+                      <div v-if="isSystemFixedCategory(c)" class="h-9 px-3 rounded-lg text-xs bg-subtle/40 border border-subtle flex items-center text-ink-muted">{{ categoryModeLabel(c.mode) }}（内置固定）</div>
+                      <select v-else v-model="c.mode" class="w-full h-9 px-2.5 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
+                        <option value="keyword_sub">关键词 / 子分类</option>
+                        <option value="archive">压缩包分类</option>
+                        <option value="date_tree">按年月分目录</option>
+                      </select>
+                    </label>
+                    <label class="space-y-1">
+                      <span class="text-[11px] text-ink-muted">优先级（越小越先匹配）</span>
+                      <input v-model.number="c.priority" type="number" min="1" max="99" class="w-full h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                    </label>
+                  </div>
+
+                  <template v-if="!isSystemFixedCategory(c)">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <label class="space-y-1">
+                        <span class="text-[11px] text-ink-muted">匹配关键词（逗号分隔，命中直接归入本分类）</span>
+                        <input
+                          :value="joinTagList(c.keywords)"
+                          placeholder="例如：4K, 蓝光, 纪录片"
+                          class="w-full h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+                          @change="c.keywords = parseTagList($event.target.value)"
+                        />
+                      </label>
+                      <label class="space-y-1">
+                        <span class="text-[11px] text-ink-muted">匹配扩展名（逗号分隔，可选）</span>
+                        <input
+                          :value="joinTagList(c.extensions)"
+                          placeholder="例如：.zip, .rar, .7z"
+                          class="w-full h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+                          @change="c.extensions = parseTagList($event.target.value)"
+                        />
+                      </label>
+                    </div>
+
+                    <div v-if="c.mode === 'keyword_sub' || c.mode === 'archive'" class="space-y-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-medium text-ink-secondary">二级子目录规则（命中关键词时归入「目标子目录/子目录名」）</span>
+                        <button class="h-7 px-2.5 rounded-lg bg-subtle hover:bg-subtle/80 text-xs font-medium text-ink" @click="addCategorySubRule(c)">+ 添加子目录</button>
+                      </div>
+                      <div v-if="!(c.sub_rules && c.sub_rules.length)" class="text-[11px] text-ink-muted px-3 py-2 rounded-lg bg-subtle/40">暂无二级子目录规则；直接填上面的「匹配关键词」或点右上角添加子目录。</div>
+                      <div v-else class="space-y-2">
+                        <div v-for="(sr, sIdx) in c.sub_rules" :key="sIdx" class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                          <input v-model="sr.folder" placeholder="子目录名（如：动漫）" class="sm:w-44 h-8 px-2.5 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                          <input
+                            :value="joinTagList(sr.keywords)"
+                            placeholder="命中关键词，逗号分隔（如：番剧, 动画, OVA）"
+                            class="flex-1 h-8 px-2.5 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+                            @change="sr.keywords = parseTagList($event.target.value)"
+                          />
+                          <button class="h-8 px-2.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 shrink-0" @click="removeCategorySubRule(c, sIdx)">删</button>
+                        </div>
+                      </div>
+                    </div>
+                  </template>
                 </div>
               </div>
-              <input v-model="c.target_path" placeholder="目标子目录" class="w-full sm:w-56 h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-            </div>
             </div>
           </div>
 
