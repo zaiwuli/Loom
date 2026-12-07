@@ -548,8 +548,66 @@ func (cfg *RuleConfig) Normalize() {
 		}
 		c.Name = strings.TrimSpace(c.Name)
 		c.TargetPath = normalizeRel(c.TargetPath)
+		if c.Name == "" {
+			if c.TargetPath != "" {
+				c.Name = c.TargetPath
+			} else {
+				c.Name = fmt.Sprintf("自定义分类%d", i+1)
+			}
+		}
 		if c.TargetPath == "" {
 			c.TargetPath = c.Name
+		}
+		switch strings.TrimSpace(c.Mode) {
+		case "junk", "quarantine", "keyword_sub", "archive", "date_tree", "fallback":
+			c.Mode = strings.TrimSpace(c.Mode)
+		default:
+			c.Mode = "keyword_sub"
+		}
+		if strings.TrimSpace(c.DefaultAction) == "" {
+			c.DefaultAction = "file_move"
+		}
+		if len(c.Keywords) > 0 {
+			cleanKW := make([]string, 0, len(c.Keywords))
+			for _, kw := range c.Keywords {
+				kw = strings.TrimSpace(kw)
+				if kw != "" {
+					cleanKW = append(cleanKW, kw)
+				}
+			}
+			c.Keywords = cleanKW
+		}
+		if len(c.Extensions) > 0 {
+			cleanExt := make([]string, 0, len(c.Extensions))
+			for _, ext := range c.Extensions {
+				ext = strings.ToLower(strings.TrimSpace(ext))
+				if ext == "" {
+					continue
+				}
+				if !strings.HasPrefix(ext, ".") {
+					ext = "." + ext
+				}
+				cleanExt = append(cleanExt, ext)
+			}
+			c.Extensions = cleanExt
+		}
+		if len(c.SubRules) > 0 {
+			cleanSubs := make([]AuthorRule, 0, len(c.SubRules))
+			for _, sr := range c.SubRules {
+				folder := normalizeRel(sr.Folder)
+				kws := make([]string, 0, len(sr.Keywords))
+				for _, kw := range sr.Keywords {
+					kw = strings.TrimSpace(kw)
+					if kw != "" {
+						kws = append(kws, kw)
+					}
+				}
+				if folder == "" && len(kws) == 0 {
+					continue
+				}
+				cleanSubs = append(cleanSubs, AuthorRule{Folder: folder, Keywords: kws})
+			}
+			c.SubRules = cleanSubs
 		}
 		if c.Priority <= 0 {
 			c.Priority = 50
