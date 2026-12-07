@@ -235,7 +235,7 @@ func (s *Server) saveLocalPathsConfig(ctx context.Context, req LocalPathsConfig)
 	}
 	work, err := s.validateWithinHardRoot("本地 7-Zip 暂存盘", req.WorkDir, s.hardWorkDir(), false)
 	if err != nil {
-		// Allow single-mount NAS setups where work dir lives inside /media (e.g. /media/.loom-work).
+		// Allow single-mount NAS setups where work dir lives inside /media (e.g. /media/暂存).
 		if alt, altErr := s.validateWithinHardRoot("本地 7-Zip 暂存盘", req.WorkDir, s.hardMediaRoot(), false); altErr == nil {
 			work = alt
 		} else {
@@ -277,7 +277,7 @@ func (s *Server) effectiveWorkCacheDir(ctx context.Context) string {
 	mediaRoot := s.hardMediaRoot()
 	mediaSt := inspectMountPath("media", "NAS 媒体总目录", mediaRoot, cfg.MinFreeSpaceGB)
 	if mediaSt.Exists && mediaSt.IsDir && mediaSt.Writable {
-		fallbackWork := filepath.Join(mediaRoot, ".loom-work")
+		fallbackWork := filepath.Join(mediaRoot, "暂存")
 		if err := os.MkdirAll(fallbackWork, 0o755); err == nil {
 			return filepath.Join(fallbackWork, "cache")
 		}
@@ -800,7 +800,7 @@ func (s *Server) handleInitLocalDirs(w http.ResponseWriter, r *http.Request) {
 	inboxDir := filepath.Join(mediaRoot, "待解压")
 	extractOutDir := filepath.Join(mediaRoot, "解压输出")
 	origArchiveDir := filepath.Join(mediaRoot, "原包留存")
-	workDir := filepath.Join(mediaRoot, ".loom-work")
+	workDir := filepath.Join(mediaRoot, "暂存")
 
 	for _, dir := range []string{inboxDir, extractOutDir, origArchiveDir, workDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -811,7 +811,7 @@ func (s *Server) handleInitLocalDirs(w http.ResponseWriter, r *http.Request) {
 
 	cfg.MediaRoot = mediaRoot
 	cfg.ExtractOutput = extractOutDir
-	// If separate /work is not mounted or writable, use /media/.loom-work automatically.
+	// If separate /work is not mounted or writable, use /media/暂存 automatically.
 	hardWorkSt := inspectMountPath("work", "本地 7-Zip 暂存盘", s.hardWorkDir(), cfg.MinFreeSpaceGB)
 	if !hardWorkSt.Exists || !hardWorkSt.IsDir || !hardWorkSt.Writable {
 		cfg.WorkDir = workDir

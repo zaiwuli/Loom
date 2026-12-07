@@ -292,7 +292,7 @@ func scanLocalArchives(ctx context.Context, realTarget, displayRoot, rootReal st
 			return filepath.SkipAll
 		}
 		name := d.Name()
-		if path != realTarget && (strings.HasPrefix(name, ".") || (d.IsDir() && name == "原包留存")) {
+		if path != realTarget && (strings.HasPrefix(name, ".") || (d.IsDir() && (name == "原包留存" || name == "暂存"))) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
