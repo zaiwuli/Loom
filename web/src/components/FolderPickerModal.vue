@@ -224,7 +224,7 @@ function isRootActive(rt) {
               NAS 本地
             </button>
           </div>
-          <span v-else class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
+          <span v-else class="px-2.5 py-0.5 rounded-full text-xs font-semibold"
                 :class="mode === 'local' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'">
             {{ mode === 'local' ? 'NAS 本地' : '115 云端' }}
           </span>

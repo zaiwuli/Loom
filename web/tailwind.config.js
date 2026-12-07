@@ -3,6 +3,14 @@ export default {
   content: ['./index.html', './src/**/*.{vue,js}'],
   theme: {
     extend: {
+      fontSize: {
+        xs: ['14px', { lineHeight: '1.45' }],
+        sm: ['15px', { lineHeight: '1.5' }],
+        base: ['16px', { lineHeight: '1.55' }],
+        lg: ['18px', { lineHeight: '1.45' }],
+        xl: ['20px', { lineHeight: '1.35' }],
+        '2xl': ['24px', { lineHeight: '1.25' }]
+      },
       fontFamily: {
         sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"SF Pro Text"', '"PingFang SC"', '"Hiragino Sans GB"', '"Microsoft YaHei"', 'sans-serif'],
         mono: ['"JetBrains Mono"', '"SF Mono"', 'ui-monospace', 'Menlo', 'monospace']

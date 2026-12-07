@@ -47,11 +47,13 @@
   body {
     background-color: rgb(var(--bg-canvas));
     color: rgb(var(--text-primary));
+    font-size: 15px;
+    line-height: 1.55;
   }
 
   input, select, textarea { font-size: 16px; }
   @media (min-width: 768px) {
-    input, select, textarea { font-size: 14px; }
+    input, select, textarea { font-size: 15px; }
   }
 }
 

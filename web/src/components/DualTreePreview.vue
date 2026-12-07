@@ -563,17 +563,17 @@ function confirmReset() {
                   @click="srcDir = f.path">
             <div class="flex items-center gap-2.5 min-w-0">
               <PluginIcon icon="folder" class="w-[18px] h-[18px] text-amber-500 shrink-0" />
-              <span class="text-[13px] font-medium text-ink truncate">{{ f.name }}</span>
+              <span class="text-xs font-medium text-ink truncate">{{ f.name }}</span>
             </div>
-            <span class="text-[11px] font-mono num-tabular text-ink-muted shrink-0">{{ f.count }} 项</span>
+            <span class="text-xs font-mono num-tabular text-ink-muted shrink-0">{{ f.count }} 项</span>
           </button>
           <button v-for="e in srcViewData.files" :key="'s-' + e.key" :data-src-key="e.key"
                   class="w-full text-left px-3.5 h-10 flex items-center gap-2.5 transition"
                   :class="highlightedKey === e.key ? 'bg-accent/12 ring-1 ring-inset ring-accent/40 font-medium' : 'hover:bg-subtle/60'"
                   @click="locateTarget(e)">
             <PluginIcon :icon="fileIconName(e.item)" class="w-[18px] h-[18px] shrink-0" :class="fileIconColor(e.item)" />
-            <span class="text-[13px] text-ink truncate flex-1">{{ e.item.original_name }}</span>
-            <span class="text-[11px] text-ink-muted truncate max-w-[140px] hidden sm:inline">→ {{ targetDirOf(e.item) || '根目录' }}</span>
+            <span class="text-xs text-ink truncate flex-1">{{ e.item.original_name }}</span>
+            <span class="text-xs text-ink-muted truncate max-w-[140px] hidden sm:inline">→ {{ targetDirOf(e.item) || '根目录' }}</span>
           </button>
           <div v-if="!srcViewData.folders.length && !srcViewData.files.length" class="py-12 text-center text-xs text-ink-muted">当前目录为空</div>
         </div>
@@ -585,7 +585,7 @@ function confirmReset() {
                   @click="srcDir = f.path">
             <div class="relative text-amber-500">
               <PluginIcon icon="folder" class="w-10 h-10" />
-              <span class="absolute -bottom-1 -right-1.5 px-1.5 rounded-full bg-surface border border-subtle text-[10px] font-mono num-tabular text-ink-secondary">{{ f.count }}</span>
+              <span class="absolute -bottom-1 -right-1.5 px-1.5 rounded-full bg-surface border border-subtle text-xs font-mono num-tabular text-ink-secondary">{{ f.count }}</span>
             </div>
             <span class="text-xs font-medium text-ink text-center line-clamp-2 break-all">{{ f.name }}</span>
           </button>
@@ -595,7 +595,7 @@ function confirmReset() {
                   @click="locateTarget(e)">
             <div class="relative" :class="fileIconColor(e.item)">
               <PluginIcon :icon="fileIconName(e.item)" class="w-10 h-10" />
-              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-[9px] font-mono text-ink-muted">{{ extOf(e.item.original_name, e.item.is_dir) }}</span>
+              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-xs font-mono text-ink-muted">{{ extOf(e.item.original_name, e.item.is_dir) }}</span>
             </div>
             <span class="text-xs text-ink text-center line-clamp-2 break-all leading-snug" :title="e.item.original_name">{{ e.item.original_name }}</span>
           </button>
@@ -628,7 +628,7 @@ function confirmReset() {
             </template>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
-            <button v-if="clipboardKeys.length" class="h-7 px-2.5 rounded-md bg-accent text-white text-[11px] font-semibold" @click="pasteInto(dstDir)">粘贴到此 ({{ clipboardKeys.length }})</button>
+            <button v-if="clipboardKeys.length" class="h-7 px-2.5 rounded-md bg-accent text-white text-xs font-semibold" @click="pasteInto(dstDir)">粘贴到此 ({{ clipboardKeys.length }})</button>
             <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle">
               <button title="列表视图" class="w-6 h-6 rounded-md flex items-center justify-center transition" :class="dstView === 'list' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="setDstView('list')">
                 <PluginIcon icon="list" class="w-3.5 h-3.5" />
@@ -651,12 +651,12 @@ function confirmReset() {
                @click="dstDir = f.path">
             <div class="flex items-center gap-2.5 min-w-0">
               <PluginIcon icon="folder" class="w-[18px] h-[18px] text-amber-500 shrink-0" />
-              <span class="text-[13px] font-medium text-ink truncate">{{ f.name }}</span>
+              <span class="text-xs font-medium text-ink truncate">{{ f.name }}</span>
               <span v-if="f.conflicts" class="w-2 h-2 rounded-full bg-rose-500 shrink-0" title="目录内含重名冲突"></span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <button v-if="clipboardKeys.length" class="h-6 px-2 rounded bg-accent text-white text-[11px] font-semibold" @click.stop="pasteInto(f.path)">粘贴</button>
-              <span class="text-[11px] font-mono num-tabular text-ink-muted">{{ f.count }} 项</span>
+              <button v-if="clipboardKeys.length" class="h-6 px-2 rounded bg-accent text-white text-xs font-semibold" @click.stop="pasteInto(f.path)">粘贴</button>
+              <span class="text-xs font-mono num-tabular text-ink-muted">{{ f.count }} 项</span>
             </div>
           </div>
 
@@ -689,15 +689,15 @@ function confirmReset() {
                        @keyup.enter="finishRename(e.item)"
                        @keyup.esc="cancelRename"
                        class="w-full h-7 px-2 rounded-md text-xs font-mono bg-surface border border-accent focus:outline-none" />
-                <span v-else class="text-[13px] text-ink truncate cursor-text" :title="e.item.original_path || e.item.original_name" @dblclick="startRename(e.key, e.item.proposed_name)">{{ e.item.proposed_name }}</span>
+                <span v-else class="text-xs text-ink truncate cursor-text" :title="e.item.original_path || e.item.original_name" @dblclick="startRename(e.key, e.item.proposed_name)">{{ e.item.proposed_name }}</span>
                 <span v-if="e.item._manual" class="w-1.5 h-1.5 rounded-full bg-accent shrink-0" title="已微调"></span>
-                <span v-if="e.item.action_type === 'trash'" class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10px] font-semibold shrink-0">直删</span>
-                <span v-if="e.item.locked" class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold shrink-0">活跃锁定</span>
-                <span v-if="e.item.atomic" class="text-[10px] text-amber-600 dark:text-amber-400 shrink-0">整目录</span>
-                <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold" @click="emit('extract', e.item)">
+                <span v-if="e.item.action_type === 'trash'" class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-xs font-semibold shrink-0">直删</span>
+                <span v-if="e.item.locked" class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold shrink-0">活跃锁定</span>
+                <span v-if="e.item.atomic" class="text-xs text-amber-600 dark:text-amber-400 shrink-0">整目录</span>
+                <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-semibold" @click="emit('extract', e.item)">
                   {{ extractingPickcode === e.item.pickcode ? '解压中' : '云解压' }}
                 </button>
-                <button v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold" @click="emit('local-extract', e.item)">
+                <button v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold" @click="emit('local-extract', e.item)">
                   本地7z
                 </button>
               </div>
@@ -714,8 +714,8 @@ function confirmReset() {
                 </button>
               </div>
             </div>
-            <div v-if="isFlatFilter && targetDirOf(e.item)" class="pl-11 pt-0.5 text-[11px] text-ink-muted truncate">目标目录：{{ targetDirOf(e.item) }}</div>
-            <div v-if="e.item.reason" class="pl-11 pt-0.5 text-[11px]" :class="!e.item.fid ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'">{{ e.item.reason }}</div>
+            <div v-if="isFlatFilter && targetDirOf(e.item)" class="pl-11 pt-0.5 text-xs text-ink-muted truncate">目标目录：{{ targetDirOf(e.item) }}</div>
+            <div v-if="e.item.reason" class="pl-11 pt-0.5 text-xs" :class="!e.item.fid ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'">{{ e.item.reason }}</div>
           </div>
           <div v-if="!dstViewData.folders.length && !dstViewData.files.length" class="py-12 text-center text-xs text-ink-muted">当前目录为空</div>
         </div>
@@ -732,10 +732,10 @@ function confirmReset() {
             <div class="relative text-amber-500">
               <PluginIcon icon="folder" class="w-10 h-10" />
               <span v-if="f.conflicts" class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-surface" title="含重名冲突"></span>
-              <span class="absolute -bottom-1 -right-1.5 px-1.5 rounded-full bg-surface border border-subtle text-[10px] font-mono num-tabular text-ink-secondary">{{ f.count }}</span>
+              <span class="absolute -bottom-1 -right-1.5 px-1.5 rounded-full bg-surface border border-subtle text-xs font-mono num-tabular text-ink-secondary">{{ f.count }}</span>
             </div>
             <span class="text-xs font-medium text-ink text-center line-clamp-2 break-all">{{ f.name }}</span>
-            <button v-if="clipboardKeys.length" class="px-2 py-0.5 rounded bg-accent text-white text-[10px] font-semibold" @click.stop="pasteInto(f.path)">粘贴到此</button>
+            <button v-if="clipboardKeys.length" class="px-2 py-0.5 rounded bg-accent text-white text-xs font-semibold" @click.stop="pasteInto(f.path)">粘贴到此</button>
           </div>
 
           <div v-for="e in dstViewData.files" :key="'dg-' + e.key" :data-dst-key="e.key"
@@ -767,7 +767,7 @@ function confirmReset() {
             </div>
             <div class="relative mt-2" :class="fileIconColor(e.item)">
               <PluginIcon :icon="fileIconName(e.item)" class="w-10 h-10" />
-              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-[9px] font-mono text-ink-muted">{{ extOf(e.item.proposed_name, e.item.is_dir) }}</span>
+              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-xs font-mono text-ink-muted">{{ extOf(e.item.proposed_name, e.item.is_dir) }}</span>
             </div>
             <input v-if="editingKey === e.key"
                    :data-rename-input="e.key"
@@ -780,14 +780,14 @@ function confirmReset() {
                    class="w-full h-7 px-2 rounded-md text-xs font-mono bg-surface border border-accent focus:outline-none text-center" />
             <span v-else class="text-xs text-ink text-center line-clamp-2 break-all leading-snug" :title="e.item.proposed_name" @dblclick="startRename(e.key, e.item.proposed_name)">{{ e.item.proposed_name }}</span>
             <div class="flex items-center gap-1 flex-wrap justify-center">
-              <span v-if="e.item.atomic" class="text-[10px] text-amber-600 dark:text-amber-400">整目录</span>
-              <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold" @click.stop="emit('extract', e.item)">
+              <span v-if="e.item.atomic" class="text-xs text-amber-600 dark:text-amber-400">整目录</span>
+              <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-semibold" @click.stop="emit('extract', e.item)">
                 {{ extractingPickcode === e.item.pickcode ? '解压中' : '云解压' }}
               </button>
-              <button v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode" :disabled="!!extractingPickcode" class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold" @click.stop="emit('local-extract', e.item)">
+              <button v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode" :disabled="!!extractingPickcode" class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold" @click.stop="emit('local-extract', e.item)">
                 本地7z
               </button>
-              <span v-if="!e.item.fid" class="text-[10px] text-rose-500 font-medium">未匹配</span>
+              <span v-if="!e.item.fid" class="text-xs text-rose-500 font-medium">未匹配</span>
             </div>
           </div>
           <div v-if="!dstViewData.folders.length && !dstViewData.files.length" class="col-span-full py-12 text-center text-xs text-ink-muted">当前目录为空</div>

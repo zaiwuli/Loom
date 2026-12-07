@@ -450,10 +450,10 @@ async function triggerFromPeek(route) {
             <div class="min-w-0 flex-1 space-y-1">
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="text-sm font-semibold text-ink break-all">{{ it.name }}</span>
-                <span v-if="it.volume_count > 1" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-300 ring-1 ring-inset ring-amber-500/20">
+                <span v-if="it.volume_count > 1" class="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-300 ring-1 ring-inset ring-amber-500/20">
                   {{ it.volume_count }} 卷
                 </span>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ring-1 ring-inset" :class="ROUTE_META[it.route]?.cls || ''">
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold ring-1 ring-inset" :class="ROUTE_META[it.route]?.cls || ''">
                   {{ ROUTE_META[it.route]?.label || it.route }}
                 </span>
               </div>

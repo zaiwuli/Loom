@@ -167,10 +167,10 @@ defineExpose({ save, saving, refresh })
       <div class="px-4 py-3 border-b border-subtle flex items-center justify-between gap-2 bg-subtle/30">
         <div>
           <h3 class="text-base font-bold text-ink">NAS 容器挂载体检</h3>
-          <p class="text-[13px] text-ink-muted mt-0.5">实时检测本地媒体总目录、7-Zip 暂存盘读写权限与剩余空间（防爆盘）</p>
+          <p class="text-xs text-ink-muted mt-0.5">实时检测本地媒体总目录、7-Zip 暂存盘读写权限与剩余空间（防爆盘）</p>
         </div>
         <div class="flex items-center gap-2 shrink-0">
-          <span class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ring-1 ring-inset"
+          <span class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ring-1 ring-inset"
                 :class="localStatus.sevenzip_available ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 ring-emerald-500/20' : 'bg-amber-500/10 text-amber-600 dark:text-amber-300 ring-amber-500/20'">
             7-Zip {{ localStatus.sevenzip_available ? '就绪' : '未检测到' }}
           </span>
@@ -185,15 +185,15 @@ defineExpose({ save, saving, refresh })
           <div v-for="m in localStatus.mounts" :key="m.key" class="rounded-xl border border-subtle bg-subtle/35 p-3 space-y-1.5">
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-semibold text-ink truncate">{{ m.label }}</span>
-              <span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold ring-1 ring-inset" :class="mountBadgeClass(m)">
+              <span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ring-1 ring-inset" :class="mountBadgeClass(m)">
                 {{ mountBadgeText(m) }}
               </span>
             </div>
-            <div class="text-[11px] font-mono text-ink-secondary truncate" :title="m.path">{{ m.path }}</div>
-            <div v-if="m.exists && m.total_bytes > 0" class="text-[11px] text-ink-muted num-tabular">
+            <div class="text-xs font-mono text-ink-secondary truncate" :title="m.path">{{ m.path }}</div>
+            <div v-if="m.exists && m.total_bytes > 0" class="text-xs text-ink-muted num-tabular">
               剩余 <span class="font-semibold text-ink">{{ m.free_gb }} GB</span> / 总计 {{ m.total_gb }} GB
             </div>
-            <div v-if="m.warning" class="text-[11px] text-amber-600 dark:text-amber-400">{{ m.warning }}</div>
+            <div v-if="m.warning" class="text-xs text-amber-600 dark:text-amber-400">{{ m.warning }}</div>
           </div>
         </div>
 
@@ -203,7 +203,7 @@ defineExpose({ save, saving, refresh })
             {{ showComposeHint ? '收起示例' : '查看挂载示例' }}
           </button>
         </div>
-        <pre v-if="showComposeHint" class="p-3 rounded-xl bg-subtle/70 border border-subtle text-[11px] font-mono text-ink-secondary overflow-x-auto leading-relaxed">volumes:
+        <pre v-if="showComposeHint" class="p-3 rounded-xl bg-subtle/70 border border-subtle text-xs font-mono text-ink-secondary overflow-x-auto leading-relaxed">volumes:
   - /volume1/docker/loom/data:/data
   # 单挂一个本地总目录，Loom 自动在里面建 待解压 / 解压输出 / 原包留存 / .loom-work：
   - /volume1/Loom:/media
@@ -219,7 +219,7 @@ defineExpose({ save, saving, refresh })
       <div class="px-4 py-3 bg-subtle/30 flex items-center justify-between gap-2">
         <div>
           <h3 class="text-base font-bold text-ink">115 云端默认目录</h3>
-          <p class="text-[13px] text-ink-muted mt-0.5">一页配齐云根目录、离线下载、解压输出与归档分类库，自动同步至各业务插件</p>
+          <p class="text-xs text-ink-muted mt-0.5">一页配齐云根目录、离线下载、解压输出与归档分类库，自动同步至各业务插件</p>
         </div>
         <button :disabled="initDirsBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="emit('init-dirs')">
           {{ initDirsBusy ? '创建中...' : '一键初始化标准目录' }}
@@ -229,7 +229,7 @@ defineExpose({ save, saving, refresh })
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
           <div class="text-[15px] font-semibold text-ink">云根目录 CID</div>
-          <div class="text-[13px] text-ink-muted mt-0.5">作为 115 扫描与一键初始化标准目录的根锚点</div>
+          <div class="text-xs text-ink-muted mt-0.5">作为 115 扫描与一键初始化标准目录的根锚点</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
           <input v-model="form.p115.cloud_root_cid" @input="form.p115.cloud_root_name = ''" placeholder="默认 0" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -240,7 +240,7 @@ defineExpose({ save, saving, refresh })
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
           <div class="text-[15px] font-semibold text-ink">默认离线下载目录 CID</div>
-          <div class="text-[13px] text-ink-muted mt-0.5">离线导入页面与外部 API 提交磁力/电驴任务的默认落盘目录</div>
+          <div class="text-xs text-ink-muted mt-0.5">离线导入页面与外部 API 提交磁力/电驴任务的默认落盘目录</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
           <input v-model="form.p115.offline_cid" @input="form.p115.offline_name = ''" placeholder="推荐指向「离线下载」" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -251,7 +251,7 @@ defineExpose({ save, saving, refresh })
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
           <div class="text-[15px] font-semibold text-ink">默认解压输出目录 CID</div>
-          <div class="text-[13px] text-ink-muted mt-0.5">115 云解压与自动接力解压产物的默认落盘目录</div>
+          <div class="text-xs text-ink-muted mt-0.5">115 云解压与自动接力解压产物的默认落盘目录</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
           <input v-model="form.unpack.extract_output_cid" @input="form.unpack.extract_output_name = ''" placeholder="留空则解压至源目录" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -262,7 +262,7 @@ defineExpose({ save, saving, refresh })
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
           <div class="text-[15px] font-semibold text-ink">默认归档分类库根目录 CID</div>
-          <div class="text-[13px] text-ink-muted mt-0.5">整理工作台将清洗分类后的媒体统一归档到此媒体库根目录</div>
+          <div class="text-xs text-ink-muted mt-0.5">整理工作台将清洗分类后的媒体统一归档到此媒体库根目录</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
           <input v-model="form.archive.default_output_root_cid" placeholder="选择最终归档分类库" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -273,7 +273,7 @@ defineExpose({ save, saving, refresh })
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
           <div class="text-[15px] font-semibold text-ink">归档分类库 SHA1 指纹索引（跨库查重）</div>
-          <div class="text-[13px] text-ink-muted mt-0.5">当前已收录 <span class="font-mono text-ink">{{ outputIdxStats.indexed_count || 0 }}</span> 条文件指纹，后续归档自动增量更新（0 额外请求）</div>
+          <div class="text-xs text-ink-muted mt-0.5">当前已收录 <span class="font-mono text-ink">{{ outputIdxStats.indexed_count || 0 }}</span> 条文件指纹，后续归档自动增量更新（0 额外请求）</div>
         </div>
         <button :disabled="outputIdxSyncing" class="shrink-0 h-9 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold transition disabled:opacity-50" @click="emit('sync-index')">
           {{ outputIdxSyncing ? '同步中...' : '同步指纹索引' }}
@@ -286,7 +286,7 @@ defineExpose({ save, saving, refresh })
       <div class="px-4 py-3 bg-subtle/30 flex items-center justify-between gap-2">
         <div>
           <h3 class="text-base font-bold text-ink">NAS 本地挂载与暂存路径</h3>
-          <p class="text-[13px] text-ink-muted mt-0.5">单挂 /media 总目录即可一键生成「待解压 / 解压输出 / 原包留存 / .loom-work」</p>
+          <p class="text-xs text-ink-muted mt-0.5">单挂 /media 总目录即可一键生成「待解压 / 解压输出 / 原包留存 / .loom-work」</p>
         </div>
         <button :disabled="initLocalBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="initLocalDirs">
           {{ initLocalBusy ? '创建中...' : '一键初始化本地目录' }}
@@ -296,7 +296,7 @@ defineExpose({ save, saving, refresh })
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
           <div class="text-[15px] font-semibold text-ink">NAS 媒体总目录</div>
-          <div class="text-[13px] text-ink-muted mt-0.5">容器内父级总目录（默认 /media），本地浏览与监控均限制在此范围内</div>
+          <div class="text-xs text-ink-muted mt-0.5">容器内父级总目录（默认 /media），本地浏览与监控均限制在此范围内</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
           <input v-model="form.local.media_root" placeholder="/media" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -307,7 +307,7 @@ defineExpose({ save, saving, refresh })
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
           <div class="text-[15px] font-semibold text-ink">本地 7-Zip 暂存盘</div>
-          <div class="text-[13px] text-ink-muted mt-0.5">流式拉取与本地解压的临时工作区（默认 /work），解压完成后自动清理</div>
+          <div class="text-xs text-ink-muted mt-0.5">流式拉取与本地解压的临时工作区（默认 /work），解压完成后自动清理</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
           <input v-model="form.local.work_dir" placeholder="/work" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -318,7 +318,7 @@ defineExpose({ save, saving, refresh })
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
           <div class="text-[15px] font-semibold text-ink">本地解压输出目录（选填）</div>
-          <div class="text-[13px] text-ink-muted mt-0.5">留空时优先落盘到 /media/解压输出，未挂载则回退至 /data/extracted</div>
+          <div class="text-xs text-ink-muted mt-0.5">留空时优先落盘到 /media/解压输出，未挂载则回退至 /data/extracted</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
           <input v-model="form.local.extract_output" placeholder="如 /media/解压输出" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
@@ -329,7 +329,7 @@ defineExpose({ save, saving, refresh })
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
           <div class="text-[15px] font-semibold text-ink">暂存盘最小剩余空间阈值（GB）</div>
-          <div class="text-[13px] text-ink-muted mt-0.5">本地 7-Zip 解压前自动检查剩余空间，低于此值将拒绝执行防爆盘</div>
+          <div class="text-xs text-ink-muted mt-0.5">本地 7-Zip 解压前自动检查剩余空间，低于此值将拒绝执行防爆盘</div>
         </div>
         <input v-model.number="form.local.min_free_space_gb" type="number" min="1" max="1024" class="w-28 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
@@ -341,7 +341,7 @@ defineExpose({ save, saving, refresh })
     <section class="loom-card rounded-2xl overflow-hidden">
       <div class="px-4 py-3 bg-subtle/30 border-b border-subtle">
         <h3 class="text-base font-bold text-ink">自动监控目录（115 云端 + NAS 本地）</h3>
-        <p class="text-[13px] text-ink-muted mt-0.5">集中管理所有需要扫描与监控的 115 目录和 NAS 本地挂载目录，与「监控来源管理」插件实时同步</p>
+        <p class="text-xs text-ink-muted mt-0.5">集中管理所有需要扫描与监控的 115 目录和 NAS 本地挂载目录，与「监控来源管理」插件实时同步</p>
       </div>
       <div class="p-4 space-y-3">
         <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
@@ -365,12 +365,12 @@ defineExpose({ save, saving, refresh })
           <div v-for="(s, idx) in form.sources" :key="s.id || idx" class="px-3.5 py-2.5 flex items-center justify-between gap-3 bg-surface">
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2">
-                <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold" :class="s.kind === 'local_dir' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'">
+                <span class="px-1.5 py-0.5 rounded text-xs font-semibold" :class="s.kind === 'local_dir' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'">
                   {{ s.kind === 'local_dir' ? 'NAS 本地' : '115 云端' }}
                 </span>
                 <span class="text-xs font-semibold text-ink truncate">{{ s.name }}</span>
               </div>
-              <div class="text-[11px] font-mono text-ink-muted truncate mt-0.5">{{ s.target }}</div>
+              <div class="text-xs font-mono text-ink-muted truncate mt-0.5">{{ s.target }}</div>
             </div>
             <div class="flex items-center gap-2.5 shrink-0">
               <ToggleSwitch v-model="s.enabled" />

@@ -384,7 +384,7 @@ defineExpose({ save, saving })
     <div class="lg:col-span-4 space-y-1.5">
       <label class="block text-sm font-semibold text-ink-secondary">旧资源年份阈值</label>
       <input v-model.number="yearForm.delete_before_year" type="number" min="1990" max="2035" class="w-full sm:w-48 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-      <p class="text-[11px] text-ink-muted">早于该年份的资源在整理工作台归入待删除/旧资源桶</p>
+      <p class="text-xs text-ink-muted">早于该年份的资源在整理工作台归入待删除/旧资源桶</p>
     </div>
     <div class="lg:col-span-8">
       <label class="block text-sm font-semibold text-ink-secondary mb-1.5">指定目录强制年份映射（每行一条，格式：目录名=年份，如 2024合集=2024）</label>
@@ -398,7 +398,7 @@ defineExpose({ save, saving })
         <div class="flex items-start justify-between gap-3">
           <div>
             <div class="text-[15px] font-bold text-ink">小视频过滤阈值</div>
-            <p class="text-[13px] text-ink-muted mt-0.5">小于该体积的视频将自动归入待清理</p>
+            <p class="text-xs text-ink-muted mt-0.5">小于该体积的视频将自动归入待清理</p>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <input v-model.number="junkForm.small_video_mb" type="number" min="0" class="w-24 h-10 px-3 rounded-xl text-base font-mono font-bold text-right border border-subtle bg-surface focus:outline-none focus:border-accent" />
@@ -415,7 +415,7 @@ defineExpose({ save, saving })
         <div class="flex items-start justify-between gap-3">
           <div>
             <div class="text-[15px] font-bold text-ink">含广告词文件体积上限</div>
-            <p class="text-[13px] text-ink-muted mt-0.5">命中广告词且小于此体积的文件才判定为垃圾</p>
+            <p class="text-xs text-ink-muted mt-0.5">命中广告词且小于此体积的文件才判定为垃圾</p>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <input v-model.number="junkForm.ad_keyword_max_mb" type="number" min="0" class="w-24 h-10 px-3 rounded-xl text-base font-mono font-bold text-right border border-subtle bg-surface focus:outline-none focus:border-accent" />
@@ -434,7 +434,7 @@ defineExpose({ save, saving })
         <div class="flex items-center justify-between">
           <div>
             <div class="text-[15px] font-bold text-ink">广告 / 垃圾文件后缀</div>
-            <p class="text-[13px] text-ink-muted mt-0.5">匹配以下后缀自动归入待清理</p>
+            <p class="text-xs text-ink-muted mt-0.5">匹配以下后缀自动归入待清理</p>
           </div>
           <span class="text-xs font-mono text-ink-muted">{{ parseChipList(junkForm.ad_exts_text, /[,，\s]+/).length }} 项</span>
         </div>
@@ -454,7 +454,7 @@ defineExpose({ save, saving })
         <div class="flex items-center justify-between">
           <div>
             <div class="text-[15px] font-bold text-ink">广告关键词胶囊墙</div>
-            <p class="text-[13px] text-ink-muted mt-0.5">支持逗号分隔一次添加多个词，点击 × 即可移除</p>
+            <p class="text-xs text-ink-muted mt-0.5">支持逗号分隔一次添加多个词，点击 × 即可移除</p>
           </div>
           <span class="text-xs font-mono text-ink-muted">{{ parseChipList(junkForm.ad_keywords_text, /[,，\n]+/).length }} 词</span>
         </div>
@@ -721,7 +721,7 @@ defineExpose({ save, saving })
         <span>外部提交离线示例（curl / 快捷指令）</span>
         <button class="text-accent hover:underline" @click="copyVal(sampleCurl, '已复制 curl 示例')">复制示例</button>
       </div>
-      <pre class="text-[11px] font-mono overflow-x-auto text-ink-secondary">{{ sampleCurl }}</pre>
+      <pre class="text-xs font-mono overflow-x-auto text-ink-secondary">{{ sampleCurl }}</pre>
     </div>
   </div>
 </template>
