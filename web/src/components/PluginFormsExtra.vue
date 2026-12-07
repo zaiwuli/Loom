@@ -344,32 +344,35 @@ defineExpose({ save, saving })
 
 <template>
   <!-- 2. Year Rules -->
-  <div v-if="pluginId === 'year_rules'" class="space-y-4">
-    <div>
-      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">旧资源年份阈值（早于该年份的资源归入待清理/低优先级）</label>
-      <input v-model.number="yearForm.delete_before_year" type="number" min="1990" max="2035" class="w-40 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+  <div v-if="pluginId === 'year_rules'" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+    <div class="lg:col-span-4 space-y-1.5">
+      <label class="block text-xs font-semibold text-ink-secondary">旧资源年份阈值</label>
+      <input v-model.number="yearForm.delete_before_year" type="number" min="1990" max="2035" class="w-full sm:w-48 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      <p class="text-[11px] text-ink-muted">早于该年份的资源在整理工作台归入待删除/旧资源桶</p>
     </div>
-    <div>
+    <div class="lg:col-span-8">
       <label class="block text-xs font-semibold text-ink-secondary mb-1.5">指定目录强制年份映射（每行一条，格式：目录名=年份，如 2024合集=2024）</label>
       <textarea v-model="yearForm.overridesText" rows="5" placeholder="经典收藏=2023&#10;年度精选=2025" class="w-full p-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"></textarea>
     </div>
   </div>
 
   <!-- 3. Junk & Dedup -->
-  <div v-else-if="pluginId === 'junk'" class="space-y-4">
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <div>
-        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">小视频过滤阈值（MB）</label>
-        <input v-model.number="junkForm.small_video_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+  <div v-else-if="pluginId === 'junk'" class="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+    <div class="space-y-4">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-xs font-semibold text-ink-secondary mb-1.5">小视频过滤阈值（MB）</label>
+          <input v-model.number="junkForm.small_video_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-ink-secondary mb-1.5">含广告词文件体积上限（MB）</label>
+          <input v-model.number="junkForm.ad_keyword_max_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+        </div>
       </div>
       <div>
-        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">含广告词文件体积上限（MB）</label>
-        <input v-model.number="junkForm.ad_keyword_max_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">广告/垃圾文件后缀（逗号分隔）</label>
+        <input v-model="junkForm.ad_exts_text" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
-    </div>
-    <div>
-      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">广告/垃圾文件后缀（逗号分隔）</label>
-      <input v-model="junkForm.ad_exts_text" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
     <div>
       <label class="block text-xs font-semibold text-ink-secondary mb-1.5">广告关键词（每行一个或逗号分隔）</label>
@@ -380,15 +383,17 @@ defineExpose({ save, saving })
   <!-- 4. Media Extensions -->
   <div v-else-if="pluginId === 'media_exts'" class="space-y-3.5">
     <p class="text-xs text-ink-secondary">逗号分隔，需带英文句点（如 `.mp4, .mkv`），决定扫描时的资源类型识别与套包绑定。</p>
-    <div v-for="field in [
-      { key: 'video', label: '视频扩展名' },
-      { key: 'image', label: '图片扩展名' },
-      { key: 'audio', label: '音频扩展名' },
-      { key: 'archive', label: '压缩包扩展名' },
-      { key: 'subtitle', label: '字幕/伴随文件扩展名' }
-    ]" :key="field.key">
-      <label class="block text-xs font-semibold text-ink-secondary mb-1">{{ field.label }}</label>
-      <input v-model="mediaForm[field.key]" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div v-for="field in [
+        { key: 'video', label: '视频扩展名' },
+        { key: 'image', label: '图片扩展名' },
+        { key: 'audio', label: '音频扩展名' },
+        { key: 'archive', label: '压缩包扩展名' },
+        { key: 'subtitle', label: '字幕/伴随文件扩展名' }
+      ]" :key="field.key">
+        <label class="block text-xs font-semibold text-ink-secondary mb-1">{{ field.label }}</label>
+        <input v-model="mediaForm[field.key]" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
     </div>
   </div>
 
@@ -399,6 +404,7 @@ defineExpose({ save, saving })
       <button class="shrink-0 h-9 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="addSchedule">+ 新建计划</button>
     </div>
     <div v-if="!schedules.length" class="py-6 text-center text-xs text-ink-muted border border-dashed border-subtle rounded-xl">暂无定时归档计划</div>
+    <div v-else class="grid grid-cols-1 xl:grid-cols-2 gap-3">
     <div v-for="(sc, i) in schedules" :key="sc.id || i" class="p-3.5 rounded-xl border border-subtle space-y-2.5">
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 flex-1 min-w-0 text-xs font-semibold">
@@ -419,6 +425,7 @@ defineExpose({ save, saving })
         </select>
       </div>
     </div>
+    </div>
   </div>
 
   <!-- 6. Folding -->
@@ -427,7 +434,7 @@ defineExpose({ save, saving })
       <ToggleSwitch v-model="folding.enabled" />
       <span>启用日期目录自动折叠（将过期 `YYYY-MM-DD` 目录收纳进历史归档）</span>
     </label>
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
       <div>
         <label class="block text-xs font-semibold text-ink-secondary mb-1.5">保留最近几天不折叠</label>
         <input v-model.number="folding.keep_days" type="number" min="1" max="365" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
@@ -436,14 +443,14 @@ defineExpose({ save, saving })
         <label class="block text-xs font-semibold text-ink-secondary mb-1.5">归档收纳目录名</label>
         <input v-model="folding.archive_title" placeholder="历史归档" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
-    </div>
-    <div>
-      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">作用父目录</label>
-      <div class="flex gap-2">
-        <input v-model="folding.parent_cid" placeholder="选择需要整理日期壳的父目录 CID" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-        <button class="shrink-0 h-10 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pickFoldingParent">选目录</button>
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">作用父目录</label>
+        <div class="flex gap-2">
+          <input v-model="folding.parent_cid" placeholder="选择父目录 CID" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+          <button class="shrink-0 h-10 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pickFoldingParent">选目录</button>
+        </div>
+        <div v-if="folding.parent_name" class="text-xs text-ink-muted mt-1">当前目录：{{ folding.parent_name }}</div>
       </div>
-      <div v-if="folding.parent_name" class="text-xs text-ink-muted mt-1">当前目录：{{ folding.parent_name }}</div>
     </div>
     <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
       <input type="checkbox" v-model="folding.clean_empty" class="w-4 h-4 accent-blue-600" />
@@ -459,12 +466,12 @@ defineExpose({ save, saving })
     <p class="text-xs text-ink-secondary leading-relaxed">
       Loom 使用无密码脱敏编码（<code>LOOM1:</code>）导出目录清单，你可以将清单交给任意外部 AI 按 <code>loom-plans/PROMPT.md</code> 生成整理方案，再推送到 Git 仓库或直接导入工作台预览微调。
     </p>
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+    <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
       <input v-model="gitPlanCfg.repo" placeholder="GitHub 仓库（如 zaiwuli/loom-plans）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       <input v-model="gitPlanCfg.branch" placeholder="分支（main）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录（plans）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已加密保存只读 Token（留空不变）' : '私有仓库只读 Token（公开库留空）'" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
-    <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已加密保存只读 Token（留空保持不变）' : '私有仓库只读 Token（公开库留空）'" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     <div class="flex items-center gap-2 flex-wrap">
       <button class="h-10 px-4 rounded-xl border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-300 text-sm font-semibold" @click="emit('jump-workbench')">前往工作台使用 AI 方案 →</button>
     </div>
@@ -526,7 +533,7 @@ defineExpose({ save, saving })
         <input v-model="wh.url" placeholder="https://api.day.app/<your_key>/ 或企微/飞书 Webhook URL" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </div>
-    <div>
+    <div class="md:max-w-xl">
       <label class="block text-xs font-semibold text-ink-secondary mb-1.5">回调密钥（可选，通过 X-Webhook-Secret 请求头发送）</label>
       <input v-model="wh.secret" type="password" :placeholder="wh.has_secret ? '已加密保存（留空保持不变）' : '可选签名密钥'" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
@@ -571,18 +578,20 @@ defineExpose({ save, saving })
         <div v-if="bark.scan_name" class="text-xs text-ink-muted mt-1">当前目录：{{ bark.scan_name }}</div>
       </div>
     </div>
-    <div>
-      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">Bark 路径前缀（留空保存时自动按所选目录反查 115 真实路径；未命中前缀的通知将跳过防风控）</label>
-      <input v-model="bark.bark_prefix" placeholder="例如 /离线下载 或 /115/离线下载（留空自动填充）" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">Bark 路径前缀（留空自动按所选目录反查 115 真实路径）</label>
+        <input v-model="bark.bark_prefix" placeholder="例如 /离线下载 或 /115/离线下载" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">透传转发至真实 Bark 地址（可选，同步转发到手机）</label>
+        <input v-model="bark.forward_url" placeholder="https://api.day.app/<你自己的真实Key>" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
     </div>
     <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
       <ToggleSwitch v-model="bark.auto_extract" />
       <span>窗口到期定向刷新发现压缩包时，自动提交 115 云端解压到「解压输出/YYYY-MM-DD/」</span>
     </label>
-    <div>
-      <label class="block text-xs font-semibold text-ink-secondary mb-1.5">透传转发至真实 Bark 地址（可选，收到后同步转发到你手机）</label>
-      <input v-model="bark.forward_url" placeholder="https://api.day.app/<你自己的真实Key>" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-    </div>
     <div class="flex items-center justify-between gap-2 flex-wrap pt-1">
       <button :disabled="testing" class="h-9 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold disabled:opacity-50" @click="testBarkTrigger">{{ testing ? '发送中...' : '模拟收到一条 Bark 信号' }}</button>
       <span v-if="barkMeta.last_summary" class="text-xs text-ink-muted">{{ barkMeta.last_summary }}</span>
@@ -590,30 +599,32 @@ defineExpose({ save, saving })
   </div>
 
   <!-- 10. API Tokens -->
-  <div v-else-if="pluginId === 'api'" class="space-y-4">
-    <p class="text-xs text-ink-secondary">生成独立访问令牌用于 iOS 快捷指令、浏览器扩展或 NAS 自动化脚本向 Loom 提交离线任务。</p>
-    <div class="flex gap-2">
-      <input v-model="newTokenName" placeholder="令牌备注名（如 iPhone 快捷指令）" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-      <button :disabled="saving" class="shrink-0 h-10 px-4 rounded-xl bg-accent text-white text-xs font-semibold disabled:opacity-50" @click="createToken">生成新令牌</button>
-    </div>
-    <div v-if="createdPlainToken" class="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-2">
-      <div class="text-xs font-semibold text-emerald-700 dark:text-emerald-300">新令牌仅显示这一次，请立即复制保存：</div>
-      <div class="flex items-center gap-2">
-        <code class="flex-1 min-w-0 text-xs font-mono break-all bg-surface px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800">{{ createdPlainToken }}</code>
-        <button class="shrink-0 h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold" @click="copyVal(createdPlainToken, '已复制新令牌')">复制</button>
+  <div v-else-if="pluginId === 'api'" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+    <div class="lg:col-span-7 space-y-4">
+      <p class="text-xs text-ink-secondary">生成独立访问令牌用于 iOS 快捷指令、浏览器扩展或 NAS 自动化脚本向 Loom 提交离线任务。</p>
+      <div class="flex gap-2">
+        <input v-model="newTokenName" placeholder="令牌备注名（如 iPhone 快捷指令）" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+        <button :disabled="saving" class="shrink-0 h-10 px-4 rounded-xl bg-accent text-white text-xs font-semibold disabled:opacity-50" @click="createToken">生成新令牌</button>
       </div>
-    </div>
-    <div v-if="!tokens.length" class="py-5 text-center text-xs text-ink-muted border border-dashed border-subtle rounded-xl">暂无外部访问令牌</div>
-    <div v-else class="space-y-2">
-      <div v-for="t in tokens" :key="t.id" class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-subtle">
-        <div>
-          <div class="text-sm font-semibold">{{ t.name }}</div>
-          <div class="text-xs font-mono text-ink-muted">{{ t.prefix }}</div>
+      <div v-if="createdPlainToken" class="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-2">
+        <div class="text-xs font-semibold text-emerald-700 dark:text-emerald-300">新令牌仅显示这一次，请立即复制保存：</div>
+        <div class="flex items-center gap-2">
+          <code class="flex-1 min-w-0 text-xs font-mono break-all bg-surface px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800">{{ createdPlainToken }}</code>
+          <button class="shrink-0 h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold" @click="copyVal(createdPlainToken, '已复制新令牌')">复制</button>
         </div>
-        <button class="text-xs text-rose-500 font-semibold" @click="deleteToken(t.id)">吊销</button>
+      </div>
+      <div v-if="!tokens.length" class="py-5 text-center text-xs text-ink-muted border border-dashed border-subtle rounded-xl">暂无外部访问令牌</div>
+      <div v-else class="space-y-2">
+        <div v-for="t in tokens" :key="t.id" class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-subtle">
+          <div>
+            <div class="text-sm font-semibold">{{ t.name }}</div>
+            <div class="text-xs font-mono text-ink-muted">{{ t.prefix }}</div>
+          </div>
+          <button class="text-xs text-rose-500 font-semibold" @click="deleteToken(t.id)">吊销</button>
+        </div>
       </div>
     </div>
-    <div class="rounded-xl bg-subtle/60 border border-subtle p-3 space-y-2">
+    <div class="lg:col-span-5 rounded-xl bg-subtle/60 border border-subtle p-3.5 space-y-2">
       <div class="flex items-center justify-between text-xs font-semibold text-ink-secondary">
         <span>外部提交离线示例（curl / 快捷指令）</span>
         <button class="text-accent hover:underline" @click="copyVal(sampleCurl, '已复制 curl 示例')">复制示例</button>

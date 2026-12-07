@@ -212,6 +212,8 @@ defineExpose({ save, saving, refresh })
       </div>
     </section>
 
+    <!-- 2 & 3. 115 Cloud + NAS Local Paths Side-by-Side on Desktop -->
+    <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
     <!-- 2. 115 Cloud Default Directories -->
     <section class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
       <div class="px-4 py-3 bg-subtle/30 flex items-center justify-between gap-2">
@@ -229,8 +231,8 @@ defineExpose({ save, saving, refresh })
           <div class="text-[13px] font-medium text-ink">云根目录 CID</div>
           <div class="text-xs text-ink-muted mt-0.5">作为 115 扫描与一键初始化标准目录的根锚点</div>
         </div>
-        <div class="flex gap-2">
-          <input v-model="form.p115.cloud_root_cid" @input="form.p115.cloud_root_name = ''" placeholder="默认 0" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+        <div class="flex gap-2 w-full sm:w-auto">
+          <input v-model="form.p115.cloud_root_cid" @input="form.p115.cloud_root_name = ''" placeholder="默认 0" class="flex-1 sm:w-52 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
           <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pick115(f => { form.p115.cloud_root_cid = f.cid; form.p115.cloud_root_name = f.name })">选目录</button>
         </div>
       </div>
@@ -240,8 +242,8 @@ defineExpose({ save, saving, refresh })
           <div class="text-[13px] font-medium text-ink">默认离线下载目录 CID</div>
           <div class="text-xs text-ink-muted mt-0.5">离线导入页面与外部 API 提交磁力/电驴任务的默认落盘目录</div>
         </div>
-        <div class="flex gap-2">
-          <input v-model="form.p115.offline_cid" @input="form.p115.offline_name = ''" placeholder="推荐指向「离线下载」" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+        <div class="flex gap-2 w-full sm:w-auto">
+          <input v-model="form.p115.offline_cid" @input="form.p115.offline_name = ''" placeholder="推荐指向「离线下载」" class="flex-1 sm:w-52 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
           <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pick115(f => { form.p115.offline_cid = f.cid; form.p115.offline_name = f.name })">选目录</button>
         </div>
       </div>
@@ -251,8 +253,8 @@ defineExpose({ save, saving, refresh })
           <div class="text-[13px] font-medium text-ink">默认解压输出目录 CID</div>
           <div class="text-xs text-ink-muted mt-0.5">115 云解压与自动接力解压产物的默认落盘目录</div>
         </div>
-        <div class="flex gap-2">
-          <input v-model="form.unpack.extract_output_cid" @input="form.unpack.extract_output_name = ''" placeholder="留空则解压至源目录" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+        <div class="flex gap-2 w-full sm:w-auto">
+          <input v-model="form.unpack.extract_output_cid" @input="form.unpack.extract_output_name = ''" placeholder="留空则解压至源目录" class="flex-1 sm:w-52 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
           <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pick115(f => { form.unpack.extract_output_cid = f.cid; form.unpack.extract_output_name = f.name })">选目录</button>
         </div>
       </div>
@@ -262,8 +264,8 @@ defineExpose({ save, saving, refresh })
           <div class="text-[13px] font-medium text-ink">默认归档分类库根目录 CID</div>
           <div class="text-xs text-ink-muted mt-0.5">整理工作台将清洗分类后的媒体统一归档到此媒体库根目录</div>
         </div>
-        <div class="flex gap-2">
-          <input v-model="form.archive.default_output_root_cid" placeholder="选择最终归档分类库" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+        <div class="flex gap-2 w-full sm:w-auto">
+          <input v-model="form.archive.default_output_root_cid" placeholder="选择最终归档分类库" class="flex-1 sm:w-52 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
           <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pick115(f => { form.archive.default_output_root_cid = f.cid })">选目录</button>
         </div>
       </div>
@@ -296,8 +298,8 @@ defineExpose({ save, saving, refresh })
           <div class="text-[13px] font-medium text-ink">NAS 媒体总目录</div>
           <div class="text-xs text-ink-muted mt-0.5">容器内父级总目录（默认 /media），本地浏览与监控均限制在此范围内</div>
         </div>
-        <div class="flex gap-2">
-          <input v-model="form.local.media_root" placeholder="/media" class="w-48 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+        <div class="flex gap-2 w-full sm:w-auto">
+          <input v-model="form.local.media_root" placeholder="/media" class="flex-1 sm:w-52 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
           <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openLocalBrowser(form.local.media_root, p => form.local.media_root = p)">浏览</button>
         </div>
       </div>
@@ -307,8 +309,8 @@ defineExpose({ save, saving, refresh })
           <div class="text-[13px] font-medium text-ink">本地 7-Zip 暂存盘</div>
           <div class="text-xs text-ink-muted mt-0.5">流式拉取与本地解压的临时工作区（默认 /work），解压完成后自动清理</div>
         </div>
-        <div class="flex gap-2">
-          <input v-model="form.local.work_dir" placeholder="/work" class="w-48 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+        <div class="flex gap-2 w-full sm:w-auto">
+          <input v-model="form.local.work_dir" placeholder="/work" class="flex-1 sm:w-52 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
           <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openLocalBrowser(form.local.work_dir, p => form.local.work_dir = p)">浏览</button>
         </div>
       </div>
@@ -318,8 +320,8 @@ defineExpose({ save, saving, refresh })
           <div class="text-[13px] font-medium text-ink">本地解压输出目录（选填）</div>
           <div class="text-xs text-ink-muted mt-0.5">留空时优先落盘到 /media/解压输出，未挂载则回退至 /data/extracted</div>
         </div>
-        <div class="flex gap-2">
-          <input v-model="form.local.extract_output" placeholder="如 /media/解压输出" class="w-48 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+        <div class="flex gap-2 w-full sm:w-auto">
+          <input v-model="form.local.extract_output" placeholder="如 /media/解压输出" class="flex-1 sm:w-52 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
           <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openLocalBrowser(form.local.extract_output || form.local.media_root, p => form.local.extract_output = p)">浏览</button>
         </div>
       </div>
@@ -332,6 +334,8 @@ defineExpose({ save, saving, refresh })
         <input v-model.number="form.local.min_free_space_gb" type="number" min="1" max="1024" class="w-28 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </section>
+
+    </div>
 
     <!-- 4. Unified Monitored Sources (115 + Local) -->
     <section class="loom-card rounded-2xl overflow-hidden">
