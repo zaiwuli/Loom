@@ -1332,8 +1332,8 @@ onUnmounted(() => {
       </div>
 
       <!-- Full-Page Plugin Detail Sheet (macOS Grouped Settings Style) -->
-      <main v-if="activePlugin" class="flex-1 overflow-y-auto loom-scroll p-4 sm:p-6 bg-canvas/35 dark:bg-canvas/20">
-        <div class="max-w-4xl mx-auto space-y-5">
+      <main v-if="activePlugin" class="flex-1 overflow-y-auto loom-scroll p-4 sm:p-5 bg-canvas/35 dark:bg-canvas/20">
+        <div class="w-full space-y-4">
           <!-- Hero Identity Card -->
           <div class="loom-card rounded-2xl p-4 sm:p-5 flex items-start sm:items-center justify-between gap-4 flex-wrap">
             <div class="flex items-center gap-3.5 min-w-0">
@@ -1361,29 +1361,29 @@ onUnmounted(() => {
           </div>
 
           <!-- 115 Connection -->
-          <div v-if="activePlugin.id === 'cloud115'" class="space-y-4">
-            <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-              <div class="p-4 space-y-2">
-                <div class="flex items-center justify-between text-xs">
-                  <span class="font-semibold text-ink">115 Cookie（AES-256-GCM 加密保存）</span>
-                  <span v-if="p115Form.has_cookie" class="text-emerald-600 dark:text-emerald-400 font-medium">已保存</span>
-                </div>
-                <textarea v-model="p115Form.cookie" rows="3" :placeholder="p115Form.has_cookie ? '已加密保存（留空保持不变，粘贴新 Cookie 则覆盖）' : '粘贴 UID=...; CID=...; SEID=...'" class="w-full p-3 rounded-xl font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"></textarea>
+          <div v-if="activePlugin.id === 'cloud115'" class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            <div class="loom-card rounded-2xl p-4 space-y-2.5">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-semibold text-ink">115 Cookie（AES-256-GCM 加密保存）</span>
+                <span v-if="p115Form.has_cookie" class="text-emerald-600 dark:text-emerald-400 font-medium">已保存</span>
               </div>
+              <textarea v-model="p115Form.cookie" rows="4" :placeholder="p115Form.has_cookie ? '已加密保存（留空保持不变，粘贴新 Cookie 则覆盖）' : '粘贴 UID=...; CID=...; SEID=...'" class="w-full p-3 rounded-xl font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"></textarea>
+            </div>
+            <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
                   <div class="text-[13px] font-medium text-ink">云根目录 CID</div>
                   <div class="text-xs text-ink-muted mt-0.5">作为离线下载、扫描与目录初始化的默认根锚点</div>
                 </div>
-                <div class="flex gap-2">
-                  <input v-model="p115Form.cloud_root_cid" placeholder="默认 0" class="w-40 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-                  <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openPicker(f => p115Form.cloud_root_cid = f.cid)">选目录</button>
+                <div class="flex gap-2 w-full sm:w-auto">
+                  <input v-model="p115Form.cloud_root_cid" placeholder="默认 0" class="flex-1 sm:w-52 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                  <button class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openPicker(f => p115Form.cloud_root_cid = f.cid)">选目录</button>
                 </div>
               </div>
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
                   <div class="text-[13px] font-medium text-ink">一键初始化标准云目录</div>
-                  <div class="text-xs text-ink-muted mt-0.5">在根目录下自动创建「离线下载 / 解压输出 / 归档区（含原包留存、异常待查、历史归档）」</div>
+                  <div class="text-xs text-ink-muted mt-0.5">在根目录下自动创建「离线下载 / 解压输出 / 归档区（含原包留存）」</div>
                 </div>
                 <button :disabled="initDirsBusy" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent/10 text-accent dark:text-blue-300 ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-white text-xs font-semibold transition disabled:opacity-50" @click="initCloudDirs">
                   {{ initDirsBusy ? '创建中...' : '一键创建标准目录' }}
@@ -1407,57 +1407,61 @@ onUnmounted(() => {
           />
 
           <!-- Unpack Policy (Ark-aligned Extraction Only) -->
-          <div v-else-if="activePlugin.id === 'unpack'" class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div>
-                <div class="text-[13px] font-medium text-ink">默认解压输出目录 CID</div>
-                <div class="text-xs text-ink-muted mt-0.5">云解压与本地解压产物统一落地到此目录（推荐指向「解压输出」）</div>
+          <div v-else-if="activePlugin.id === 'unpack'" class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+              <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <div class="text-[13px] font-medium text-ink">默认解压输出目录 CID</div>
+                  <div class="text-xs text-ink-muted mt-0.5">云解压与本地解压产物统一落地到此目录（推荐指向「解压输出」）</div>
+                </div>
+                <div class="flex gap-2 w-full sm:w-auto">
+                  <input v-model="unpackForm.extract_output_cid" placeholder="留空则解压至源目录" class="flex-1 sm:w-52 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                  <button class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openPicker(f => unpackForm.extract_output_cid = f.cid)">选目录</button>
+                </div>
               </div>
-              <div class="flex gap-2">
-                <input v-model="unpackForm.extract_output_cid" placeholder="留空则解压至源目录" class="w-44 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-                <button class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openPicker(f => unpackForm.extract_output_cid = f.cid)">选目录</button>
+              <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <div class="text-[13px] font-medium text-ink">解压成功后原压缩包处理</div>
+                  <div class="text-xs text-ink-muted mt-0.5">云端与本地解压统一复用此策略（默认移入原包留存）</div>
+                </div>
+                <select v-model="unpackForm.original_action" class="h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
+                  <option value="archive">移入归档区/原包留存（推荐）</option>
+                  <option value="keep">保留在原目录不动</option>
+                  <option value="delete">解压成功后直接删除原包</option>
+                </select>
+              </div>
+              <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <div class="text-[13px] font-medium text-ink">本地 7-Zip 流式兜底与临时缓存</div>
+                  <div class="text-xs text-ink-muted mt-0.5">7-Zip 状态：{{ cacheStatus.sevenzip_available ? '已就绪' : '未检测到' }} · 当前临时缓存 {{ cacheStatus.cache_mb || '0.0' }} MB（解压完自动清理）</div>
+                </div>
+                <button :disabled="cacheClearing" class="shrink-0 h-9 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold transition disabled:opacity-50" @click="clearLocalCache">
+                  {{ cacheClearing ? '清理中...' : '清理残留缓存' }}
+                </button>
               </div>
             </div>
-            <div class="px-4 py-3.5 flex items-center justify-between gap-4">
-              <div>
-                <div class="text-[13px] font-medium text-ink">离线完成后自动接力云解压</div>
-                <div class="text-xs text-ink-muted mt-0.5">默认开启，115 离线任务完成后自动扫描落盘目录并提交压缩包云解压</div>
+            <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+              <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div class="text-[13px] font-medium text-ink">离线完成后自动接力云解压</div>
+                  <div class="text-xs text-ink-muted mt-0.5">默认开启，115 离线任务完成后自动扫描落盘目录并提交压缩包云解压</div>
+                </div>
+                <ToggleSwitch v-model="unpackForm.auto_extract_offline" />
               </div>
-              <ToggleSwitch v-model="unpackForm.auto_extract_offline" />
-            </div>
-            <div class="px-4 py-3.5 flex items-center justify-between gap-4">
-              <div>
-                <div class="text-[13px] font-medium text-ink">按当天日期创建子目录（YYYY-MM-DD）</div>
-                <div class="text-xs text-ink-muted mt-0.5">默认开启，解压产物落盘到「解压输出/YYYY-MM-DD/」，便于后续整理与日期折叠</div>
+              <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div class="text-[13px] font-medium text-ink">按当天日期创建子目录（YYYY-MM-DD）</div>
+                  <div class="text-xs text-ink-muted mt-0.5">默认开启，解压产物落盘到「解压输出/YYYY-MM-DD/」，便于后续整理与日期折叠</div>
+                </div>
+                <ToggleSwitch v-model="unpackForm.output_date_dir" />
               </div>
-              <ToggleSwitch v-model="unpackForm.output_date_dir" />
-            </div>
-            <div class="px-4 py-3.5 flex items-center justify-between gap-4">
-              <div>
-                <div class="text-[13px] font-medium text-ink">拍平单层冗余外壳目录</div>
-                <div class="text-xs text-ink-muted mt-0.5">避免解压后出现「同名文件夹套同名文件夹」的多余嵌套</div>
+              <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div class="text-[13px] font-medium text-ink">拍平单层冗余外壳目录</div>
+                  <div class="text-xs text-ink-muted mt-0.5">避免解压后出现「同名文件夹套同名文件夹」的多余嵌套</div>
+                </div>
+                <ToggleSwitch v-model="unpackForm.squash_root" />
               </div>
-              <ToggleSwitch v-model="unpackForm.squash_root" />
-            </div>
-            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div>
-                <div class="text-[13px] font-medium text-ink">解压成功后原压缩包处理</div>
-                <div class="text-xs text-ink-muted mt-0.5">默认移入「归档区/原包留存/YYYY-MM-DD」，确保安全可回溯</div>
-              </div>
-              <select v-model="unpackForm.original_action" class="h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
-                <option value="archive">移入归档区/原包留存（推荐）</option>
-                <option value="keep">保留在原目录不动</option>
-                <option value="delete">解压成功后直接删除原包</option>
-              </select>
-            </div>
-            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div>
-                <div class="text-[13px] font-medium text-ink">本地 7-Zip 流式兜底与临时缓存</div>
-                <div class="text-xs text-ink-muted mt-0.5">7-Zip 状态：{{ cacheStatus.sevenzip_available ? '已就绪' : '未检测到' }} · 当前临时缓存 {{ cacheStatus.cache_mb || '0.0' }} MB（解压完自动清理）</div>
-              </div>
-              <button :disabled="cacheClearing" class="shrink-0 h-9 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold transition disabled:opacity-50" @click="clearLocalCache">
-                {{ cacheClearing ? '清理中...' : '清理残留缓存' }}
-              </button>
             </div>
           </div>
 
@@ -1468,7 +1472,7 @@ onUnmounted(() => {
           </div>
 
           <!-- OCR Sidecar -->
-          <div v-else-if="activePlugin.id === 'ocr'" class="space-y-4">
+          <div v-else-if="activePlugin.id === 'ocr'" class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
             <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
               <div class="px-4 py-3.5 flex items-center justify-between gap-4">
                 <div>
@@ -1530,7 +1534,7 @@ onUnmounted(() => {
                     </div>
                   </div>
                   <div class="flex items-center gap-2 shrink-0">
-                    <input v-model="c.target_path" placeholder="目标子目录" class="flex-1 sm:w-48 h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                    <input v-model="c.target_path" placeholder="目标子目录" class="flex-1 sm:w-56 lg:w-72 h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
                     <button
                       class="h-9 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary"
                       @click="expandedCategoryId = expandedCategoryId === c.id ? '' : c.id"
@@ -1598,7 +1602,7 @@ onUnmounted(() => {
                       <div v-if="!(c.sub_rules && c.sub_rules.length)" class="text-[11px] text-ink-muted px-3 py-2 rounded-lg bg-subtle/40">暂无二级子目录规则；直接填上面的「匹配关键词」或点右上角添加子目录。</div>
                       <div v-else class="space-y-2">
                         <div v-for="(sr, sIdx) in c.sub_rules" :key="sIdx" class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                          <input v-model="sr.folder" placeholder="子目录名（如：动漫）" class="sm:w-44 h-8 px-2.5 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                          <input v-model="sr.folder" placeholder="子目录名（如：动漫）" class="sm:w-56 h-8 px-2.5 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
                           <input
                             :value="joinTagList(sr.keywords)"
                             placeholder="命中关键词，逗号分隔（如：番剧, 动画, OVA）"
