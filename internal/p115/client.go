@@ -283,6 +283,7 @@ type Client struct {
 	lifeAPIBase string
 
 	reqMu       sync.Mutex
+	writeMu     sync.Mutex // strict single-flight lock for mutating 115 writes
 	nextReqAt   time.Time
 	minInterval time.Duration
 
@@ -310,7 +311,7 @@ func NewClient(cookie string, gov *Governor) (*Client, error) {
 		return nil, errors.New("COOKIE_REQUIRED")
 	}
 	if gov == nil {
-		gov = NewGovernor(2400)
+		gov = NewGovernor(0)
 	}
 	return &Client{
 		cookie:    cookie,
@@ -362,6 +363,10 @@ func (c *Client) doJSON(ctx context.Context, method, rawURL string, form url.Val
 }
 
 func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, form url.Values, mutation bool) (map[string]any, []*http.Cookie, error) {
+	if mutation {
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
+	}
 	if err := c.gov.Before(time.Now()); err != nil {
 		return nil, nil, err
 	}

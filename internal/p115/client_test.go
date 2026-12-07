@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -311,5 +313,43 @@ func TestClientNatsortCacheAndInlineBreadcrumbs(t *testing.T) {
 	}
 	if webCalls != 1 || natsortCalls != 2 {
 		t.Fatalf("expected webCalls=1 natsortCalls=2 (cached natsort), got web=%d natsort=%d", webCalls, natsortCalls)
+	}
+}
+
+func TestClientWritesAreStrictlySingleFlight(t *testing.T) {
+	var inFlight int32
+	var maxOverlap int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := atomic.AddInt32(&inFlight, 1)
+		if cur > atomic.LoadInt32(&maxOverlap) {
+			atomic.StoreInt32(&maxOverlap, cur)
+		}
+		time.Sleep(40 * time.Millisecond)
+		atomic.AddInt32(&inFlight, -1)
+		_, _ = w.Write([]byte(`{"state":true}`))
+	}))
+	defer ts.Close()
+
+	c, err := NewClient("UID=12345_A1_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.gov.hourlyLimit != 600 {
+		t.Fatalf("expected default governor hourlyLimit=600, got %d", c.gov.hourlyLimit)
+	}
+	c.webAPIBase = ts.URL
+	c.minInterval = 0
+
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = c.BatchRename(t.Context(), "0", map[string]string{"1": "a.mp4"})
+		}()
+	}
+	wg.Wait()
+	if atomic.LoadInt32(&maxOverlap) > 1 {
+		t.Fatalf("expected strictly single-flight writes (maxOverlap=1), got %d", maxOverlap)
 	}
 }
