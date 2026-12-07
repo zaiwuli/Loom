@@ -1306,10 +1306,10 @@ onUnmounted(() => {
     <!-- Desktop Sidebar (Seamless Canvas + Sapphire Accent Pill) -->
     <aside class="hidden md:flex flex-col w-56 shrink-0 bg-canvas px-3.5 py-4 gap-4 sticky top-0 h-[100dvh] select-none">
       <div class="flex items-center gap-2.5 px-2 py-1">
-        <img v-if="!iconMissing" :src="'/icon-192.png'" alt="Loom" class="w-8 h-8 rounded-xl shadow-sm object-cover shrink-0" @error="iconMissing = true" />
-        <div v-else class="w-7 h-7 rounded-lg bg-accent text-accent-fg text-xs font-bold flex items-center justify-center  shrink-0">L</div>
+        <img v-if="!iconMissing" :src="'/icon-192.png'" alt="织机" class="w-8 h-8 rounded-xl shadow-sm object-cover shrink-0" @error="iconMissing = true" />
+        <div v-else class="w-7 h-7 rounded-lg bg-accent text-accent-fg text-xs font-bold flex items-center justify-center  shrink-0">织</div>
         <div class="flex items-baseline gap-1.5 min-w-0">
-          <span class="font-bold text-base tracking-tight text-ink">Loom</span>
+          <span class="font-bold text-base tracking-tight text-ink">织机</span>
           <span class="text-[11px] font-mono num-tabular text-ink-muted">{{ health.version }}</span>
         </div>
       </div>
@@ -2375,7 +2375,7 @@ onUnmounted(() => {
           <button class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmClearTasksOpen = false">关闭</button>
         </div>
         <div class="p-6">
-          <p class="text-sm text-ink-secondary leading-relaxed">仅清空 Loom 本地的任务列表记录，不会删除 115 网盘或 NAS 本地硬盘中的任何文件。</p>
+          <p class="text-sm text-ink-secondary leading-relaxed">仅清空织机本地的任务列表记录，不会删除 115 网盘或 NAS 本地硬盘中的任何文件。</p>
         </div>
         <div class="px-6 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
           <button class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmClearTasksOpen = false">取消</button>
