@@ -391,7 +391,7 @@ const filteredTasks = computed(() => {
   const q = taskQuery.value.trim().toLowerCase()
   return tasks.value.filter((t) => {
     if (taskKindFilter.value === 'extract' && t.kind !== 'extract') return false
-    if (taskKindFilter.value === 'offline' && t.kind === 'extract') return false
+    if (taskKindFilter.value === 'offline' && (t.kind === 'extract' || t.kind === 'archive')) return false
     if (taskStatFilter.value === 'active' && t.status !== 'running' && t.status !== 'queued') return false
     if (taskStatFilter.value === 'attention' && t.status !== 'paused') return false
     if (taskStatFilter.value === 'failed' && t.status !== 'failed') return false
@@ -776,35 +776,49 @@ function jumpToWorkbench(targetCid) {
   scanWorkbench()
 }
 
+function isValidCloudCID(cid) {
+  return /^[1-9]\d*$/.test(String(cid || '').trim())
+}
+
 async function organizeTaskFolder(t) {
   const cid = String(t?.target_cid || '').trim()
-  if (!cid || organizingTaskIds.value[t.id]) return
+  if (!isValidCloudCID(cid) || organizingTaskIds.value[t.id]) return
   organizingTaskIds.value = { ...organizingTaskIds.value, [t.id]: true }
   try {
     const scanRes = await api('/api/v1/workbench/scan', { method: 'POST', body: { cid }, timeoutMs: 60000 })
-    const items = (scanRes.items || []).filter((it) => it.selected && it.fid)
+    const allSelected = (scanRes.items || []).filter((it) => it.selected && it.fid)
+    const items = allSelected.filter((it) => it.action_type !== 'trash')
+    const skippedTrash = allSelected.length - items.length
     if (!items.length) {
-      showToast('该目录暂无需要整理的待处理文件')
+      showToast(skippedTrash > 0 ? `该目录仅含 ${skippedTrash} 项待清理垃圾文件，请到「整理工作台」确认删除` : '该目录暂无需要整理的待处理文件')
       return
     }
-    const execRes = await api('/api/v1/workbench/execute', {
-      method: 'POST',
-      body: {
-        source_cid: cid,
-        output_cid: wbOutputCid.value || rules.value?.default_output_root_cid || '',
-        canary: false,
-        confirm_trash: false,
-        items
-      },
-      timeoutMs: 120000
-    })
-    const okCnt = execRes.succeeded || 0
-    const failCnt = execRes.failed || 0
-    if (failCnt > 0) {
-      showToast(`目录整理部分完成：成功 ${okCnt} 项，失败 ${failCnt} 项`)
-    } else {
-      showToast(`已直接整理该目录：共归档 ${okCnt} 项`)
+    const outCid = wbOutputCid.value || rules.value?.default_output_root_cid || ''
+    let okCnt = 0
+    let failCnt = 0
+    for (let i = 0; i < items.length; i += 50) {
+      const chunk = items.slice(i, i + 50)
+      const execRes = await api('/api/v1/workbench/execute', {
+        method: 'POST',
+        body: {
+          source_cid: cid,
+          output_cid: outCid,
+          canary: false,
+          confirm_trash: false,
+          items: chunk
+        },
+        timeoutMs: 120000
+      })
+      okCnt += execRes.succeeded || 0
+      failCnt += execRes.failed || 0
     }
+    const trashHint = skippedTrash > 0 ? `（另有 ${skippedTrash} 项垃圾文件未自动删除，可在工作台确认）` : ''
+    if (failCnt > 0) {
+      showToast(`目录整理部分完成：成功 ${okCnt} 项，失败 ${failCnt} 项${trashHint}`)
+    } else {
+      showToast(`已直接整理该目录：共归档 ${okCnt} 项${trashHint}`)
+    }
+    if (detailTask.value?.id === t.id) detailTask.value = null
     await refreshTasks()
   } catch (e) {
     showToast(e.message || '目录整理失败')
@@ -1363,6 +1377,7 @@ function onKeydown(e) {
     if (gitModalOpen.value) { gitModalOpen.value = false; return }
     if (confirmClearTasksOpen.value) { confirmClearTasksOpen.value = false; return }
     if (undoModalOpen.value) { undoModalOpen.value = false; return }
+    if (detailTask.value) { detailTask.value = null; return }
     if (confirmExecOpen.value) { confirmExecOpen.value = false; return }
     if (activePlugin.value && !pickerOpen.value) closePlugin()
   }
@@ -2029,7 +2044,7 @@ onUnmounted(() => {
 
                     <div class="flex items-center justify-end gap-1.5">
                       <button class="h-7 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink transition" @click="detailTask = t">详情</button>
-                      <button v-if="t.status === 'done' && t.target_cid" :disabled="!!organizingTaskIds[t.id]" class="h-7 px-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-semibold transition disabled:opacity-45" @click="organizeTaskFolder(t)">{{ organizingTaskIds[t.id] ? '整理中' : '整理' }}</button>
+                      <button v-if="t.status === 'done' && isValidCloudCID(t.target_cid)" :disabled="!!organizingTaskIds[t.id]" class="h-7 px-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-semibold transition disabled:opacity-45" @click="organizeTaskFolder(t)">{{ organizingTaskIds[t.id] ? '整理中' : '整理' }}</button>
                       <button v-else-if="t.status === 'paused' || t.status === 'failed'" :disabled="!!busyTaskIds[t.id]" class="h-7 px-2.5 rounded-lg border border-accent/25 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-45" @click="resumeTask(t.id)">续跑</button>
                       <button v-else-if="t.status === 'running' || t.status === 'queued'" :disabled="!!busyTaskIds[t.id]" class="h-7 px-2.5 rounded-lg border border-subtle bg-surface text-ink-secondary hover:text-rose-600 hover:border-rose-500/30 hover:bg-rose-500/10 text-xs font-medium transition disabled:opacity-45" @click="cancelTask(t.id)">取消</button>
                     </div>
@@ -2301,6 +2316,7 @@ onUnmounted(() => {
             </template>
 
             <!-- Filtered Flat Grid -->
+            <div v-else-if="!readyPlugins.length" class="loom-card rounded-2xl py-14 text-center text-sm text-ink-muted">暂无匹配的插件</div>
             <div v-else class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               <button v-for="p in readyPlugins" :key="p.id" type="button"
                       class="group loom-card loom-card-hover text-left rounded-2xl p-4 flex flex-col justify-between gap-3.5 transition-all duration-150 hover:border-accent/40 active:scale-[0.99]"
@@ -2449,9 +2465,9 @@ onUnmounted(() => {
             <div class="p-3 rounded-xl bg-subtle/50 border border-subtle font-mono text-xs text-ink-secondary break-all">{{ detailTask.source_uri }}</div>
           </div>
         </div>
-        <div class="px-5 py-3.5 border-t border-subtle bg-subtle/35 flex items-center justify-end gap-2">
+        <div class="px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex items-center justify-end gap-2">
           <button v-if="detailTask.target_cid" class="h-9 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="jumpToWorkbench(detailTask.target_cid); detailTask = null">在工作台预览</button>
-          <button v-if="detailTask.status === 'done' && detailTask.target_cid" :disabled="!!organizingTaskIds[detailTask.id]" class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-45" @click="organizeTaskFolder(detailTask)">{{ organizingTaskIds[detailTask.id] ? '整理中...' : '直接整理该目录' }}</button>
+          <button v-if="detailTask.status === 'done' && isValidCloudCID(detailTask.target_cid)" :disabled="!!organizingTaskIds[detailTask.id]" class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-45" @click="organizeTaskFolder(detailTask)">{{ organizingTaskIds[detailTask.id] ? '整理中...' : '直接整理该目录' }}</button>
           <button v-else-if="detailTask.status === 'paused' || detailTask.status === 'failed'" :disabled="!!busyTaskIds[detailTask.id]" class="h-9 px-4 rounded-xl bg-accent text-accent-fg text-xs font-semibold disabled:opacity-45" @click="resumeTask(detailTask.id); detailTask = null">续跑任务</button>
         </div>
       </div>
