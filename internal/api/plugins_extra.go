@@ -291,7 +291,7 @@ func (s *Server) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
 	hc := buildProxyHTTPClient(cfg.ProxyURL, 12*time.Second)
 	resp, err := hc.Post(endpoint, "application/json", bytes.NewReader(payload))
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "连接 Telegram 失败：" + err.Error()})
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "连接 Telegram 失败：" + scrubTelegramToken(err.Error(), token)})
 		return
 	}
 	defer resp.Body.Close()
@@ -375,7 +375,7 @@ func (s *Server) handlePutWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
-	cfg, _ := s.loadWebhookConfig(r.Context())
+	cfg, secret := s.loadWebhookConfig(r.Context())
 	if cfg.URL == "" {
 		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先填写并保存回调 URL"})
 		return
@@ -389,8 +389,17 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 	default:
 		body, _ = json.Marshal(map[string]any{"title": "Loom 通知测试", "body": "Webhook 回调连接正常", "source": "Loom"})
 	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, cfg.URL, bytes.NewReader(body))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "构造 Webhook 请求失败：" + err.Error()})
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if secret != "" {
+		req.Header.Set("X-Webhook-Secret", secret)
+	}
 	hc := &http.Client{Timeout: 12 * time.Second}
-	resp, err := hc.Post(cfg.URL, "application/json", bytes.NewReader(body))
+	resp, err := hc.Do(req)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "请求 Webhook 失败：" + err.Error()})
 		return
@@ -515,7 +524,7 @@ func (s *Server) notifyEvent(ctx context.Context, category, title, text string) 
 				}
 			}
 			if lastErr != nil {
-				s.store.AppendLog(context.Background(), "notify", "warn", "Telegram 通知发送失败（已重试）："+lastErr.Error())
+				s.store.AppendLog(context.Background(), "notify", "warn", "Telegram 通知发送失败（已重试）："+scrubTelegramToken(lastErr.Error(), tgToken))
 			}
 		}
 
@@ -551,6 +560,14 @@ func (s *Server) notifyEvent(ctx context.Context, category, title, text string) 
 			}
 		}
 	}()
+}
+
+func scrubTelegramToken(msg, token string) string {
+	if token != "" {
+		msg = strings.ReplaceAll(msg, token, "<redacted>")
+		msg = strings.ReplaceAll(msg, url.PathEscape(token), "<redacted>")
+	}
+	return msg
 }
 
 func telegramSendEndpoint(apiBase, token string) string {
