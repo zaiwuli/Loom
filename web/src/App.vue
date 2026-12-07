@@ -46,8 +46,10 @@ const ocrPingStatus = ref('')
 const previewInput = ref('')
 const previewOutput = ref('')
 const logs = ref([])
-const logLevelFilter = ref('all')
+const logLevelFilter = ref('all') // all | archive | bark | extract_offline | warn_err
 const logQuery = ref('')
+const detailTask = ref(null)
+const organizingTaskIds = ref({})
 const tasks = ref([])
 const magnetText = ref('')
 const magnetTargetCid = ref('')
@@ -327,14 +329,52 @@ const readyPlugins = computed(() => {
 
 const upcomingPlugins = computed(() => plugins.value.filter((p) => !p.ready))
 
+const LOG_TOPIC_LABELS = {
+  bark: 'Bark 联动',
+  archive: '目录整理',
+  workbench: '目录整理',
+  folding: '日期折叠',
+  extract: '解压任务',
+  local: '本地解压',
+  offline: '离线任务',
+  tasks: '任务调度',
+  p115: '115 网盘',
+  settings: '系统设置',
+  plugins: '插件配置'
+}
+
+function logTopicLabel(topic) {
+  return LOG_TOPIC_LABELS[String(topic || '').toLowerCase()] || topic || '系统事件'
+}
+
+function logTopicBadgeClass(topic) {
+  const t = String(topic || '').toLowerCase()
+  if (t === 'bark') return 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+  if (t === 'archive' || t === 'workbench' || t === 'folding') return 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
+  if (t === 'extract' || t === 'local') return 'bg-violet-500/10 text-violet-700 dark:text-violet-300'
+  if (t === 'offline' || t === 'tasks') return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+  return 'bg-subtle text-ink-secondary'
+}
+
 const filteredLogs = computed(() => {
   const q = logQuery.value.trim().toLowerCase()
+  const f = logLevelFilter.value
   return logs.value.filter((l) => {
-    if (logLevelFilter.value === 'warn_err' && l.level !== 'error' && l.level !== 'warn') return false
+    const topic = String(l.topic || '').toLowerCase()
+    if (f === 'warn_err' && l.level !== 'error' && l.level !== 'warn') return false
+    if (f === 'archive' && !['archive', 'workbench', 'folding'].includes(topic)) return false
+    if (f === 'bark' && topic !== 'bark') return false
+    if (f === 'extract_offline' && !['extract', 'local', 'offline', 'tasks', 'p115'].includes(topic)) return false
     if (!q) return true
-    return (l.message || '').toLowerCase().includes(q) || (l.topic || '').toLowerCase().includes(q)
+    return (l.message || '').toLowerCase().includes(q) || topic.includes(q)
   })
 })
+
+const readyPluginsCount = computed(() => plugins.value.filter((p) => p.ready).length)
+function pluginCategoryCount(cat) {
+  if (cat === 'all') return readyPluginsCount.value
+  return plugins.value.filter((p) => p.ready && p.category === cat).length
+}
 
 const taskStats = computed(() => {
   let active = 0, attention = 0, failed = 0, completed = 0
@@ -734,6 +774,63 @@ function jumpToWorkbench(targetCid) {
   wbScanName.value = ''
   switchTab('workbench')
   scanWorkbench()
+}
+
+async function organizeTaskFolder(t) {
+  const cid = String(t?.target_cid || '').trim()
+  if (!cid || organizingTaskIds.value[t.id]) return
+  organizingTaskIds.value = { ...organizingTaskIds.value, [t.id]: true }
+  try {
+    const scanRes = await api('/api/v1/workbench/scan', { method: 'POST', body: { cid }, timeoutMs: 60000 })
+    const items = (scanRes.items || []).filter((it) => it.selected && it.fid)
+    if (!items.length) {
+      showToast('该目录暂无需要整理的待处理文件')
+      return
+    }
+    const execRes = await api('/api/v1/workbench/execute', {
+      method: 'POST',
+      body: {
+        source_cid: cid,
+        output_cid: wbOutputCid.value || rules.value?.default_output_root_cid || '',
+        canary: false,
+        confirm_trash: false,
+        items
+      },
+      timeoutMs: 120000
+    })
+    const okCnt = execRes.succeeded || 0
+    const failCnt = execRes.failed || 0
+    if (failCnt > 0) {
+      showToast(`目录整理部分完成：成功 ${okCnt} 项，失败 ${failCnt} 项`)
+    } else {
+      showToast(`已直接整理该目录：共归档 ${okCnt} 项`)
+    }
+    await refreshTasks()
+  } catch (e) {
+    showToast(e.message || '目录整理失败')
+  } finally {
+    const next = { ...organizingTaskIds.value }
+    delete next[t.id]
+    organizingTaskIds.value = next
+  }
+}
+
+const TASK_STAGE_LABELS = {
+  offline_submit: '离线提交',
+  offline_poll: '离线下载中',
+  extract: '压缩包解压',
+  archive: '归档整理',
+  done: '流程完成'
+}
+
+function taskKindLabel(t) {
+  if (t?.kind === 'extract') return '解压任务'
+  if (t?.kind === 'archive') return '整理任务'
+  return '离线任务'
+}
+
+function taskStageLabel(t) {
+  return TASK_STAGE_LABELS[t?.stage] || t?.stage || '--'
 }
 
 async function scanWorkbench() {
@@ -1315,25 +1412,44 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <nav class="space-y-0.5 flex-1">
-        <button v-for="item in [
-          { id: 'tasks', label: '任务中心', icon: 'tasks' },
-          { id: 'import', label: '离线导入', icon: 'import' },
-          { id: 'extract', label: '解压中心', icon: 'box' },
-          { id: 'workbench', label: '整理工作台', icon: 'workbench' },
-          { id: 'plugins', label: '插件中心', icon: 'plugins' },
-          { id: 'logs', label: '运行日志', icon: 'logs' }
-        ]" :key="item.id"
-          class="group relative w-full h-11 flex items-center gap-3 px-3 rounded-xl text-[15px] transition-colors"
-          :class="tab === item.id && !activePlugin
-            ? 'bg-accent/12 text-accent font-semibold ring-1 ring-inset ring-accent/20'
-            : 'text-ink-secondary hover:bg-subtle hover:text-ink'"
-          @click="switchTab(item.id)">
-          <span v-if="tab === item.id && !activePlugin" class="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-accent"></span>
-          <PluginIcon :icon="item.icon" class="w-[18px] h-[18px] shrink-0" :class="tab === item.id && !activePlugin ? 'text-accent' : 'text-ink-muted group-hover:text-ink-secondary'" />
-          <span class="flex-1 text-left truncate">{{ item.label }}</span>
-          <span v-if="item.id === 'tasks' && taskStats.active > 0" class="px-1.5 py-0.5 rounded-md text-xs font-mono num-tabular bg-accent/15 text-accent">{{ taskStats.active }}</span>
-        </button>
+      <nav class="space-y-4 flex-1 overflow-y-auto loom-scroll">
+        <div v-for="grp in [
+          {
+            title: '工作台',
+            items: [
+              { id: 'tasks', label: '任务中心', icon: 'tasks', badge: tasks.length },
+              { id: 'import', label: '离线导入', icon: 'import' },
+              { id: 'extract', label: '解压中心', icon: 'box' },
+              { id: 'workbench', label: '整理工作台', icon: 'workbench' }
+            ]
+          },
+          {
+            title: '配置中心',
+            items: [
+              { id: 'plugins', label: '插件中心', icon: 'plugins', badge: readyPluginsCount }
+            ]
+          },
+          {
+            title: '系统',
+            items: [
+              { id: 'logs', label: '运行日志', icon: 'logs' }
+            ]
+          }
+        ]" :key="grp.title" class="space-y-1">
+          <div class="px-3 pb-1 text-xs font-medium text-ink-muted">{{ grp.title }}</div>
+          <button v-for="item in grp.items" :key="item.id"
+            class="group w-full h-11 flex items-center gap-3 px-3 rounded-xl text-[15px] transition-all"
+            :class="tab === item.id && !activePlugin
+              ? 'bg-accent text-accent-fg font-semibold shadow-sm shadow-accent/25'
+              : 'text-ink-secondary hover:bg-subtle hover:text-ink'"
+            @click="switchTab(item.id)">
+            <PluginIcon :icon="item.icon" class="w-[18px] h-[18px] shrink-0" :class="tab === item.id && !activePlugin ? 'text-accent-fg' : 'text-ink-muted group-hover:text-ink-secondary'" />
+            <span class="flex-1 text-left truncate">{{ item.label }}</span>
+            <span v-if="item.badge > 0"
+                  class="px-2 py-0.5 rounded-full text-xs font-mono num-tabular"
+                  :class="tab === item.id && !activePlugin ? 'bg-white/20 text-white' : 'bg-subtle text-ink-muted'">{{ item.badge }}</span>
+          </button>
+        </div>
       </nav>
 
       <div class="px-2.5 py-2 flex items-center justify-between text-xs text-ink-muted">
@@ -1787,83 +1903,109 @@ onUnmounted(() => {
 
       <!-- Main Tab Views (Full Width) -->
       <main v-else class="flex-1 overflow-y-auto loom-scroll p-4 sm:p-5 bg-canvas/35 dark:bg-canvas/20">
-        <!-- 1. Ark-Style Razor-Aligned Task Center -->
+        <!-- 1. Ark-Style Task Center -->
         <template v-if="tab === 'tasks'">
-          <div class="space-y-3.5">
+          <div class="space-y-4">
             <div class="flex items-center justify-between gap-2 flex-wrap">
-              <div class="flex items-center gap-1.5 flex-wrap">
-                <button v-for="p in [
-                  { k: '', label: '全部', val: tasks.length, dot: '' },
-                  { k: 'active', label: '进行中', val: taskStats.active, dot: 'bg-blue-500' },
-                  { k: 'attention', label: '待处理', val: taskStats.attention, dot: 'bg-amber-500' },
-                  { k: 'failed', label: '失败', val: taskStats.failed, dot: 'bg-rose-500' },
-                  { k: 'completed', label: '已完成', val: taskStats.completed, dot: 'bg-emerald-500' }
-                ]" :key="p.k"
-                  class="h-8 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border transition"
-                  :class="taskStatFilter === p.k ? 'bg-accent/10 dark:bg-blue-500/15 border-accent/35 text-accent font-semibold' : 'border-transparent text-ink-secondary hover:bg-subtle'"
-                  @click="taskStatFilter = p.k; taskPage = 1">
-                  <span v-if="p.dot" class="w-1.5 h-1.5 rounded-full" :class="p.dot"></span>
-                  <span>{{ p.label }}</span>
-                  <span class="font-mono num-tabular text-xs text-ink-muted">{{ p.val }}</span>
-                </button>
-              </div>
-              <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle gap-0.5 text-xs">
-                <button v-for="k in [{ v: '', l: '全部' }, { v: 'offline', l: '离线' }, { v: 'extract', l: '解压' }]" :key="k.v"
-                  class="h-7 px-2.5 rounded-md font-medium transition"
-                  :class="taskKindFilter === k.v ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
+              <div class="inline-flex p-1 rounded-xl bg-subtle border border-subtle gap-1 text-xs">
+                <button v-for="k in [{ v: '', l: '全部任务' }, { v: 'extract', l: '解压任务' }, { v: 'offline', l: '离线任务' }]" :key="k.v"
+                  class="h-8 px-3.5 rounded-lg font-medium transition"
+                  :class="taskKindFilter === k.v ? 'bg-surface text-accent shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
                   @click="taskKindFilter = k.v; taskPage = 1">{{ k.l }}</button>
+              </div>
+              <div class="flex items-center gap-2">
+                <button class="h-8 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink transition" @click="switchTab('extract')">去解压中心</button>
+                <button class="h-8 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink transition" @click="switchTab('workbench')">整理工作台</button>
               </div>
             </div>
 
-            <div class="loom-card rounded-xl overflow-hidden">
-              <div class="px-4 py-2.5 border-b border-subtle flex items-center justify-between gap-2 flex-wrap text-xs">
-                <div class="relative flex-1 min-w-[180px] max-w-xs">
-                  <PluginIcon icon="search" class="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input v-model="taskQuery" placeholder="搜索任务名称..." class="w-full h-8 pl-8 pr-3 rounded-lg text-xs border border-subtle bg-subtle/50 focus:bg-surface focus:outline-none focus:border-accent" @input="taskPage = 1" />
+            <!-- 4 KPI Cards -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <button v-for="c in [
+                { k: 'active', label: '进行中', val: taskStats.active, icon: 'activity', iconBg: 'bg-blue-500/12 text-blue-600 dark:text-blue-400' },
+                { k: 'attention', label: '待处理 / 待确认', val: taskStats.attention, icon: 'clock', iconBg: 'bg-amber-500/12 text-amber-600 dark:text-amber-400' },
+                { k: 'failed', label: '处理失败', val: taskStats.failed, icon: 'alert', iconBg: 'bg-rose-500/12 text-rose-600 dark:text-rose-400' },
+                { k: 'completed', label: '已完成', val: taskStats.completed, icon: 'check', iconBg: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400' }
+              ]" :key="c.k" type="button"
+                class="loom-card text-left rounded-2xl p-4 flex items-center justify-between gap-3 transition hover:border-strong"
+                :class="taskStatFilter === c.k ? 'ring-2 ring-accent/30 border-accent' : ''"
+                @click="setTaskStatFilter(c.k)">
+                <div>
+                  <div class="text-xs text-ink-muted font-medium">{{ c.label }}</div>
+                  <div class="text-2xl font-bold font-mono num-tabular text-ink mt-1">{{ c.val }}</div>
+                </div>
+                <div class="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" :class="c.iconBg">
+                  <PluginIcon :icon="c.icon" class="w-5 h-5" />
+                </div>
+              </button>
+            </div>
+
+            <!-- Task Table Card -->
+            <div class="loom-card rounded-2xl overflow-hidden">
+              <div class="px-4 py-3 border-b border-subtle flex items-center justify-between gap-2.5 flex-wrap text-xs">
+                <div class="flex items-center gap-2 flex-1 min-w-[240px]">
+                  <div class="relative flex-1 max-w-xs">
+                    <PluginIcon icon="search" class="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input v-model="taskQuery" placeholder="搜索文件名、任务名称或详情..." class="w-full h-9 pl-8 pr-3 rounded-xl text-xs border border-subtle bg-subtle/50 focus:bg-surface focus:outline-none focus:border-accent" @input="taskPage = 1" />
+                  </div>
+                  <select v-model="taskStatFilter" class="h-9 px-3 rounded-xl border border-subtle bg-surface text-xs text-ink-secondary" @change="taskPage = 1">
+                    <option value="">全部状态</option>
+                    <option value="active">进行中</option>
+                    <option value="attention">待处理</option>
+                    <option value="failed">处理失败</option>
+                    <option value="completed">已完成</option>
+                  </select>
                 </div>
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <button class="h-7 px-2.5 rounded-md border border-subtle bg-surface hover:border-strong text-ink-secondary hover:text-ink font-medium transition" @click="retryAllFailedTasks">重试失败</button>
-                  <button class="h-7 px-2.5 rounded-md border border-subtle bg-surface hover:border-strong text-ink-secondary hover:text-ink font-medium transition" @click="clearTasks('terminal')">清空已结束</button>
-                  <button class="h-7 px-2.5 rounded-md border border-rose-500/25 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 font-medium transition" @click="confirmClearTasksOpen = true">清空全部</button>
-                  <select v-model.number="taskPageSize" class="h-7 px-2 rounded-md border border-subtle bg-surface text-ink-secondary" @change="taskPage = 1">
-                    <option :value="20">20/页</option>
-                    <option :value="50">50/页</option>
-                    <option :value="100">100/页</option>
+                  <button class="h-8 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-ink-secondary hover:text-ink font-medium transition" @click="retryAllFailedTasks">重试失败项</button>
+                  <button class="h-8 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-ink-secondary hover:text-ink font-medium transition" @click="clearTasks('terminal')">清空已结束</button>
+                  <button class="h-8 px-3 rounded-xl border border-rose-500/25 bg-rose-500/8 text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 font-medium transition" @click="confirmClearTasksOpen = true">清空全部</button>
+                  <select v-model.number="taskPageSize" class="h-8 px-2.5 rounded-xl border border-subtle bg-surface text-ink-secondary" @change="taskPage = 1">
+                    <option :value="20">20 条/页</option>
+                    <option :value="50">50 条/页</option>
+                    <option :value="100">100 条/页</option>
                   </select>
-                  <button class="h-7 px-2.5 rounded-md border border-subtle bg-surface text-accent font-medium hover:border-accent" @click="refreshTasks">刷新</button>
+                  <button class="h-8 px-3 rounded-xl border border-subtle bg-surface text-accent font-medium hover:border-accent" @click="refreshTasks">刷新</button>
                 </div>
               </div>
 
-              <!-- Desktop Fixed-Width Column Header -->
-              <div class="hidden md:grid md:grid-cols-[minmax(0,1fr)_84px_104px_76px] md:items-center md:gap-4 px-4 h-8 border-b border-subtle bg-subtle/40 text-xs font-medium text-ink-muted">
-                <span>任务名称</span>
+              <!-- Desktop Table Header -->
+              <div class="hidden md:grid md:grid-cols-[minmax(0,1fr)_120px_96px_124px_144px] md:items-center md:gap-4 px-4 h-10 border-b border-subtle bg-subtle/40 text-xs font-medium text-ink-muted">
+                <span>任务名称与详情</span>
+                <span>类型 / 阶段</span>
                 <span class="text-center">状态</span>
                 <span class="text-right">更新时间</span>
                 <span class="text-right">操作</span>
               </div>
 
-              <div v-if="!pagedTasks.length" class="py-14 text-center space-y-1.5">
-                <div class="text-sm font-medium text-ink-secondary">暂无匹配任务</div>
-                <div class="text-xs text-ink-muted">切换到「离线导入」粘贴磁链或上传 .torrent 种子</div>
+              <div v-if="!pagedTasks.length" class="py-16 text-center space-y-1.5">
+                <div class="text-sm font-medium text-ink-secondary">暂无匹配的任务记录</div>
+                <div class="text-xs text-ink-muted">可在「离线导入」提交链接/种子，或前往「解压中心」发起解压</div>
               </div>
 
               <div v-else class="divide-y divide-[var(--border-subtle)]">
                 <div v-for="t in pagedTasks" :key="t.id"
-                     class="px-4 py-2.5 flex flex-col gap-2 md:grid md:grid-cols-[minmax(0,1fr)_84px_104px_76px] md:items-center md:gap-4 hover:bg-subtle/40 transition-colors">
-                  <div class="flex items-center gap-3 min-w-0">
-                    <div class="w-8 h-8 rounded-lg shrink-0 flex items-center justify-center border border-subtle"
-                         :class="t.kind === 'extract' ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400' : 'bg-subtle text-ink-secondary'">
+                     class="px-4 py-3 flex flex-col gap-2.5 md:grid md:grid-cols-[minmax(0,1fr)_120px_96px_124px_144px] md:items-center md:gap-4 hover:bg-subtle/35 transition-colors cursor-pointer"
+                     @click="detailTask = t">
+                  <div class="flex items-start gap-3 min-w-0">
+                    <div class="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center border border-subtle mt-0.5"
+                         :class="t.kind === 'extract' ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'">
                       <PluginIcon :icon="t.kind === 'extract' ? 'box' : 'import'" class="w-4 h-4" />
                     </div>
                     <div class="min-w-0 flex-1">
-                      <div class="text-xs font-medium text-ink truncate" :title="t.title">{{ t.title }}</div>
-                      <div class="text-xs text-ink-muted truncate mt-0.5" :title="t.detail">{{ t.detail }}</div>
+                      <div class="text-sm font-semibold text-ink break-words line-clamp-1" :title="t.title">{{ t.title }}</div>
+                      <div class="text-xs text-ink-secondary break-words line-clamp-2 mt-0.5 leading-relaxed">{{ t.detail || '暂无详细日志' }}</div>
                     </div>
                   </div>
 
-                  <div class="flex items-center justify-between md:contents">
+                  <div class="hidden md:block text-xs">
+                    <div class="font-medium text-ink-secondary">{{ taskKindLabel(t) }}</div>
+                    <div class="text-ink-muted mt-0.5">{{ taskStageLabel(t) }}</div>
+                  </div>
+
+                  <div class="flex items-center justify-between md:contents" @click.stop>
                     <div class="md:flex md:justify-center">
-                      <span class="inline-flex items-center justify-center gap-1.5 w-[72px] py-0.5 rounded-full text-xs font-medium ring-1 ring-inset"
+                      <span class="inline-flex items-center justify-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium ring-1 ring-inset"
                             :class="{
                               'bg-blue-500/10 text-blue-600 dark:text-blue-300 ring-blue-500/20': t.status === 'running' || t.status === 'queued',
                               'bg-amber-500/10 text-amber-700 dark:text-amber-300 ring-amber-500/20': t.status === 'paused',
@@ -1885,11 +2027,11 @@ onUnmounted(() => {
 
                     <span class="text-xs font-mono num-tabular text-ink-muted md:text-right whitespace-nowrap">{{ formatTimeShort(t.updated_at || t.created_at) }}</span>
 
-                    <div class="flex justify-end">
-                      <button v-if="t.status === 'done' && t.target_cid" class="h-7 w-[64px] rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-medium transition" @click="jumpToWorkbench(t.target_cid)">去整理</button>
-                      <button v-else-if="t.status === 'paused' || t.status === 'failed'" :disabled="!!busyTaskIds[t.id]" class="h-7 w-[64px] rounded-lg border border-accent/25 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-medium transition disabled:opacity-45" @click="resumeTask(t.id)">续跑</button>
-                      <button v-else-if="t.status === 'running' || t.status === 'queued'" :disabled="!!busyTaskIds[t.id]" class="h-7 w-[64px] rounded-lg border border-subtle bg-surface text-ink-secondary hover:text-rose-600 hover:border-rose-500/30 hover:bg-rose-500/10 text-xs font-medium transition disabled:opacity-45" @click="cancelTask(t.id)">取消</button>
-                      <span v-else class="text-xs text-ink-muted">--</span>
+                    <div class="flex items-center justify-end gap-1.5">
+                      <button class="h-7 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink transition" @click="detailTask = t">详情</button>
+                      <button v-if="t.status === 'done' && t.target_cid" :disabled="!!organizingTaskIds[t.id]" class="h-7 px-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-semibold transition disabled:opacity-45" @click="organizeTaskFolder(t)">{{ organizingTaskIds[t.id] ? '整理中' : '整理' }}</button>
+                      <button v-else-if="t.status === 'paused' || t.status === 'failed'" :disabled="!!busyTaskIds[t.id]" class="h-7 px-2.5 rounded-lg border border-accent/25 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-45" @click="resumeTask(t.id)">续跑</button>
+                      <button v-else-if="t.status === 'running' || t.status === 'queued'" :disabled="!!busyTaskIds[t.id]" class="h-7 px-2.5 rounded-lg border border-subtle bg-surface text-ink-secondary hover:text-rose-600 hover:border-rose-500/30 hover:bg-rose-500/10 text-xs font-medium transition disabled:opacity-45" @click="cancelTask(t.id)">取消</button>
                     </div>
                   </div>
                 </div>
@@ -2073,86 +2215,85 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <!-- 4. Plugin Center (5 Categories incl. Extract + Apple Squircle Icons + Live Status) -->
+        <!-- 4. Plugin Hub (Ark Pill Tabs + Clean Cards) -->
         <template v-else-if="tab === 'plugins'">
           <div class="space-y-5">
-            <div class="flex items-center justify-between gap-3 flex-wrap">
-              <div class="inline-flex p-0.5 rounded-xl bg-subtle border border-subtle gap-0.5 text-xs flex-wrap">
-                <button v-for="f in [
-                  { k: 'all', l: `全部 ${plugins.length}` },
-                  { k: 'storage', l: '存储' },
-                  { k: 'ingest', l: '采集' },
-                  { k: 'extract', l: '解压' },
-                  { k: 'archive', l: '整理' },
-                  { k: 'notify', l: '通知' }
-                ]" :key="f.k"
-                  class="h-8 px-3 rounded-lg font-medium transition"
-                  :class="pluginFilter === f.k ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
-                  @click="pluginFilter = f.k">{{ f.l }}</button>
-              </div>
-              <div class="relative w-full sm:w-60">
-                <PluginIcon icon="search" class="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input v-model="pluginQuery" placeholder="搜索插件..." class="w-full h-9 pl-8 pr-3 rounded-xl text-xs bg-surface border border-subtle focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/15" />
-              </div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <button v-for="f in [
+                { k: 'all', l: `全部插件 (${pluginCategoryCount('all')})` },
+                { k: 'storage', l: `存储与连接 (${pluginCategoryCount('storage')})` },
+                { k: 'ingest', l: `采集与监控 (${pluginCategoryCount('ingest')})` },
+                { k: 'extract', l: `压缩与解压 (${pluginCategoryCount('extract')})` },
+                { k: 'archive', l: `整理与归档 (${pluginCategoryCount('archive')})` },
+                { k: 'notify', l: `通知与接入 (${pluginCategoryCount('notify')})` }
+              ]" :key="f.k"
+                class="h-9 px-4 rounded-full text-xs font-medium border transition"
+                :class="pluginFilter === f.k ? 'bg-accent border-accent text-accent-fg shadow-sm font-semibold' : 'bg-surface border-subtle text-ink-secondary hover:border-strong hover:text-ink'"
+                @click="pluginFilter = f.k">{{ f.l }}</button>
             </div>
 
-            <!-- Grouped View (Core + 5 Categories) -->
+            <div class="relative">
+              <PluginIcon icon="search" class="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input v-model="pluginQuery" placeholder="搜索插件名称或功能..." class="w-full h-11 pl-10 pr-4 rounded-2xl text-sm bg-surface border border-subtle focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/15" />
+            </div>
+
+            <!-- Grouped View -->
             <template v-if="showGroupedPlugins">
-              <section class="space-y-2.5">
-                <div class="flex items-center justify-between">
-                  <h2 class="text-xs font-semibold text-ink-muted">核心必配</h2>
-                  <span class="text-xs font-mono num-tabular text-ink-muted">{{ corePlugins.length }} 项</span>
+              <section class="space-y-3">
+                <div class="flex items-center gap-2">
+                  <h2 class="text-base font-bold text-ink">常用必配</h2>
+                  <span class="px-2 py-0.5 rounded-full text-xs font-mono num-tabular bg-subtle text-ink-muted">{{ corePlugins.length }}</span>
                 </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                   <button v-for="p in corePlugins" :key="p.id" type="button"
-                          class="group loom-card loom-card-hover text-left rounded-xl p-4 flex flex-col gap-3 transition-all duration-150 active:scale-[0.99]"
+                          class="group loom-card loom-card-hover text-left rounded-2xl p-4 flex flex-col justify-between gap-3.5 transition-all duration-150 hover:border-accent/40 active:scale-[0.99]"
                           @click="openPlugin(p)">
-                    <div class="flex items-start gap-3">
+                    <div class="flex items-start gap-3.5">
                       <PluginIcon :icon="p.icon" :color="p.color" size="md" />
                       <div class="min-w-0 flex-1">
                         <div class="flex items-center justify-between gap-2">
-                          <h3 class="font-semibold text-[13.5px] text-ink truncate group-hover:text-accent transition-colors">{{ p.name }}</h3>
-                          <PluginIcon icon="arrowRight" class="w-3.5 h-3.5 text-ink-muted group-hover:text-accent group-hover:translate-x-0.5 transition-all shrink-0" />
+                          <h3 class="font-bold text-[15px] text-ink truncate group-hover:text-accent transition-colors">{{ p.name }}</h3>
+                          <span class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
+                            <span class="w-1.5 h-1.5 rounded-full" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].dot"></span>
+                            {{ getPluginStatus(p).label }}
+                          </span>
                         </div>
-                        <p class="text-xs text-ink-secondary line-clamp-1 mt-0.5">{{ p.desc }}</p>
+                        <p class="text-xs text-ink-secondary line-clamp-2 mt-1 leading-relaxed">{{ p.desc }}</p>
                       </div>
                     </div>
-                    <div class="pt-2.5 border-t border-subtle flex items-center justify-between gap-2">
-                      <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
-                        <span class="w-1.5 h-1.5 rounded-full" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].dot"></span>
-                        {{ getPluginStatus(p).label }}
-                      </span>
-                      <span class="text-xs text-ink-muted">{{ CATEGORY_LABELS[p.category] || p.category }}</span>
+                    <div class="pt-2.5 border-t border-subtle flex items-center justify-between gap-2 text-xs">
+                      <span class="text-ink-muted truncate">{{ CATEGORY_LABELS[p.category] || p.category }}</span>
+                      <span class="text-accent font-semibold inline-flex items-center gap-1 shrink-0 group-hover:translate-x-0.5 transition-transform">配置 →</span>
                     </div>
                   </button>
                 </div>
               </section>
 
-              <section v-for="grp in groupedExtraPlugins" :key="grp.cat" class="space-y-2.5 pt-1">
-                <div class="flex items-center justify-between">
-                  <h2 class="text-xs font-semibold text-ink-muted">{{ grp.label }}</h2>
-                  <span class="text-xs font-mono num-tabular text-ink-muted">{{ grp.items.length }} 项</span>
+              <section v-for="grp in groupedExtraPlugins" :key="grp.cat" class="space-y-3 pt-1">
+                <div class="flex items-center gap-2">
+                  <h2 class="text-base font-bold text-ink">{{ grp.label }}</h2>
+                  <span class="px-2 py-0.5 rounded-full text-xs font-mono num-tabular bg-subtle text-ink-muted">{{ grp.items.length }}</span>
                 </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                   <button v-for="p in grp.items" :key="p.id" type="button"
-                          class="group loom-card loom-card-hover text-left rounded-xl p-4 flex flex-col gap-3 transition-all duration-150 active:scale-[0.99]"
+                          class="group loom-card loom-card-hover text-left rounded-2xl p-4 flex flex-col justify-between gap-3.5 transition-all duration-150 hover:border-accent/40 active:scale-[0.99]"
                           @click="openPlugin(p)">
-                    <div class="flex items-start gap-3">
+                    <div class="flex items-start gap-3.5">
                       <PluginIcon :icon="p.icon" :color="p.color" size="md" />
                       <div class="min-w-0 flex-1">
                         <div class="flex items-center justify-between gap-2">
-                          <h3 class="font-semibold text-[13.5px] text-ink truncate group-hover:text-accent transition-colors">{{ p.name }}</h3>
-                          <PluginIcon icon="arrowRight" class="w-3.5 h-3.5 text-ink-muted group-hover:text-accent group-hover:translate-x-0.5 transition-all shrink-0" />
+                          <h3 class="font-bold text-[15px] text-ink truncate group-hover:text-accent transition-colors">{{ p.name }}</h3>
+                          <span class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
+                            <span class="w-1.5 h-1.5 rounded-full" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].dot"></span>
+                            {{ getPluginStatus(p).label }}
+                          </span>
                         </div>
-                        <p class="text-xs text-ink-secondary line-clamp-1 mt-0.5">{{ p.desc }}</p>
+                        <p class="text-xs text-ink-secondary line-clamp-2 mt-1 leading-relaxed">{{ p.desc }}</p>
                       </div>
                     </div>
-                    <div class="pt-2.5 border-t border-subtle flex items-center justify-between gap-2">
-                      <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
-                        <span class="w-1.5 h-1.5 rounded-full" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].dot"></span>
-                        {{ getPluginStatus(p).label }}
-                      </span>
-                      <span class="text-xs text-ink-muted">{{ grp.label }}</span>
+                    <div class="pt-2.5 border-t border-subtle flex items-center justify-between gap-2 text-xs">
+                      <span class="text-ink-muted truncate">{{ grp.label }}</span>
+                      <span class="text-accent font-semibold inline-flex items-center gap-1 shrink-0 group-hover:translate-x-0.5 transition-transform">配置 →</span>
                     </div>
                   </button>
                 </div>
@@ -2160,52 +2301,84 @@ onUnmounted(() => {
             </template>
 
             <!-- Filtered Flat Grid -->
-            <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+            <div v-else class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               <button v-for="p in readyPlugins" :key="p.id" type="button"
-                      class="group loom-card loom-card-hover text-left rounded-xl p-4 flex flex-col gap-3 transition-all duration-150 active:scale-[0.99]"
+                      class="group loom-card loom-card-hover text-left rounded-2xl p-4 flex flex-col justify-between gap-3.5 transition-all duration-150 hover:border-accent/40 active:scale-[0.99]"
                       @click="openPlugin(p)">
-                <div class="flex items-start gap-3">
+                <div class="flex items-start gap-3.5">
                   <PluginIcon :icon="p.icon" :color="p.color" size="md" />
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center justify-between gap-2">
-                      <h3 class="font-semibold text-[13.5px] text-ink truncate group-hover:text-accent transition-colors">{{ p.name }}</h3>
-                      <PluginIcon icon="arrowRight" class="w-3.5 h-3.5 text-ink-muted group-hover:text-accent group-hover:translate-x-0.5 transition-all shrink-0" />
+                      <h3 class="font-bold text-[15px] text-ink truncate group-hover:text-accent transition-colors">{{ p.name }}</h3>
+                      <span class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
+                        <span class="w-1.5 h-1.5 rounded-full" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].dot"></span>
+                        {{ getPluginStatus(p).label }}
+                      </span>
                     </div>
-                    <p class="text-xs text-ink-secondary line-clamp-1 mt-0.5">{{ p.desc }}</p>
+                    <p class="text-xs text-ink-secondary line-clamp-2 mt-1 leading-relaxed">{{ p.desc }}</p>
                   </div>
                 </div>
-                <div class="pt-2.5 border-t border-subtle flex items-center justify-between gap-2">
-                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ring-1 ring-inset" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].pill">
-                    <span class="w-1.5 h-1.5 rounded-full" :class="PLUGIN_STATUS_STYLES[getPluginStatus(p).state].dot"></span>
-                    {{ getPluginStatus(p).label }}
-                  </span>
-                  <span class="text-xs text-ink-muted">{{ CATEGORY_LABELS[p.category] || p.category }}</span>
+                <div class="pt-2.5 border-t border-subtle flex items-center justify-between gap-2 text-xs">
+                  <span class="text-ink-muted truncate">{{ CATEGORY_LABELS[p.category] || p.category }}</span>
+                  <span class="text-accent font-semibold inline-flex items-center gap-1 shrink-0 group-hover:translate-x-0.5 transition-transform">配置 →</span>
                 </div>
               </button>
             </div>
           </div>
         </template>
 
-        <!-- 5. Logs View -->
+        <!-- 5. Logs View (Structured Event Table) -->
         <template v-else-if="tab === 'logs'">
-          <div class="space-y-3">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
-              <div class="flex gap-1.5">
-                <button class="h-8 px-3 rounded-lg text-xs font-semibold border transition" :class="logLevelFilter === 'all' ? 'bg-accent border-accent text-white' : 'bg-surface border-subtle text-ink-secondary'" @click="logLevelFilter = 'all'">全部</button>
-                <button class="h-8 px-3 rounded-lg text-xs font-semibold border transition" :class="logLevelFilter === 'warn_err' ? 'bg-rose-600 border-rose-600 text-white' : 'bg-surface border-subtle text-ink-secondary'" @click="logLevelFilter = 'warn_err'">仅告警与错误</button>
+          <div class="space-y-3.5">
+            <div class="flex items-center justify-between gap-3 flex-wrap">
+              <div class="inline-flex p-1 rounded-xl bg-subtle border border-subtle gap-1 text-xs flex-wrap">
+                <button v-for="lf in [
+                  { k: 'all', l: '最近运行事件' },
+                  { k: 'archive', l: '整理与归档日志' },
+                  { k: 'bark', l: 'Bark 联动信号' },
+                  { k: 'extract_offline', l: '解压与离线' },
+                  { k: 'warn_err', l: '告警与错误' }
+                ]" :key="lf.k"
+                  class="h-8 px-3 rounded-lg font-medium transition"
+                  :class="logLevelFilter === lf.k ? 'bg-surface text-accent shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
+                  @click="logLevelFilter = lf.k">{{ lf.l }}</button>
               </div>
               <div class="flex items-center gap-2 w-full sm:w-auto">
-                <input v-model="logQuery" placeholder="筛选日志关键词..." class="flex-1 min-w-0 sm:w-52 h-8 px-3 rounded-lg text-xs border border-subtle bg-surface" />
-                <button class="shrink-0 h-8 px-3 rounded-lg border border-subtle bg-surface text-xs font-medium" @click="refreshLogs">刷新</button>
-                <button class="shrink-0 h-8 px-3 rounded-lg border border-rose-500/25 text-rose-500 text-xs font-medium" @click="clearServerLogs">清空</button>
+                <input v-model="logQuery" placeholder="筛选日志关键词..." class="flex-1 min-w-0 sm:w-56 h-9 px-3 rounded-xl text-xs border border-subtle bg-surface" />
+                <button class="shrink-0 h-9 px-3.5 rounded-xl border border-rose-500/25 bg-rose-500/8 text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 text-xs font-semibold transition" @click="clearServerLogs">清空当前列表</button>
+                <button class="shrink-0 h-9 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold transition" @click="refreshLogs">刷新日志</button>
               </div>
             </div>
-            <div class="rounded-xl bg-[#0D1117] border border-subtle text-slate-200 p-4 font-mono text-xs space-y-1.5 max-h-[72vh] overflow-y-auto loom-scroll">
-              <div v-if="!filteredLogs.length" class="text-slate-500 py-10 text-center">暂无匹配日志（实时流：{{ sseStatus === 'connected' ? '已连接' : '重连中' }}）</div>
-              <div v-for="l in filteredLogs" :key="l.id" class="flex gap-2.5 items-start">
-                <span class="text-slate-500 num-tabular shrink-0">[{{ new Date((l.created_at || 0) * 1000).toLocaleTimeString() }}]</span>
-                <span class="shrink-0" :class="l.level === 'error' ? 'text-rose-400 font-bold' : l.level === 'warn' ? 'text-amber-400 font-semibold' : 'text-sky-400'">[{{ l.topic }}]</span>
-                <span class="break-all min-w-0" :class="l.level === 'error' ? 'text-rose-300' : l.level === 'warn' ? 'text-amber-200' : ''">{{ l.message }}</span>
+
+            <div class="loom-card rounded-2xl overflow-hidden">
+              <div class="hidden md:grid md:grid-cols-[110px_116px_120px_minmax(0,1fr)_88px] md:items-center md:gap-4 px-4 h-10 border-b border-subtle bg-subtle/40 text-xs font-medium text-ink-muted">
+                <span>时间</span>
+                <span>事件类型</span>
+                <span>所属阶段</span>
+                <span>详细说明</span>
+                <span class="text-right">状态</span>
+              </div>
+
+              <div v-if="!filteredLogs.length" class="py-16 text-center text-sm text-ink-muted">
+                暂无匹配日志（实时流：{{ sseStatus === 'connected' ? '已连接' : '重连中' }}）
+              </div>
+
+              <div v-else class="divide-y divide-[var(--border-subtle)] max-h-[72vh] overflow-y-auto loom-scroll">
+                <div v-for="l in filteredLogs" :key="l.id"
+                     class="px-4 py-3 flex flex-col gap-1.5 md:grid md:grid-cols-[110px_116px_120px_minmax(0,1fr)_88px] md:items-center md:gap-4 hover:bg-subtle/35 transition-colors text-xs">
+                  <span class="font-mono num-tabular text-ink-muted whitespace-nowrap">{{ formatTimeShort(l.created_at) }}</span>
+                  <div>
+                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold" :class="logTopicBadgeClass(l.topic)">{{ logTopicLabel(l.topic) }}</span>
+                  </div>
+                  <span class="text-ink-secondary font-medium truncate">{{ l.topic || '系统' }}</span>
+                  <span class="text-ink break-words leading-relaxed min-w-0">{{ l.message }}</span>
+                  <div class="md:text-right">
+                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium"
+                          :class="l.level === 'error' ? 'bg-rose-500/12 text-rose-600 dark:text-rose-300' : l.level === 'warn' ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300' : 'bg-subtle text-ink-muted'">
+                      {{ l.level === 'error' ? '错误' : l.level === 'warn' ? '告警' : '正常' }}
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -2244,6 +2417,45 @@ onUnmounted(() => {
         <span>{{ m.label }}</span>
       </button>
     </nav>
+
+    <!-- Task Detail Modal -->
+    <div v-if="detailTask" class="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4" @click.self="detailTask = null">
+      <div class="w-full sm:max-w-xl bg-surface rounded-t-2xl sm:rounded-2xl border border-subtle shadow-2xl overflow-hidden">
+        <div class="px-5 py-4 border-b border-subtle flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent/12 text-accent">{{ taskKindLabel(detailTask) }}</span>
+            <h3 class="font-bold text-base text-ink truncate">任务详情 #{{ detailTask.id }}</h3>
+          </div>
+          <button class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="detailTask = null">关闭</button>
+        </div>
+        <div class="p-5 space-y-3.5 text-sm max-h-[70vh] overflow-y-auto loom-scroll">
+          <div>
+            <div class="text-xs text-ink-muted mb-1">任务名称</div>
+            <div class="font-semibold text-ink break-all">{{ detailTask.title }}</div>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 rounded-xl bg-subtle/50 border border-subtle p-3 text-xs">
+            <div><span class="text-ink-muted block">当前状态</span><span class="font-semibold text-ink">{{ STATUS_LABELS[detailTask.status] || detailTask.status }}</span></div>
+            <div><span class="text-ink-muted block">执行阶段</span><span class="font-semibold text-ink">{{ taskStageLabel(detailTask) }}</span></div>
+            <div><span class="text-ink-muted block">目标目录 CID</span><span class="font-mono text-ink">{{ detailTask.target_cid || '--' }}</span></div>
+            <div><span class="text-ink-muted block">创建时间</span><span class="font-mono text-ink">{{ formatTimeShort(detailTask.created_at) }}</span></div>
+            <div><span class="text-ink-muted block">更新时间</span><span class="font-mono text-ink">{{ formatTimeShort(detailTask.updated_at) }}</span></div>
+          </div>
+          <div>
+            <div class="text-xs text-ink-muted mb-1">详细进度 / 返回信息</div>
+            <div class="p-3 rounded-xl bg-subtle/50 border border-subtle text-xs text-ink-secondary whitespace-pre-wrap break-all leading-relaxed">{{ detailTask.detail || '暂无详细日志' }}</div>
+          </div>
+          <div v-if="detailTask.source_uri">
+            <div class="text-xs text-ink-muted mb-1">来源地址 / 文件标识</div>
+            <div class="p-3 rounded-xl bg-subtle/50 border border-subtle font-mono text-xs text-ink-secondary break-all">{{ detailTask.source_uri }}</div>
+          </div>
+        </div>
+        <div class="px-5 py-3.5 border-t border-subtle bg-subtle/35 flex items-center justify-end gap-2">
+          <button v-if="detailTask.target_cid" class="h-9 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="jumpToWorkbench(detailTask.target_cid); detailTask = null">在工作台预览</button>
+          <button v-if="detailTask.status === 'done' && detailTask.target_cid" :disabled="!!organizingTaskIds[detailTask.id]" class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-45" @click="organizeTaskFolder(detailTask)">{{ organizingTaskIds[detailTask.id] ? '整理中...' : '直接整理该目录' }}</button>
+          <button v-else-if="detailTask.status === 'paused' || detailTask.status === 'failed'" :disabled="!!busyTaskIds[detailTask.id]" class="h-9 px-4 rounded-xl bg-accent text-accent-fg text-xs font-semibold disabled:opacity-45" @click="resumeTask(detailTask.id); detailTask = null">续跑任务</button>
+        </div>
+      </div>
+    </div>
 
     <!-- Confirm Execute Modal -->
     <div v-if="confirmExecOpen" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/65 backdrop-blur-sm p-0 sm:p-6 overflow-y-auto" @click.self="confirmExecOpen = false">
