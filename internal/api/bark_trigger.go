@@ -21,6 +21,7 @@ import (
 )
 
 var barkPathLineRe = regexp.MustCompile(`(?im)(?:路径|path)\s*[：:]\s*([^\r\n]+)`)
+var barkLegacyCIDPrefixRe = regexp.MustCompile(`^/(?:0/)?\d+$`)
 
 type BarkTriggerConfig struct {
 	Enabled     bool   `json:"enabled"`
@@ -74,6 +75,10 @@ func (s *Server) loadBarkTriggerConfig(ctx context.Context) BarkTriggerConfig {
 		cfg.WindowSec = 600
 	}
 	cfg.BarkPrefix = normalizeBarkPath(cfg.BarkPrefix)
+	if barkLegacyCIDPrefixRe.MatchString(cfg.BarkPrefix) {
+		cfg.BarkPrefix = ""
+		_ = s.store.SetJSON(ctx, "bark_trigger_config", cfg)
+	}
 	return cfg
 }
 
@@ -118,6 +123,9 @@ func (s *Server) handlePutBarkTrigger(w http.ResponseWriter, r *http.Request) {
 	req.ScanCID = ""
 	req.ScanName = ""
 	req.BarkPrefix = normalizeBarkPath(req.BarkPrefix)
+	if barkLegacyCIDPrefixRe.MatchString(req.BarkPrefix) {
+		req.BarkPrefix = ""
+	}
 	if err := s.store.SetJSON(r.Context(), "bark_trigger_config", req); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
