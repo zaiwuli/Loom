@@ -26,11 +26,11 @@ func firstEnv(keys ...string) string {
 }
 
 func Load() Config {
-	addr := firstEnv("ZHIJI_LISTEN", "LOOM_LISTEN")
+	addr := firstEnv("LOOM_LISTEN", "ZHIJI_LISTEN")
 	if addr == "" {
 		addr = ":5656"
 	}
-	dataDir := firstEnv("ZHIJI_DATA_DIR", "LOOM_DATA_DIR")
+	dataDir := firstEnv("LOOM_DATA_DIR", "ZHIJI_DATA_DIR")
 	if dataDir == "" {
 		dataDir = "/data"
 	}
@@ -38,15 +38,15 @@ func Load() Config {
 		dataDir = "./data"
 		_ = os.MkdirAll(dataDir, 0o755)
 	}
-	mediaRoot := firstEnv("ZHIJI_MEDIA_ROOT", "LOOM_MEDIA_ROOT")
+	mediaRoot := firstEnv("LOOM_MEDIA_ROOT", "ZHIJI_MEDIA_ROOT")
 	if mediaRoot == "" {
 		mediaRoot = "/media"
 	}
-	workDir := firstEnv("ZHIJI_WORK_DIR", "LOOM_WORK_DIR")
+	workDir := firstEnv("LOOM_WORK_DIR", "ZHIJI_WORK_DIR")
 	if workDir == "" {
 		workDir = "/work"
 	}
-	ver := firstEnv("ZHIJI_VERSION", "LOOM_VERSION")
+	ver := firstEnv("LOOM_VERSION", "ZHIJI_VERSION")
 	if ver == "" {
 		ver = "v0.1.0"
 	}
@@ -56,7 +56,7 @@ func Load() Config {
 		DBPath:     filepath.Join(dataDir, "loom.db"),
 		MediaRoot:  filepath.Clean(mediaRoot),
 		WorkDir:    filepath.Clean(workDir),
-		OCRURL:     strings.TrimRight(firstEnv("ZHIJI_OCR_URL", "LOOM_OCR_URL"), "/"),
+		OCRURL:     strings.TrimRight(firstEnv("LOOM_OCR_URL", "ZHIJI_OCR_URL"), "/"),
 		Version:    ver,
 	}
 }

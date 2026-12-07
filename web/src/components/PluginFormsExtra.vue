@@ -142,10 +142,10 @@ async function loadPluginData(id) {
       if (seq === loadSeq) folding.value = { ...folding.value, ...res }
     } else if (id === 'telegram') {
       const res = await api('/api/v1/settings/telegram')
-      if (seq === loadSeq) tg.value = { ...tg.value, ...res, bot_token: '' }
+      if (seq === loadSeq) { tg.value = { ...tg.value, ...res, bot_token: '' }; syncTgScope() }
     } else if (id === 'webhook') {
       const res = await api('/api/v1/settings/webhook')
-      if (seq === loadSeq) wh.value = { ...wh.value, ...res, secret: '' }
+      if (seq === loadSeq) { wh.value = { ...wh.value, ...res, secret: '' }; syncWhScope() }
     } else if (id === 'bark_trigger') {
       const res = await api('/api/v1/settings/bark-trigger')
       if (seq === loadSeq) {
@@ -274,7 +274,7 @@ async function saveTelegram() {
   saving.value = true
   try {
     const res = await api('/api/v1/settings/telegram', { method: 'PUT', body: tg.value })
-    if (res.config) tg.value = { ...tg.value, ...res.config, bot_token: '' }
+    if (res.config) { tg.value = { ...tg.value, ...res.config, bot_token: '' }; syncTgScope() }
     emit('saved')
     emit('toast', 'Telegram 通知配置已加密保存')
   } catch (e) { emit('toast', e.message) }
@@ -294,7 +294,7 @@ async function saveWebhook() {
   saving.value = true
   try {
     const res = await api('/api/v1/settings/webhook', { method: 'PUT', body: wh.value })
-    if (res.config) wh.value = { ...wh.value, ...res.config, secret: '' }
+    if (res.config) { wh.value = { ...wh.value, ...res.config, secret: '' }; syncWhScope() }
     emit('saved')
     emit('toast', 'Webhook 回调配置已保存')
   } catch (e) { emit('toast', e.message) }
