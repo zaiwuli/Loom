@@ -353,3 +353,55 @@ func TestClientWritesAreStrictlySingleFlight(t *testing.T) {
 		t.Fatalf("expected strictly single-flight writes (maxOverlap=1), got %d", maxOverlap)
 	}
 }
+
+func TestExportDirStartStatusAndDownload(t *testing.T) {
+	var statusCalls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/files/export_dir":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse form: %v", err)
+			}
+			if r.Form.Get("file_ids") != "998877" || r.Form.Get("target") != "U_1_0" {
+				t.Errorf("unexpected export_dir form: %v", r.Form)
+			}
+			_, _ = w.Write([]byte(`{"state":true,"data":{"export_id":556677}}`))
+		case "/files/export_dir_status":
+			n := atomic.AddInt32(&statusCalls, 1)
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"state":true,"data":{}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"state":true,"data":{"export_id":"556677","file_id":"112233","file_name":"目录树.txt","pick_code":"pc_tree_1"}}`))
+		case "/dl/tree.txt":
+			_, _ = w.Write([]byte("|——待整理\r\n|  |——测试.mkv"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	c, err := NewClient("UID=12345_A1_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.webAPIBase = ts.URL
+	c.minInterval = 0
+
+	exportID, err := c.ExportDirStart(t.Context(), "998877", 0)
+	if err != nil || exportID != "556677" {
+		t.Fatalf("ExportDirStart failed: id=%q err=%v", exportID, err)
+	}
+	st1, err := c.ExportDirStatus(t.Context(), exportID)
+	if err != nil || st1.Done {
+		t.Fatalf("expected first poll running, got %+v err=%v", st1, err)
+	}
+	st2, err := c.ExportDirStatus(t.Context(), exportID)
+	if err != nil || !st2.Done || st2.FileID != "112233" || st2.PickCode != "pc_tree_1" {
+		t.Fatalf("expected second poll done, got %+v err=%v", st2, err)
+	}
+	raw, err := c.DownloadFileBytes(t.Context(), DownloadInfo{URL: ts.URL + "/dl/tree.txt"}, 1024*1024)
+	if err != nil || string(raw) != "|——待整理\r\n|  |——测试.mkv" {
+		t.Fatalf("DownloadFileBytes failed: raw=%q err=%v", string(raw), err)
+	}
+}

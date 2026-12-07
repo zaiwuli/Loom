@@ -202,7 +202,8 @@ func (s *Server) walk115Tree(ctx context.Context, client *p115.Client, rootCID s
 func (s *Server) handleExport115Tree(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		CID      string `json:"cid"`
-		MaxDepth int    `json:"max_depth"`
+		MaxDepth *int   `json:"max_depth"`
+		Mode     string `json:"mode"` // "cloud_full" | "walk"
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -224,9 +225,16 @@ func (s *Server) handleExport115Tree(w http.ResponseWriter, r *http.Request) {
 	if cid == "" {
 		cid = "0"
 	}
-	maxDepth := req.MaxDepth
-	if maxDepth <= 0 || maxDepth > 5 {
-		maxDepth = 3
+
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "cloud_full" || (mode == "" && req.MaxDepth != nil && *req.MaxDepth == 0) {
+		s.export115TreeCloudFull(w, r, client, cid)
+		return
+	}
+
+	maxDepth := 3
+	if req.MaxDepth != nil && *req.MaxDepth >= 1 && *req.MaxDepth <= 5 {
+		maxDepth = *req.MaxDepth
 	}
 
 	nodes, _, _, truncated, truncReason, err := s.walk115Tree(r.Context(), client, cid, maxDepth)
@@ -247,11 +255,125 @@ func (s *Server) handleExport115Tree(w http.ResponseWriter, r *http.Request) {
 	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导出脱敏目录清单（CID %s，共 %d 项，截断=%v）", cid, len(nodes), truncated))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
+		"mode":            "walk",
 		"root_cid":        cid,
 		"count":           len(nodes),
 		"truncated":       truncated,
 		"truncate_reason": truncReason,
 		"filename":        fmt.Sprintf("loom_%s_%s.loom.tree", cid, time.Now().Format("20060102_150405")),
+		"encoded":         encoded,
+	})
+}
+
+func (s *Server) export115TreeCloudFull(w http.ResponseWriter, r *http.Request, client *p115.Client, cid string) {
+	if !s.exportDirMu.TryLock() {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "已有云端目录树导出任务正在进行中，115 同账号一次只允许运行一个导出任务，请稍候"})
+		return
+	}
+	defer s.exportDirMu.Unlock()
+
+	ctx := r.Context()
+	if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	exportID, err := client.ExportDirStart(ctx, cid, 0)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "提交 115 云端导出目录树失败：" + err.Error()})
+		return
+	}
+
+	pollDelays := []time.Duration{
+		2 * time.Second,
+		2 * time.Second,
+		3 * time.Second,
+		3 * time.Second,
+		4 * time.Second,
+		5 * time.Second,
+	}
+	deadline := time.Now().Add(120 * time.Second)
+	var finalStatus p115.ExportDirResult
+	for attempt := 0; time.Now().Before(deadline); attempt++ {
+		delay := pollDelays[len(pollDelays)-1]
+		if attempt < len(pollDelays) {
+			delay = pollDelays[attempt]
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "导出请求已取消"})
+			return
+		case <-timer.C:
+		}
+		if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		st, err := client.ExportDirStatus(ctx, exportID)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "查询 115 云端导出状态失败：" + err.Error()})
+			return
+		}
+		if st.Done && st.PickCode != "" {
+			finalStatus = st
+			break
+		}
+	}
+
+	if !finalStatus.Done || finalStatus.PickCode == "" {
+		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": "115 云端生成目录树超时（目录可能极大），任务仍在 115 后台运行，请稍后在 115 根目录查看生成的 .txt 并通过「转码外部 .txt」导入"})
+		return
+	}
+
+	// Best-effort cleanup of the temporary .txt file created in 115 root directory.
+	defer func() {
+		if finalStatus.FileID == "" {
+			return
+		}
+		delCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := client.BatchDelete(delCtx, "0", []string{finalStatus.FileID}); err != nil {
+			s.store.AppendLog(delCtx, "workbench", "warn", fmt.Sprintf("云端导出临时目录树文件（FID %s）自动清理失败，可手动在 115 根目录删除：%v", finalStatus.FileID, err))
+		}
+	}()
+
+	if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	dlInfo, err := client.DownloadURL(ctx, finalStatus.PickCode)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "获取云端目录树下载链接失败：" + err.Error()})
+		return
+	}
+	rawBytes, err := client.DownloadFileBytes(ctx, dlInfo, 32*1024*1024)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "下载云端目录树文件失败：" + err.Error()})
+		return
+	}
+
+	text := plan.DecodeTextBytes(rawBytes)
+	nodes := plan.StripSingleRoot(plan.Parse115TextTree(text))
+	encoded, err := plan.Encode(plan.TreeExport{
+		Version: 1,
+		RootCID: cid,
+		Source:  "loom_115_cloud_export",
+		Nodes:   nodes,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendLog(ctx, "workbench", "info", fmt.Sprintf("已通过 115 云端导出全部层级目录清单（CID %s，共 %d 项）", cid, len(nodes)))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"mode":            "cloud_full",
+		"root_cid":        cid,
+		"count":           len(nodes),
+		"truncated":       false,
+		"truncate_reason": "",
+		"filename":        fmt.Sprintf("loom_full_%s_%s.loom.tree", cid, time.Now().Format("20060102_150405")),
 		"encoded":         encoded,
 	})
 }
