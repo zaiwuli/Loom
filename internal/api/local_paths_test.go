@@ -282,6 +282,22 @@ func TestInitLocalDirsAndLocalOriginalAction(t *testing.T) {
 		}
 	}
 
+	// Verify /api/v1/local/status reflects .loom-work fallback instead of resetting to missing /work
+	statusRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/api/v1/local/status", nil))
+	var statusResp struct {
+		Mounts      []LocalMountStatus `json:"mounts"`
+		LocalConfig LocalPathsConfig   `json:"local_config"`
+	}
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	for _, m := range statusResp.Mounts {
+		if m.Key == "work" && (!m.Exists || !m.Writable || m.Path != filepath.Join(mediaDir, ".loom-work")) {
+			t.Fatalf("expected work mount to persist as %s, got %+v", filepath.Join(mediaDir, ".loom-work"), m)
+		}
+	}
+
 	// 2. Test OriginalAction = archive moves archive to 原包留存/YYYY-MM-DD/
 	sample1 := filepath.Join(mediaDir, "待解压", "pack1.zip")
 	if err := os.WriteFile(sample1, []byte("zip1"), 0o644); err != nil {

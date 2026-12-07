@@ -84,6 +84,17 @@ func (s *Server) hardWorkDir() string {
 	return filepath.Clean(work)
 }
 
+func (s *Server) validateWorkDir(raw string) (string, error) {
+	cleaned, err := s.validateWithinHardRoot("本地 7-Zip 暂存盘", raw, s.hardWorkDir(), false)
+	if err == nil {
+		return cleaned, nil
+	}
+	if alt, altErr := s.validateWithinHardRoot("本地 7-Zip 暂存盘", raw, s.hardMediaRoot(), false); altErr == nil {
+		return alt, nil
+	}
+	return "", err
+}
+
 func (s *Server) defaultLocalPathsConfig() LocalPathsConfig {
 	return LocalPathsConfig{
 		MediaRoot:      s.hardMediaRoot(),
@@ -101,7 +112,7 @@ func (s *Server) loadLocalPathsConfig(ctx context.Context) LocalPathsConfig {
 		} else {
 			cfg.MediaRoot = s.hardMediaRoot()
 		}
-		if cleaned, err := s.validateWithinHardRoot("本地 7-Zip 暂存盘", cfg.WorkDir, s.hardWorkDir(), false); err == nil {
+		if cleaned, err := s.validateWorkDir(cfg.WorkDir); err == nil {
 			cfg.WorkDir = cleaned
 		} else {
 			cfg.WorkDir = s.hardWorkDir()
@@ -233,14 +244,9 @@ func (s *Server) saveLocalPathsConfig(ctx context.Context, req LocalPathsConfig)
 	if err != nil {
 		return LocalPathsConfig{}, err
 	}
-	work, err := s.validateWithinHardRoot("本地 7-Zip 暂存盘", req.WorkDir, s.hardWorkDir(), false)
+	work, err := s.validateWorkDir(req.WorkDir)
 	if err != nil {
-		// Allow single-mount NAS setups where work dir lives inside /media (e.g. /media/.loom-work).
-		if alt, altErr := s.validateWithinHardRoot("本地 7-Zip 暂存盘", req.WorkDir, s.hardMediaRoot(), false); altErr == nil {
-			work = alt
-		} else {
-			return LocalPathsConfig{}, err
-		}
+		return LocalPathsConfig{}, err
 	}
 	extractOut, err := s.validateWithinHardRoot("本地解压输出目录", req.ExtractOutput, s.hardMediaRoot(), true)
 	if err != nil {
@@ -689,7 +695,7 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if _, err := s.validateWithinHardRoot("本地 7-Zip 暂存盘", req.Local.WorkDir, s.hardWorkDir(), false); err != nil {
+	if _, err := s.validateWorkDir(req.Local.WorkDir); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
