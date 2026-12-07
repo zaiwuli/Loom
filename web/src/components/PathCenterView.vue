@@ -180,9 +180,9 @@ defineExpose({ save, saving, refresh })
         </div>
       </div>
 
-      <div class="p-4 space-y-3">
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div v-for="m in localStatus.mounts" :key="m.key" class="rounded-xl border border-subtle bg-subtle/35 p-3 space-y-1.5">
+      <div class="p-3.5 space-y-2.5">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div v-for="m in localStatus.mounts" :key="m.key" class="rounded-xl border border-subtle bg-subtle/35 p-2.5 space-y-1">
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-semibold text-ink truncate">{{ m.label }}</span>
               <span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ring-1 ring-inset" :class="mountBadgeClass(m)">

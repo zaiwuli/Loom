@@ -8,7 +8,7 @@ const props = defineProps({
   rules: { type: Object, default: null },
   gitPlanCfg: { type: Object, required: true }
 })
-const emit = defineEmits(['open-picker', 'save-rules', 'save-git', 'toast', 'jump-workbench'])
+const emit = defineEmits(['open-picker', 'save-rules', 'save-git', 'saved', 'toast', 'jump-workbench'])
 
 const saving = ref(false)
 const testing = ref(false)
@@ -215,6 +215,7 @@ async function saveSchedules() {
   try {
     const res = await api('/api/v1/settings/schedules', { method: 'PUT', body: { items: schedules.value } })
     schedules.value = res.items || []
+    emit('saved')
     emit('toast', '定时自动归档计划已保存')
   } catch (e) { emit('toast', e.message) }
   finally { saving.value = false }
@@ -235,9 +236,11 @@ async function saveFolding() {
     if (props.rules) {
       const next = JSON.parse(JSON.stringify(props.rules))
       next.auto_clean_empty_date_shells = !!folding.value.clean_empty
+      emit('saved')
       emit('save-rules', next, '日期目录自动折叠策略已保存')
     } else {
-      emit('toast', '日期目录自动折叠策略已保存')
+      emit('saved')
+    emit('toast', '日期目录自动折叠策略已保存')
     }
   } catch (e) { emit('toast', e.message) }
   finally { saving.value = false }
@@ -248,6 +251,7 @@ async function saveTelegram() {
   try {
     const res = await api('/api/v1/settings/telegram', { method: 'PUT', body: tg.value })
     if (res.config) tg.value = { ...tg.value, ...res.config, bot_token: '' }
+    emit('saved')
     emit('toast', 'Telegram 通知配置已加密保存')
   } catch (e) { emit('toast', e.message) }
   finally { saving.value = false }
@@ -267,6 +271,7 @@ async function saveWebhook() {
   try {
     const res = await api('/api/v1/settings/webhook', { method: 'PUT', body: wh.value })
     if (res.config) wh.value = { ...wh.value, ...res.config, secret: '' }
+    emit('saved')
     emit('toast', 'Webhook 回调配置已保存')
   } catch (e) { emit('toast', e.message) }
   finally { saving.value = false }
@@ -288,6 +293,7 @@ async function createToken() {
     createdPlainToken.value = res.token || ''
     newTokenName.value = ''
     await loadPluginData('api')
+    emit('saved')
     emit('toast', '已生成新令牌，请立即复制保存')
   } catch (e) { emit('toast', e.message) }
   finally { saving.value = false }
@@ -297,6 +303,7 @@ async function deleteToken(id) {
   try {
     await api(`/api/v1/settings/tokens/${id}`, { method: 'DELETE' })
     tokens.value = tokens.value.filter((t) => t.id !== id)
+    emit('saved')
     emit('toast', '令牌已吊销')
   } catch (e) { emit('toast', e.message) }
 }
@@ -324,13 +331,6 @@ async function runFoldingNow() {
   finally { foldingRunning.value = false }
 }
 
-function pickBarkScanDir() {
-  emit('open-picker', (f) => {
-    bark.value.scan_cid = f.cid
-    bark.value.scan_name = f.name
-  })
-}
-
 function resetBarkKey() {
   const bytes = new Uint8Array(12)
   crypto.getRandomValues(bytes)
@@ -347,6 +347,7 @@ async function saveBarkTrigger() {
   try {
     const res = await api('/api/v1/settings/bark-trigger', { method: 'PUT', body: bark.value })
     if (res.config) bark.value = { ...bark.value, ...res.config }
+    emit('saved')
     emit('toast', 'Bark 联动触发配置已保存')
   } catch (e) { emit('toast', e.message) }
   finally { saving.value = false }
@@ -656,29 +657,19 @@ defineExpose({ save, saving })
         <button class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="resetBarkKey">随机重置 Key</button>
       </div>
     </div>
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
       <div>
         <label class="block text-sm font-semibold text-ink-secondary mb-1.5">合并防抖窗口（秒，默认 90 秒）</label>
         <input v-model.number="bark.window_sec" type="number" min="10" max="600" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
       <div>
-        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">触发后扫描的 115 目录（留空默认扫「离线下载」）</label>
-        <div class="flex gap-2">
-          <input v-model="bark.scan_cid" placeholder="留空默认离线下载目录" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="shrink-0 h-10 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pickBarkScanDir">选目录</button>
-        </div>
-        <div v-if="bark.scan_name" class="text-xs text-ink-muted mt-1">当前目录：{{ bark.scan_name }}</div>
+        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">Bark 路径前缀过滤（可选，留空直接按通知路径扫描）</label>
+        <input v-model="bark.bark_prefix" placeholder="例如 /离线下载（留空则匹配通知中的任意 115 路径）" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </div>
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      <div>
-        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">Bark 路径前缀（留空自动按所选目录反查 115 真实路径）</label>
-        <input v-model="bark.bark_prefix" placeholder="例如 /离线下载 或 /115/离线下载" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-      </div>
-      <div>
-        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">透传转发至真实 Bark 地址（可选，同步转发到手机）</label>
-        <input v-model="bark.forward_url" placeholder="https://api.day.app/<你自己的真实Key>" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-      </div>
+    <div>
+      <label class="block text-sm font-semibold text-ink-secondary mb-1.5">透传转发至真实 Bark 地址（可选，同步转发到手机）</label>
+      <input v-model="bark.forward_url" placeholder="https://api.day.app/<你自己的真实Key>" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
     <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
       <ToggleSwitch v-model="bark.auto_extract" />
