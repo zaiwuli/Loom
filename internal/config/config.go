@@ -16,12 +16,21 @@ type Config struct {
 	Version    string
 }
 
+func firstEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func Load() Config {
-	addr := strings.TrimSpace(os.Getenv("LOOM_LISTEN"))
+	addr := firstEnv("ZHIJI_LISTEN", "LOOM_LISTEN")
 	if addr == "" {
 		addr = ":5656"
 	}
-	dataDir := strings.TrimSpace(os.Getenv("LOOM_DATA_DIR"))
+	dataDir := firstEnv("ZHIJI_DATA_DIR", "LOOM_DATA_DIR")
 	if dataDir == "" {
 		dataDir = "/data"
 	}
@@ -29,15 +38,15 @@ func Load() Config {
 		dataDir = "./data"
 		_ = os.MkdirAll(dataDir, 0o755)
 	}
-	mediaRoot := strings.TrimSpace(os.Getenv("LOOM_MEDIA_ROOT"))
+	mediaRoot := firstEnv("ZHIJI_MEDIA_ROOT", "LOOM_MEDIA_ROOT")
 	if mediaRoot == "" {
 		mediaRoot = "/media"
 	}
-	workDir := strings.TrimSpace(os.Getenv("LOOM_WORK_DIR"))
+	workDir := firstEnv("ZHIJI_WORK_DIR", "LOOM_WORK_DIR")
 	if workDir == "" {
 		workDir = "/work"
 	}
-	ver := strings.TrimSpace(os.Getenv("LOOM_VERSION"))
+	ver := firstEnv("ZHIJI_VERSION", "LOOM_VERSION")
 	if ver == "" {
 		ver = "v0.1.0"
 	}
@@ -47,7 +56,7 @@ func Load() Config {
 		DBPath:     filepath.Join(dataDir, "loom.db"),
 		MediaRoot:  filepath.Clean(mediaRoot),
 		WorkDir:    filepath.Clean(workDir),
-		OCRURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("LOOM_OCR_URL")), "/"),
+		OCRURL:     strings.TrimRight(firstEnv("ZHIJI_OCR_URL", "LOOM_OCR_URL"), "/"),
 		Version:    ver,
 	}
 }
