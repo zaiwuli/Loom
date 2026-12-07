@@ -19,7 +19,7 @@ const initLocalBusy = ref(false)
 const form = ref({
   p115: { connected: false, cloud_root_cid: '', cloud_root_name: '', offline_cid: '', offline_name: '' },
   unpack: { extract_output_cid: '', extract_output_name: '', original_archive_cid: '' },
-  archive: { default_output_root_cid: '' },
+  archive: { default_output_root_cid: '', default_output_root_name: '' },
   local: { media_root: '/media', work_dir: '/work', extract_output: '', min_free_space_gb: 5 },
   sources: []
 })
@@ -266,7 +266,7 @@ defineExpose({ save, saving, refresh })
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
           <input v-model="form.archive.default_output_root_cid" placeholder="选择最终归档分类库" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="pick115(f => { form.archive.default_output_root_cid = f.cid })">选目录</button>
+          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="pick115(f => { form.archive.default_output_root_cid = f.cid; form.archive.default_output_root_name = f.name })">选目录</button>
         </div>
       </div>
 

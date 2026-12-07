@@ -2,6 +2,7 @@ package archive
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -399,6 +400,9 @@ func (cfg *RuleConfig) Normalize() {
 			Mode: "fallback", DefaultAction: "file_move", Priority: 99, Enabled: true, Builtin: true,
 		})
 	}
+	sort.SliceStable(cfg.Categories, func(i, j int) bool {
+		return cfg.Categories[i].Priority < cfg.Categories[j].Priority
+	})
 	cfg.DefaultOutputRootCID = strings.TrimSpace(cfg.DefaultOutputRootCID)
 	if cfg.AutoCleanEmptyDateShells == nil {
 		cfg.AutoCleanEmptyDateShells = boolPtr(true)

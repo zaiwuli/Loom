@@ -228,6 +228,7 @@ function removeSchedule(idx) {
 function pickScheduleTarget(idx) {
   emit('open-picker', (f) => {
     schedules.value[idx].target_cid = f.cid
+    schedules.value[idx].target_name = f.name
     if (!schedules.value[idx].name || schedules.value[idx].name.startsWith('定时归档')) {
       schedules.value[idx].name = `定时归档：${f.name}`
     }
