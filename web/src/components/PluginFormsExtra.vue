@@ -16,14 +16,12 @@ const foldingRunning = ref(false)
 let loadSeq = 0
 
 // 1. Sources
-const sources = ref([])
-const newSrc = ref({ kind: 'cloud_115', name: '', target: '', enabled: true })
 
 // 2. Year rules (bound to props.rules)
 const yearForm = ref({ delete_before_year: 2020, overridesText: '' })
 
 // 3. Junk & Dedup (bound to props.rules)
-const junkForm = ref({ small_video_mb: 100, ad_keyword_max_mb: 20, dedup_keep_policy: 'cleanest', ad_exts_text: '', ad_keywords_text: '' })
+const junkForm = ref({ small_video_mb: 100, ad_keyword_max_mb: 20, ad_exts_text: '', ad_keywords_text: '' })
 
 // 4. Media extensions (bound to props.rules)
 const mediaForm = ref({ video: '', image: '', audio: '', archive: '', subtitle: '' })
@@ -59,7 +57,6 @@ function syncFromRules() {
   junkForm.value = {
     small_video_mb: r.small_video_mb ?? 100,
     ad_keyword_max_mb: r.ad_keyword_max_mb ?? 20,
-    dedup_keep_policy: r.dedup_keep_policy || 'cleanest',
     ad_exts_text: (r.ad_exts || []).join(', '),
     ad_keywords_text: (r.ad_keywords || []).join('\n')
   }
@@ -77,10 +74,7 @@ async function loadPluginData(id) {
   const seq = ++loadSeq
   syncFromRules()
   try {
-    if (id === 'sources') {
-      const res = await api('/api/v1/settings/sources')
-      if (seq === loadSeq) sources.value = res.items || []
-    } else if (id === 'schedules') {
+    if (id === 'schedules') {
       const res = await api('/api/v1/settings/schedules')
       if (seq === loadSeq) schedules.value = res.items || []
     } else if (id === 'folding') {
@@ -111,71 +105,6 @@ onMounted(() => loadPluginData(props.pluginId))
 watch(() => props.pluginId, (id) => loadPluginData(id))
 watch(() => props.rules, () => syncFromRules(), { deep: true })
 
-function addSourceItem() {
-  if (!newSrc.value.target.trim()) {
-    emit('toast', '请填写 115 目录 CID 或本地路径')
-    return
-  }
-  sources.value.push({
-    id: `src_${Date.now()}`,
-    kind: newSrc.value.kind,
-    name: newSrc.value.name.trim() || newSrc.value.target.trim(),
-    target: newSrc.value.target.trim(),
-    enabled: true
-  })
-  newSrc.value = { kind: 'cloud_115', name: '', target: '', enabled: true }
-}
-
-function removeSourceItem(idx) {
-  sources.value.splice(idx, 1)
-}
-
-function pickSourceFolder() {
-  if (newSrc.value.kind === 'local_dir') {
-    emit('open-picker', {
-      mode: 'local',
-      allowSwitch: true,
-      onSelect: (f) => {
-        if (f.mode === 'local') {
-          newSrc.value.kind = 'local_dir'
-          newSrc.value.target = f.path
-          newSrc.value.name = f.name || f.path
-        } else {
-          newSrc.value.kind = 'cloud_115'
-          newSrc.value.target = f.cid
-          newSrc.value.name = f.name
-        }
-      }
-    })
-    return
-  }
-  emit('open-picker', {
-    mode: 'cloud_115',
-    allowSwitch: true,
-    onSelect: (f) => {
-      if (f.mode === 'local') {
-        newSrc.value.kind = 'local_dir'
-        newSrc.value.target = f.path
-        newSrc.value.name = f.name || f.path
-      } else {
-        newSrc.value.kind = 'cloud_115'
-        newSrc.value.target = f.cid
-        newSrc.value.name = f.name
-      }
-    }
-  })
-}
-
-async function saveSources() {
-  saving.value = true
-  try {
-    const res = await api('/api/v1/settings/sources', { method: 'PUT', body: { items: sources.value } })
-    sources.value = res.items || []
-    emit('toast', '监控来源配置已保存')
-  } catch (e) { emit('toast', e.message) }
-  finally { saving.value = false }
-}
-
 function saveYearRules() {
   if (!props.rules) return
   const next = JSON.parse(JSON.stringify(props.rules))
@@ -200,7 +129,6 @@ function saveJunkRules() {
   const next = JSON.parse(JSON.stringify(props.rules))
   next.small_video_mb = Number(junkForm.value.small_video_mb) || 0
   next.ad_keyword_max_mb = Number(junkForm.value.ad_keyword_max_mb) || 0
-  next.dedup_keep_policy = junkForm.value.dedup_keep_policy || 'cleanest'
   next.ad_exts = splitTokens(junkForm.value.ad_exts_text)
   next.ad_keywords = splitTokens(junkForm.value.ad_keywords_text)
   emit('save-rules', next, '广告过滤与查重规则已保存')
@@ -400,7 +328,6 @@ async function testBarkTrigger() {
 
 function save() {
   const id = props.pluginId
-  if (id === 'sources') return saveSources()
   if (id === 'year_rules') return saveYearRules()
   if (id === 'junk') return saveJunkRules()
   if (id === 'media_exts') return saveMediaExts()
@@ -416,39 +343,8 @@ defineExpose({ save, saving })
 </script>
 
 <template>
-  <!-- 1. Sources -->
-  <div v-if="pluginId === 'sources'" class="space-y-4">
-    <p class="text-xs text-ink-secondary">管理需要持续关注的 115 云端目录或本地 NAS 目录，便于快速进入工作台扫描与归档。</p>
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-2">
-      <select v-model="newSrc.kind" @change="newSrc.target = ''" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent">
-        <option value="cloud_115">115 云目录</option>
-        <option value="local_dir">本地 NAS 目录</option>
-      </select>
-      <input v-model="newSrc.name" placeholder="来源名称（如 115 离线目录）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-      <div class="flex gap-1.5">
-        <input v-model="newSrc.target" :placeholder="newSrc.kind === 'cloud_115' ? '目录 CID' : '/media/downloads'" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-        <button class="shrink-0 h-10 px-2.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pickSourceFolder">选目录</button>
-      </div>
-      <button class="h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold hover:bg-subtle" @click="addSourceItem">+ 添加来源</button>
-    </div>
-    <div v-if="!sources.length" class="py-6 text-center text-xs text-ink-muted border border-dashed border-subtle rounded-xl">暂未配置监控来源</div>
-    <div v-else class="space-y-2">
-      <div v-for="(s, i) in sources" :key="s.id || i" class="flex items-center justify-between gap-2 p-3 rounded-xl border border-subtle">
-        <div class="flex items-center gap-2.5 min-w-0">
-          <input type="checkbox" v-model="s.enabled" class="w-4 h-4 accent-blue-600" />
-          <span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-subtle">{{ s.kind === 'cloud_115' ? '115 云端' : '本地目录' }}</span>
-          <div class="min-w-0">
-            <div class="text-sm font-semibold truncate">{{ s.name }}</div>
-            <div class="text-xs font-mono text-ink-muted truncate">{{ s.target }}</div>
-          </div>
-        </div>
-        <button class="text-xs text-rose-500 font-semibold shrink-0" @click="removeSourceItem(i)">删除</button>
-      </div>
-    </div>
-  </div>
-
   <!-- 2. Year Rules -->
-  <div v-else-if="pluginId === 'year_rules'" class="space-y-4">
+  <div v-if="pluginId === 'year_rules'" class="space-y-4">
     <div>
       <label class="block text-xs font-semibold text-ink-secondary mb-1.5">旧资源年份阈值（早于该年份的资源归入待清理/低优先级）</label>
       <input v-model.number="yearForm.delete_before_year" type="number" min="1990" max="2035" class="w-40 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
@@ -461,7 +357,7 @@ defineExpose({ save, saving })
 
   <!-- 3. Junk & Dedup -->
   <div v-else-if="pluginId === 'junk'" class="space-y-4">
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
       <div>
         <label class="block text-xs font-semibold text-ink-secondary mb-1.5">小视频过滤阈值（MB）</label>
         <input v-model.number="junkForm.small_video_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
@@ -469,14 +365,6 @@ defineExpose({ save, saving })
       <div>
         <label class="block text-xs font-semibold text-ink-secondary mb-1.5">含广告词文件体积上限（MB）</label>
         <input v-model.number="junkForm.ad_keyword_max_mb" type="number" min="0" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-      </div>
-      <div>
-        <label class="block text-xs font-semibold text-ink-secondary mb-1.5">同 SHA1 查重保留策略</label>
-        <select v-model="junkForm.dedup_keep_policy" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent">
-          <option value="cleanest">保留命名最干净的</option>
-          <option value="newest">保留最新上传的</option>
-          <option value="oldest">保留最早上传的</option>
-        </select>
       </div>
     </div>
     <div>
