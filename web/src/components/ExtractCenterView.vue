@@ -355,12 +355,12 @@ async function triggerFromPeek(route) {
           <p class="text-xs text-ink-muted mt-0.5">支持 115 云端与 NAS 本地挂载目录递归扫描、分卷归组、ZIP 零流量预检与单并发 7zz 解压</p>
         </div>
         <div class="inline-flex rounded-xl bg-subtle/80 p-0.5 border border-subtle shrink-0 self-start">
-          <button class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition"
+          <button class="px-3.5 py-1.5 rounded-xl text-xs font-semibold transition"
                   :class="mode === 'cloud_115' ? 'bg-surface text-accent dark:text-blue-300 shadow-sm' : 'text-ink-secondary hover:text-ink'"
                   @click="switchMode('cloud_115')">
             115 云端目录
           </button>
-          <button class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition"
+          <button class="px-3.5 py-1.5 rounded-xl text-xs font-semibold transition"
                   :class="mode === 'local' ? 'bg-surface text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-ink-secondary hover:text-ink'"
                   @click="switchMode('local')">
             NAS 本地挂载
@@ -408,18 +408,18 @@ async function triggerFromPeek(route) {
             { k: 'local_7zz', l: '本地 7zz', n: routeCounts.local_7zz },
             { k: 'skip_missing_volume', l: '分卷缺失', n: routeCounts.skip_missing_volume }
           ]" :key="tabItem.k"
-            class="px-2.5 py-1 rounded-lg text-xs font-medium border transition"
+            class="px-2.5 py-1 rounded-xl text-xs font-medium border transition"
             :class="routeFilter === tabItem.k ? 'border-accent bg-accent/10 text-accent dark:text-blue-300 font-semibold' : 'border-subtle bg-surface text-ink-secondary hover:border-strong'"
             @click="routeFilter = tabItem.k">
             {{ tabItem.l }} <span class="font-mono num-tabular ml-0.5">{{ tabItem.n }}</span>
           </button>
         </div>
         <div class="flex items-center gap-2">
-          <input v-model="query" placeholder="筛选文件名..." class="w-40 h-8 px-2.5 rounded-lg text-xs border border-subtle bg-subtle/50 focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="toggleSelectAll">
+          <input v-model="query" placeholder="筛选文件名..." class="w-40 h-8 px-2.5 rounded-xl text-xs border border-subtle bg-subtle/50 focus:bg-surface focus:outline-none focus:border-accent" />
+          <button class="h-8 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="toggleSelectAll">
             {{ selectedVisibleCount >= selectableItems.length && selectableItems.length > 0 ? '取消全选' : '全选当前' }}
           </button>
-          <button :disabled="submitting || selectedVisibleCount === 0" class="h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-45 transition" @click="submitSelected">
+          <button :disabled="submitting || selectedVisibleCount === 0" class="h-8 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-45 transition" @click="submitSelected">
             {{ submitting ? '提交中...' : `批量提交 (${selectedVisibleCount})` }}
           </button>
         </div>
@@ -467,12 +467,12 @@ async function triggerFromPeek(route) {
             </div>
           </div>
           <div class="flex items-center gap-2 shrink-0 pl-7 sm:pl-0">
-            <button v-if="it.can_peek_zip" class="h-8 px-3 rounded-lg border border-violet-500/30 bg-violet-500/10 text-violet-600 dark:text-violet-300 hover:bg-violet-600 hover:text-white text-xs font-semibold transition" @click="openZipPeek(it)">
+            <button v-if="it.can_peek_zip" class="h-8 px-3 rounded-xl border border-violet-500/30 bg-violet-500/10 text-violet-600 dark:text-violet-300 hover:bg-violet-600 hover:text-white text-xs font-semibold transition" @click="openZipPeek(it)">
               ZIP 预检
             </button>
             <button v-if="it.route !== 'skip_missing_volume'"
                     :disabled="busyItemIds.has(it.id) || submitting"
-                    class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-accent hover:text-accent text-xs font-semibold transition disabled:opacity-45"
+                    class="h-8 px-3 rounded-xl border border-subtle bg-surface hover:border-accent hover:text-accent text-xs font-semibold transition disabled:opacity-45"
                     @click="handleRowExtract(it)">
               {{ busyItemIds.has(it.id) ? '提交中...' : (submittedIds.has(it.id) ? '已提交' : '立即解压') }}
             </button>
@@ -489,7 +489,7 @@ async function triggerFromPeek(route) {
             <h3 class="font-bold text-base text-ink truncate">ZIP 内部结构零流量预检</h3>
             <p class="text-xs font-mono text-ink-muted truncate mt-0.5">{{ peekItem?.name }}</p>
           </div>
-          <button class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary shrink-0" @click="peekOpen = false">关闭</button>
+          <button class="h-8 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary shrink-0" @click="peekOpen = false">关闭</button>
         </div>
 
         <div v-if="peekLoading" class="flex-1 flex items-center justify-center text-sm text-ink-muted">
@@ -497,7 +497,7 @@ async function triggerFromPeek(route) {
         </div>
         <div v-else-if="peekErr" class="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
           <p class="text-sm text-rose-500 dark:text-rose-400">{{ peekErr }}</p>
-          <button class="h-9 px-4 rounded-lg border border-subtle bg-surface text-xs font-semibold" @click="openZipPeek(peekItem)">重试预检</button>
+          <button class="h-9 px-4 rounded-xl border border-subtle bg-surface text-xs font-semibold" @click="openZipPeek(peekItem)">重试预检</button>
         </div>
         <template v-else-if="peekData">
           <div class="px-6 py-3 bg-subtle/35 border-b border-subtle flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -514,18 +514,18 @@ async function triggerFromPeek(route) {
               </span>
             </div>
             <div class="relative">
-              <input v-model="peekQuery" placeholder="搜索压缩包内文件..." class="w-48 h-8 pl-3 pr-7 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
+              <input v-model="peekQuery" placeholder="搜索压缩包内文件..." class="w-48 h-8 pl-3 pr-7 rounded-xl text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
               <button v-if="peekQuery" class="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-ink-muted hover:text-ink" @click="peekQuery = ''">✕</button>
             </div>
           </div>
 
           <div v-if="peekData.has_encrypted" class="px-6 py-2.5 bg-amber-500/10 border-b border-subtle flex items-center gap-2.5 shrink-0">
             <span class="text-xs font-medium text-amber-700 dark:text-amber-300 shrink-0">解压密码：</span>
-            <input v-model="peekPassword" type="password" placeholder="留空则自动尝试密码本，也可在此直接输入" class="flex-1 h-8 px-3 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
+            <input v-model="peekPassword" type="password" placeholder="留空则自动尝试密码本，也可在此直接输入" class="flex-1 h-8 px-3 rounded-xl text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
           </div>
 
           <div class="flex-1 overflow-y-auto loom-scroll px-6 py-3 space-y-1.5">
-            <div v-if="peekData.truncated" class="mb-2 px-3 py-1.5 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
+            <div v-if="peekData.truncated" class="mb-2 px-3 py-1.5 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
               条目过多，仅展示前 {{ peekData.entries.length }} 项。
             </div>
             <div v-if="!filteredPeekEntries.length" class="py-12 text-center text-xs text-ink-muted">
@@ -543,10 +543,10 @@ async function triggerFromPeek(route) {
           <div class="px-6 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
             <span class="text-xs text-ink-secondary">{{ peekData.reason }}</span>
             <div class="flex items-center gap-2">
-              <button v-if="peekItem?.mode === 'cloud_115'" :disabled="peekSubmitting" class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-accent text-xs font-semibold text-ink transition disabled:opacity-45" @click="triggerFromPeek('cloud_115')">
+              <button v-if="peekItem?.mode === 'cloud_115'" :disabled="peekSubmitting" class="h-9 px-4 rounded-xl border border-subtle bg-surface hover:border-accent text-xs font-semibold text-ink transition disabled:opacity-45" @click="triggerFromPeek('cloud_115')">
                 {{ peekSubmitting ? '提交中...' : '115 云解压' }}
               </button>
-              <button :disabled="peekSubmitting" class="h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition disabled:opacity-45" @click="triggerFromPeek('local_7zz')">
+              <button :disabled="peekSubmitting" class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition disabled:opacity-45" @click="triggerFromPeek('local_7zz')">
                 {{ peekSubmitting ? '提交中...' : '本地 7zz 解压' }}
               </button>
             </div>

@@ -4,11 +4,11 @@ export default {
   theme: {
     extend: {
       fontSize: {
-        xs: ['14px', { lineHeight: '1.45' }],
-        sm: ['15px', { lineHeight: '1.5' }],
-        base: ['16px', { lineHeight: '1.55' }],
-        lg: ['18px', { lineHeight: '1.45' }],
-        xl: ['20px', { lineHeight: '1.35' }],
+        xs: ['12.5px', { lineHeight: '1.45' }],
+        sm: ['14px', { lineHeight: '1.5' }],
+        base: ['15px', { lineHeight: '1.55' }],
+        lg: ['17px', { lineHeight: '1.45' }],
+        xl: ['19px', { lineHeight: '1.35' }],
         '2xl': ['24px', { lineHeight: '1.25' }]
       },
       fontFamily: {

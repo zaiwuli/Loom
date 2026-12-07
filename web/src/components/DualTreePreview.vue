@@ -537,7 +537,7 @@ function confirmReset() {
            class="loom-card rounded-xl overflow-hidden flex-col min-h-[340px] md:min-h-0 md:h-full">
         <div class="h-10 px-3 border-b border-subtle flex items-center justify-between gap-2 text-xs shrink-0">
           <div class="flex items-center gap-1.5 min-w-0 overflow-x-auto whitespace-nowrap">
-            <button v-if="srcDir && !isFlatFilter" title="返回上级" class="w-6 h-6 rounded-md bg-subtle hover:bg-accent/15 hover:text-accent flex items-center justify-center shrink-0 transition" @click="srcDir = parentOf(srcDir)">
+            <button v-if="srcDir && !isFlatFilter" title="返回上级" class="w-6 h-7 rounded-md bg-subtle hover:bg-accent/15 hover:text-accent flex items-center justify-center shrink-0 transition" @click="srcDir = parentOf(srcDir)">
               <PluginIcon icon="arrowLeft" class="w-3.5 h-3.5" />
             </button>
             <button class="font-semibold transition" :class="srcDir ? 'text-ink-muted hover:text-accent' : 'text-ink'" @click="srcDir = ''">原目录</button>
@@ -547,10 +547,10 @@ function confirmReset() {
             </template>
           </div>
           <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle shrink-0">
-            <button title="列表视图" class="w-6 h-6 rounded-md flex items-center justify-center transition" :class="srcView === 'list' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="srcView = 'list'">
+            <button title="列表视图" class="w-6 h-7 rounded-md flex items-center justify-center transition" :class="srcView === 'list' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="srcView = 'list'">
               <PluginIcon icon="list" class="w-3.5 h-3.5" />
             </button>
-            <button title="图标网格视图" class="w-6 h-6 rounded-md flex items-center justify-center transition" :class="srcView === 'grid' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="srcView = 'grid'">
+            <button title="图标网格视图" class="w-6 h-7 rounded-md flex items-center justify-center transition" :class="srcView === 'grid' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="srcView = 'grid'">
               <PluginIcon icon="grid" class="w-3.5 h-3.5" />
             </button>
           </div>
@@ -608,7 +608,7 @@ function confirmReset() {
            class="loom-card rounded-xl overflow-hidden flex-col min-h-[340px] md:min-h-0 md:h-full">
         <div class="h-10 px-3 border-b border-subtle flex items-center justify-between gap-2 text-xs shrink-0">
           <div class="flex items-center gap-1.5 min-w-0 overflow-x-auto whitespace-nowrap">
-            <button v-if="dstDir && !isFlatFilter" title="返回上级" class="w-6 h-6 rounded-md bg-subtle hover:bg-accent/15 hover:text-accent flex items-center justify-center shrink-0 transition" @click="dstDir = parentOf(dstDir)">
+            <button v-if="dstDir && !isFlatFilter" title="返回上级" class="w-6 h-7 rounded-md bg-subtle hover:bg-accent/15 hover:text-accent flex items-center justify-center shrink-0 transition" @click="dstDir = parentOf(dstDir)">
               <PluginIcon icon="arrowLeft" class="w-3.5 h-3.5" />
             </button>
             <button class="font-semibold transition"
@@ -630,10 +630,10 @@ function confirmReset() {
           <div class="flex items-center gap-1.5 shrink-0">
             <button v-if="clipboardKeys.length" class="h-7 px-2.5 rounded-md bg-accent text-white text-xs font-semibold" @click="pasteInto(dstDir)">粘贴到此 ({{ clipboardKeys.length }})</button>
             <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle">
-              <button title="列表视图" class="w-6 h-6 rounded-md flex items-center justify-center transition" :class="dstView === 'list' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="setDstView('list')">
+              <button title="列表视图" class="w-6 h-7 rounded-md flex items-center justify-center transition" :class="dstView === 'list' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="setDstView('list')">
                 <PluginIcon icon="list" class="w-3.5 h-3.5" />
               </button>
-              <button title="图标网格视图" class="w-6 h-6 rounded-md flex items-center justify-center transition" :class="dstView === 'grid' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="setDstView('grid')">
+              <button title="图标网格视图" class="w-6 h-7 rounded-md flex items-center justify-center transition" :class="dstView === 'grid' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="setDstView('grid')">
                 <PluginIcon icon="grid" class="w-3.5 h-3.5" />
               </button>
             </div>
@@ -755,13 +755,13 @@ function confirmReset() {
                ]">
             <input type="checkbox" v-model="e.item.selected" :disabled="!e.item.fid || e.item.locked" class="absolute top-2 left-2 w-3.5 h-3.5 accent-blue-600 transition-opacity" :class="e.item.selected ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'" />
             <div class="absolute top-1.5 right-1.5 flex items-center gap-0.5 bg-surface/95 border border-subtle rounded-lg p-0.5 shadow-sm transition-opacity opacity-100 md:opacity-0 md:group-hover:opacity-100">
-              <button title="重命名" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key, e.item.proposed_name)">
+              <button title="重命名" class="w-6 h-7 rounded hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key, e.item.proposed_name)">
                 <PluginIcon icon="edit" class="w-3.5 h-3.5" />
               </button>
-              <button title="定位原文件" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center" @click="locateSource(e)">
+              <button title="定位原文件" class="w-6 h-7 rounded hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center" @click="locateSource(e)">
                 <PluginIcon icon="crosshair" class="w-3.5 h-3.5" />
               </button>
-              <button title="剪贴" class="w-6 h-6 rounded flex items-center justify-center" :class="clipboardSet.has(e.key) ? 'bg-accent text-white' : 'hover:bg-subtle text-ink-secondary'" @click="toggleCutSingle(e.key)">
+              <button title="剪贴" class="w-6 h-7 rounded flex items-center justify-center" :class="clipboardSet.has(e.key) ? 'bg-accent text-white' : 'hover:bg-subtle text-ink-secondary'" @click="toggleCutSingle(e.key)">
                 <PluginIcon icon="scissors" class="w-3.5 h-3.5" />
               </button>
             </div>

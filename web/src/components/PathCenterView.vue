@@ -345,7 +345,7 @@ defineExpose({ save, saving, refresh })
       </div>
       <div class="p-4 space-y-3">
         <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-          <select v-model="newSrc.kind" @change="newSrc.target = ''" class="sm:col-span-3 h-9 px-2.5 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
+          <select v-model="newSrc.kind" @change="newSrc.target = ''" class="sm:col-span-3 h-10 px-3 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
             <option value="cloud_115">115 云端目录</option>
             <option value="local_dir">NAS 本地挂载目录</option>
           </select>
