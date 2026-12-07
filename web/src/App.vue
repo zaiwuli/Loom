@@ -82,7 +82,7 @@ const wbTruncateWarn = ref('')
 const wbFailedIds = ref([])
 const wbRollbackPlan = ref('')
 const wbExecProgress = ref({ done: 0, total: 0 })
-const exportDepth = ref(3)
+const exportDepth = ref(0)
 const aiMenuOpen = ref(false)
 const showRawCidInput = ref(false)
 const gitPlanCfg = ref({ repo: 'zaiwuli/loom-plans', branch: 'main', plans_dir: 'plans', token: '', has_token: false })
@@ -790,16 +790,24 @@ async function export115Tree() {
   if (exportBusy.value) return
   exportBusy.value = true
   wbTruncateWarn.value = ''
+  const depth = Number(exportDepth.value)
+  const isCloudFull = Number.isNaN(depth) || depth === 0
   try {
     const res = await api('/api/v1/plans/export-115', {
       method: 'POST',
-      body: { cid: wbScanCid.value || p115Form.value.cloud_root_cid || '0', max_depth: Number(exportDepth.value) || 3 },
-      timeoutMs: 90000
+      body: {
+        cid: wbScanCid.value || p115Form.value.cloud_root_cid || '0',
+        max_depth: isCloudFull ? 0 : depth,
+        mode: isCloudFull ? 'cloud_full' : 'walk'
+      },
+      timeoutMs: isCloudFull ? 150000 : 90000
     })
     downloadTextFile(res.filename || 'loom.loom.tree', res.encoded)
     if (res.truncated && res.truncate_reason) {
       wbTruncateWarn.value = res.truncate_reason
       showToast(`已导出 ${res.count} 项（已触发目录上限截断，请看页面提示）`)
+    } else if (res.mode === 'cloud_full') {
+      showToast(`已通过 115 云端导出全部层级目录清单（共 ${res.count} 项）`)
     } else {
       showToast(`已导出脱敏目录清单（共 ${res.count} 项）`)
     }
@@ -1741,6 +1749,7 @@ onUnmounted(() => {
                 <div class="inline-flex items-center gap-1 rounded-lg border border-subtle bg-subtle/50 px-2 h-8">
                   <span class="text-ink-muted">深度</span>
                   <select v-model="exportDepth" class="bg-transparent font-semibold focus:outline-none">
+                    <option :value="0">全部层级（云端）</option>
                     <option :value="1">1层</option>
                     <option :value="2">2层</option>
                     <option :value="3">3层</option>
@@ -1748,7 +1757,7 @@ onUnmounted(() => {
                     <option :value="5">5层</option>
                   </select>
                 </div>
-                <button :disabled="exportBusy" class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium disabled:opacity-50" @click="export115Tree">{{ exportBusy ? '导出中...' : '导出脱敏目录清单' }}</button>
+                <button :disabled="exportBusy" class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium disabled:opacity-50" @click="export115Tree">{{ exportBusy ? (Number(exportDepth) === 0 ? '云端导出中...' : '导出中...') : '导出脱敏目录清单' }}</button>
                 <label class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium inline-flex items-center cursor-pointer">
                   转码外部 .txt
                   <input type="file" accept=".txt" class="hidden" @change="onUploadTxtEncode" />
