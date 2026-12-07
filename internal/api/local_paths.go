@@ -235,7 +235,12 @@ func (s *Server) saveLocalPathsConfig(ctx context.Context, req LocalPathsConfig)
 	}
 	work, err := s.validateWithinHardRoot("本地 7-Zip 暂存盘", req.WorkDir, s.hardWorkDir(), false)
 	if err != nil {
-		return LocalPathsConfig{}, err
+		// Allow single-mount NAS setups where work dir lives inside /media (e.g. /media/.loom-work).
+		if alt, altErr := s.validateWithinHardRoot("本地 7-Zip 暂存盘", req.WorkDir, s.hardMediaRoot(), false); altErr == nil {
+			work = alt
+		} else {
+			return LocalPathsConfig{}, err
+		}
 	}
 	extractOut, err := s.validateWithinHardRoot("本地解压输出目录", req.ExtractOutput, s.hardMediaRoot(), true)
 	if err != nil {
@@ -267,6 +272,14 @@ func (s *Server) effectiveWorkCacheDir(ctx context.Context) string {
 		st := inspectMountPath("work", "本地 7-Zip 暂存盘", cfg.WorkDir, cfg.MinFreeSpaceGB)
 		if st.Exists && st.IsDir && st.Writable {
 			return filepath.Join(cfg.WorkDir, "cache")
+		}
+	}
+	mediaRoot := s.hardMediaRoot()
+	mediaSt := inspectMountPath("media", "NAS 媒体总目录", mediaRoot, cfg.MinFreeSpaceGB)
+	if mediaSt.Exists && mediaSt.IsDir && mediaSt.Writable {
+		fallbackWork := filepath.Join(mediaRoot, ".loom-work")
+		if err := os.MkdirAll(fallbackWork, 0o755); err == nil {
+			return filepath.Join(fallbackWork, "cache")
 		}
 	}
 	base := strings.TrimSpace(s.cfg.DataDir)
@@ -769,5 +782,75 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"paths": s.buildPathsCenterPayload(r.Context()),
+	})
+}
+
+func (s *Server) handleInitLocalDirs(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	mediaRoot := s.hardMediaRoot()
+	cfg := s.loadLocalPathsConfig(ctx)
+	mediaSt := inspectMountPath("media", "NAS 媒体总目录", mediaRoot, cfg.MinFreeSpaceGB)
+	if !mediaSt.Exists || !mediaSt.IsDir || !mediaSt.Writable {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{
+			"error": fmt.Sprintf("本地总目录 %s 未挂载或不可写，请先在 Docker Compose 中挂载该目录", mediaRoot),
+		})
+		return
+	}
+
+	inboxDir := filepath.Join(mediaRoot, "待解压")
+	extractOutDir := filepath.Join(mediaRoot, "解压输出")
+	origArchiveDir := filepath.Join(mediaRoot, "原包留存")
+	workDir := filepath.Join(mediaRoot, ".loom-work")
+
+	for _, dir := range []string{inboxDir, extractOutDir, origArchiveDir, workDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("创建目录 %s 失败：%v", dir, err)})
+			return
+		}
+	}
+
+	cfg.MediaRoot = mediaRoot
+	cfg.ExtractOutput = extractOutDir
+	// If separate /work is not mounted or writable, use /media/.loom-work automatically.
+	hardWorkSt := inspectMountPath("work", "本地 7-Zip 暂存盘", s.hardWorkDir(), cfg.MinFreeSpaceGB)
+	if !hardWorkSt.Exists || !hardWorkSt.IsDir || !hardWorkSt.Writable {
+		cfg.WorkDir = workDir
+	}
+	if _, err := s.saveLocalPathsConfig(ctx, cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	var srcCfg SourcesConfig
+	_, _ = s.store.GetJSON(ctx, "sources_config", &srcCfg)
+	hasInbox := false
+	for i := range srcCfg.Items {
+		if srcCfg.Items[i].Kind == "local_dir" && filepath.Clean(srcCfg.Items[i].Target) == filepath.Clean(inboxDir) {
+			srcCfg.Items[i].Enabled = true
+			hasInbox = true
+			break
+		}
+	}
+	if !hasInbox {
+		srcCfg.Items = append(srcCfg.Items, SourceItem{
+			ID:      fmt.Sprintf("local_inbox_%d", time.Now().UnixNano()),
+			Kind:    "local_dir",
+			Name:    "本地待解压",
+			Target:  inboxDir,
+			Enabled: true,
+		})
+	}
+	_ = s.store.SetJSON(ctx, "sources_config", srcCfg)
+
+	s.store.AppendLog(ctx, "settings", "info", fmt.Sprintf("已一键初始化本地目录：%s、%s、%s", inboxDir, extractOutDir, origArchiveDir))
+	s.bus.Publish(events.Event{Type: "settings_updated", Topic: "settings", Message: "已一键初始化本地目录"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+		"dirs": map[string]string{
+			"inbox":            inboxDir,
+			"extract_output":   extractOutDir,
+			"original_archive": origArchiveDir,
+			"work_dir":         cfg.WorkDir,
+		},
 	})
 }

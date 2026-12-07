@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -291,7 +292,7 @@ func scanLocalArchives(ctx context.Context, realTarget, displayRoot, rootReal st
 			return filepath.SkipAll
 		}
 		name := d.Name()
-		if path != realTarget && strings.HasPrefix(name, ".") {
+		if path != realTarget && (strings.HasPrefix(name, ".") || (d.IsDir() && name == "原包留存")) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -745,9 +746,15 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		}
 		s.markLocalMonitorProcessed(bgCtx, fp)
 
+		// Reuse unpack OriginalAction (keep | archive | delete) only when files were actually extracted.
+		origNote := ""
+		if len(res.Files) > 0 {
+			origNote = s.applyLocalOriginalAction(bgCtx, unpackCfg, curVS.Members)
+		}
+
 		// Optional OCR cover hint when loom-ocr is enabled (best-effort, joins OutputPath safely).
 		ocrNote := s.tryOCRSampleOnExtracted(bgCtx, res.OutputPath, res.Files)
-		msg := fmt.Sprintf("NAS 本地 7zz 解压完成（共 %d 个文件），输出：%s%s", len(res.Files), res.OutputPath, ocrNote)
+		msg := fmt.Sprintf("NAS 本地 7zz 解压完成（共 %d 个文件），输出：%s%s%s", len(res.Files), res.OutputPath, origNote, ocrNote)
 		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
@@ -1030,4 +1037,110 @@ func (s *Server) pollLocalMonitoredDirs(ctx context.Context, tracker *localMonit
 			}
 		}
 	}
+}
+
+func (s *Server) applyLocalOriginalAction(ctx context.Context, unpackCfg UnpackConfig, members []string) string {
+	action := strings.TrimSpace(unpackCfg.OriginalAction)
+	if action == "" || action == "keep" || len(members) == 0 {
+		return ""
+	}
+	roots := s.allowedLocalRoots(ctx)
+	safeMembers := make([]string, 0, len(members))
+	for _, m := range members {
+		realM, err := filepath.EvalSymlinks(m)
+		if err != nil {
+			continue
+		}
+		allowed := false
+		for _, r := range roots {
+			rReal, rErr := filepath.EvalSymlinks(r.Path)
+			if rErr != nil {
+				rReal = filepath.Clean(r.Path)
+			}
+			if isWithinRealRoot(realM, rReal) {
+				allowed = true
+				break
+			}
+		}
+		if allowed {
+			safeMembers = append(safeMembers, realM)
+		}
+	}
+	if len(safeMembers) == 0 {
+		return ""
+	}
+
+	switch action {
+	case "delete":
+		deleted := 0
+		for _, m := range safeMembers {
+			if err := os.Remove(m); err == nil {
+				deleted++
+			}
+		}
+		if deleted > 0 {
+			return fmt.Sprintf("；已删除本地原包（%d 个文件）", deleted)
+		}
+	case "archive":
+		archiveDir := filepath.Join(s.hardMediaRoot(), "原包留存", time.Now().Format("2006-01-02"))
+		if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+			s.store.AppendLog(ctx, "extract", "warn", "创建本地原包留存目录失败："+err.Error())
+			return ""
+		}
+		moved := 0
+		for _, m := range safeMembers {
+			dst := uniqueLocalPath(filepath.Join(archiveDir, filepath.Base(m)))
+			if err := moveLocalFile(m, dst); err == nil {
+				moved++
+			}
+		}
+		if moved > 0 {
+			return fmt.Sprintf("；原包已移入原包留存（%d 个文件）", moved)
+		}
+	}
+	return ""
+}
+
+func uniqueLocalPath(dst string) string {
+	if _, err := os.Stat(dst); os.IsNotExist(err) {
+		return dst
+	}
+	ext := filepath.Ext(dst)
+	stem := strings.TrimSuffix(dst, ext)
+	for i := 1; i <= 999; i++ {
+		cand := fmt.Sprintf("%s_%d%s", stem, i, ext)
+		if _, err := os.Stat(cand); os.IsNotExist(err) {
+			return cand
+		}
+	}
+	return fmt.Sprintf("%s_%d%s", stem, time.Now().UnixNano(), ext)
+}
+
+func moveLocalFile(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		_ = in.Close()
+		return err
+	}
+	_, cpErr := io.Copy(out, in)
+	closeInErr := in.Close()
+	closeOutErr := out.Close()
+	if cpErr != nil || closeInErr != nil || closeOutErr != nil {
+		_ = os.Remove(dst)
+		if cpErr != nil {
+			return cpErr
+		}
+		if closeOutErr != nil {
+			return closeOutErr
+		}
+		return closeInErr
+	}
+	return os.Remove(src)
 }
