@@ -41,13 +41,8 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 			var tokens []APITokenRecord
 			_, _ = s.store.GetJSON(r.Context(), "api_tokens", &tokens)
 
-			refHostOK := false
-			if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
-				if ru, err := url.Parse(ref); err == nil && strings.EqualFold(ru.Host, r.Host) {
-					refHostOK = true
-				}
-			}
-			isSameOriginUI := strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "same-origin") && refHostOK
+			secFetch := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
+			isSameOriginUI := strings.EqualFold(secFetch, "same-origin") || (secFetch == "" && isSameHostHeader(r))
 			if authHeader != "" || (len(tokens) > 0 && !isSameOriginUI) {
 				if !validateBearerToken(authHeader, tokens) {
 					writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权：请提供有效的 Authorization: Bearer <token>"})
@@ -58,6 +53,31 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isSameHostHeader(r *http.Request) bool {
+	reqHosts := []string{strings.TrimSpace(r.Host)}
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
+		for _, h := range strings.Split(fwd, ",") {
+			if h = strings.TrimSpace(h); h != "" {
+				reqHosts = append(reqHosts, h)
+			}
+		}
+	}
+	for _, raw := range []string{r.Header.Get("Origin"), r.Header.Get("Referer")} {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			for _, h := range reqHosts {
+				if strings.EqualFold(u.Host, h) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func validateBearerToken(header string, tokens []APITokenRecord) bool {
