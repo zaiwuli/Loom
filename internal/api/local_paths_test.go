@@ -276,7 +276,7 @@ func TestInitLocalDirsAndLocalOriginalAction(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("init-dirs failed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	for _, sub := range []string{"待解压", "解压输出", "原包留存", "暂存"} {
+	for _, sub := range []string{"待解压", "解压输出", "原包留存", ".loom-work"} {
 		if st, err := os.Stat(filepath.Join(mediaDir, sub)); err != nil || !st.IsDir() {
 			t.Fatalf("expected dir %s to be created: err=%v", sub, err)
 		}
