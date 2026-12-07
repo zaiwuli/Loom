@@ -234,6 +234,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/p115/folders", s.handleListFolders)
 	s.mux.HandleFunc("GET /api/v1/local/status", s.handleLocalStatus)
 	s.mux.HandleFunc("GET /api/v1/local/folders", s.handleLocalFolders)
+	s.mux.HandleFunc("POST /api/v1/local/init-dirs", s.handleInitLocalDirs)
 	s.mux.HandleFunc("GET /api/v1/settings/paths", s.handleGetPathsCenter)
 	s.mux.HandleFunc("PUT /api/v1/settings/paths", s.handlePutPathsCenter)
 	s.mux.HandleFunc("POST /api/v1/p115/init-dirs", s.handleInitCloudDirs)

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
@@ -261,5 +262,49 @@ func TestPathsCenterUnifiedSavePreservesSecretsAndRules(t *testing.T) {
 	rulesAfter, _ := srv.store.LoadRules(ctx)
 	if rulesAfter.DefaultOutputRootCID != "104" {
 		t.Fatalf("expected archive default_output_root_cid=104, got %s", rulesAfter.DefaultOutputRootCID)
+	}
+}
+
+func TestInitLocalDirsAndLocalOriginalAction(t *testing.T) {
+	mediaDir := t.TempDir()
+	srv := newTestServer(t, mediaDir, filepath.Join(t.TempDir(), "missing-work"))
+
+	// 1. One-click init local dirs under /media (no separate /work mount needed)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/local/init-dirs", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("init-dirs failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	for _, sub := range []string{"待解压", "解压输出", "原包留存", ".loom-work"} {
+		if st, err := os.Stat(filepath.Join(mediaDir, sub)); err != nil || !st.IsDir() {
+			t.Fatalf("expected dir %s to be created: err=%v", sub, err)
+		}
+	}
+
+	// 2. Test OriginalAction = archive moves archive to 原包留存/YYYY-MM-DD/
+	sample1 := filepath.Join(mediaDir, "待解压", "pack1.zip")
+	if err := os.WriteFile(sample1, []byte("zip1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	note1 := srv.applyLocalOriginalAction(t.Context(), UnpackConfig{OriginalAction: "archive"}, []string{sample1})
+	if !strings.Contains(note1, "原包留存") {
+		t.Fatalf("expected archive note, got %q", note1)
+	}
+	if _, err := os.Stat(sample1); !os.IsNotExist(err) {
+		t.Fatalf("expected sample1 moved out of inbox")
+	}
+
+	// 3. Test OriginalAction = delete removes archive cleanly
+	sample2 := filepath.Join(mediaDir, "待解压", "pack2.zip")
+	if err := os.WriteFile(sample2, []byte("zip2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	note2 := srv.applyLocalOriginalAction(t.Context(), UnpackConfig{OriginalAction: "delete"}, []string{sample2})
+	if !strings.Contains(note2, "已删除本地原包") {
+		t.Fatalf("expected delete note, got %q", note2)
+	}
+	if _, err := os.Stat(sample2); !os.IsNotExist(err) {
+		t.Fatalf("expected sample2 deleted")
 	}
 }

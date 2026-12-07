@@ -14,6 +14,7 @@ const loading = ref(false)
 const saving = ref(false)
 const statusLoading = ref(false)
 const showComposeHint = ref(false)
+const initLocalBusy = ref(false)
 
 const form = ref({
   p115: { connected: false, cloud_root_cid: '', cloud_root_name: '', offline_cid: '', offline_name: '' },
@@ -48,6 +49,17 @@ async function loadPaths() {
   } finally {
     loading.value = false
   }
+}
+
+async function initLocalDirs() {
+  if (initLocalBusy.value) return
+  initLocalBusy.value = true
+  try {
+    const res = await api('/api/v1/local/init-dirs', { method: 'POST', body: {} })
+    await Promise.all([loadPaths(), loadLocalStatus()])
+    emit('toast', `已初始化本地目录：待解压 / 解压输出 / 原包留存（暂存：${res.dirs?.work_dir || '.loom-work'}）`)
+  } catch (e) { emit('toast', e.message) }
+  finally { initLocalBusy.value = false }
 }
 
 async function loadLocalStatus() {
@@ -192,13 +204,11 @@ defineExpose({ save, saving, refresh })
           </button>
         </div>
         <pre v-if="showComposeHint" class="p-3 rounded-xl bg-subtle/70 border border-subtle text-[11px] font-mono text-ink-secondary overflow-x-auto leading-relaxed">volumes:
-  - ./data:/data
-  # 普通本地 NAS 媒体总目录：
-  - /volume1/Media:/media
-  # 若挂载 CloudDrive2 / rclone FUSE，必须加 :rslave：
-  # - /volume1/CloudNAS:/media:rslave
-  # 本地 7-Zip 流式解压暂存盘（独立大容量盘防爆盘）：
-  - /volume1/Cache/loom-work:/work</pre>
+  - /volume1/docker/loom/data:/data
+  # 单挂一个本地总目录，Loom 自动在里面建 待解压 / 解压输出 / 原包留存 / .loom-work：
+  - /volume1/Loom:/media
+  # 如需同时挂载 CloudDrive2（115），保留 :rslave：
+  # - /volume1/CloudNAS:/media/115:rslave</pre>
       </div>
     </section>
 
@@ -271,9 +281,14 @@ defineExpose({ save, saving, refresh })
 
     <!-- 3. NAS Local Mount & Staging Paths -->
     <section class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-      <div class="px-4 py-3 bg-subtle/30">
-        <h3 class="text-[13px] font-semibold text-ink">NAS 本地挂载与暂存路径</h3>
-        <p class="text-xs text-ink-muted mt-0.5">配置容器内映射的本地总目录与 7-Zip 暂存盘（严禁指向根目录 /）</p>
+      <div class="px-4 py-3 bg-subtle/30 flex items-center justify-between gap-2">
+        <div>
+          <h3 class="text-[13px] font-semibold text-ink">NAS 本地挂载与暂存路径</h3>
+          <p class="text-xs text-ink-muted mt-0.5">单挂 /media 总目录即可一键生成「待解压 / 解压输出 / 原包留存 / .loom-work」</p>
+        </div>
+        <button :disabled="initLocalBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent dark:text-blue-300 ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-white text-xs font-semibold transition disabled:opacity-50" @click="initLocalDirs">
+          {{ initLocalBusy ? '创建中...' : '一键初始化本地目录' }}
+        </button>
       </div>
 
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
