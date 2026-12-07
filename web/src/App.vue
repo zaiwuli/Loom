@@ -27,6 +27,7 @@ const tab = ref('tasks')
 const theme = ref('light')
 const health = ref({ version: 'v0.1.0', memory_mb: '--', p115_connected: false, cloud_root_cid: '', ocr_enabled: false, cookie_decrypt_error: false })
 const loadError = ref('')
+const initialLoading = ref(true)
 const sseStatus = ref('connecting') // connected | reconnecting | offline
 const plugins = ref([])
 const pluginStatuses = ref({})
@@ -36,7 +37,6 @@ const customPluginRef = ref(null)
 const wbSessionKey = ref(0)
 const pluginFilter = ref('all')
 const pluginQuery = ref('')
-const showUpcomingPlugins = ref(false)
 const activePlugin = ref(null)
 const rules = ref(null)
 const p115Form = ref({ cookie: '', has_cookie: false, cloud_root_cid: '', cloud_root_name: '', offline_cid: '', offline_name: '', scan_depth: 3 })
@@ -57,7 +57,6 @@ const magnetTargetName = ref('')
 const submittingMagnet = ref(false)
 const importDropOver = ref(false)
 const importFileName = ref('')
-const importAutoExtract = ref(true)
 const taskKindFilter = ref('') // '' | extract | offline
 const taskStatFilter = ref('') // '' | active | attention | failed | completed
 const taskQuery = ref('')
@@ -175,6 +174,7 @@ async function loadAll(includeLogs = true) {
   if (includeLogs) reqs.push(api('/api/v1/logs'))
 
   const results = await Promise.allSettled(reqs)
+  initialLoading.value = false
   const failed = results.filter((r) => r.status === 'rejected')
   if (results[0].status === 'fulfilled') health.value = results[0].value
   if (results[1].status === 'fulfilled') { plugins.value = results[1].value.plugins || []; pluginStatuses.value = results[1].value.statuses || {} }
@@ -326,8 +326,6 @@ const readyPlugins = computed(() => {
     return !q || p.name.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q)
   })
 })
-
-const upcomingPlugins = computed(() => plugins.value.filter((p) => !p.ready))
 
 const LOG_TOPIC_LABELS = {
   bark: 'Bark 联动',
@@ -1245,14 +1243,6 @@ function removeCategorySubRule(c, subIdx) {
   c.sub_rules.splice(subIdx, 1)
 }
 
-function categorySummaryText(c) {
-  const parts = []
-  if (c.keywords?.length) parts.push(`${c.keywords.length} 关键词`)
-  if (c.extensions?.length) parts.push(`${c.extensions.length} 扩展名`)
-  if (c.sub_rules?.length) parts.push(`${c.sub_rules.length} 子目录`)
-  return parts.join(' · ')
-}
-
 function addRegexRule() {
   if (!rules.value) return
   if (!rules.value.clean_options) rules.value.clean_options = { regex_rules: [] }
@@ -1498,7 +1488,7 @@ onUnmounted(() => {
             <PluginIcon icon="plus" class="w-3.5 h-3.5" />
             <span>新建离线</span>
           </button>
-          <button title="切换浅色/暗夜主题" class="w-8 h-8 rounded-lg border border-subtle bg-subtle/60 hover:border-strong flex items-center justify-center text-ink-secondary hover:text-ink transition" @click="toggleTheme">
+          <button title="切换浅色/暗夜主题" aria-label="切换浅色或暗夜主题" class="w-9 h-9 rounded-xl border border-subtle bg-subtle/60 hover:border-strong flex items-center justify-center text-ink-secondary hover:text-ink transition" @click="toggleTheme">
             <PluginIcon :icon="theme === 'dark' ? 'sun' : 'moon'" class="w-4 h-4" />
           </button>
         </div>
@@ -1990,8 +1980,20 @@ onUnmounted(() => {
                 <span class="text-right">操作</span>
               </div>
 
-              <div v-if="!pagedTasks.length" class="py-16 text-center space-y-1.5">
-                <div class="text-sm font-medium text-ink-secondary">暂无匹配的任务记录</div>
+              <div v-if="initialLoading && !tasks.length" class="divide-y divide-[var(--border-subtle)]">
+                <div v-for="i in 4" :key="i" class="px-4 py-3.5 flex items-center gap-3 animate-pulse">
+                  <div class="w-9 h-9 rounded-xl bg-subtle shrink-0"></div>
+                  <div class="flex-1 space-y-2">
+                    <div class="h-3.5 bg-subtle rounded w-2/5"></div>
+                    <div class="h-3 bg-subtle rounded w-3/4"></div>
+                  </div>
+                </div>
+              </div>
+              <div v-else-if="!pagedTasks.length" class="py-16 text-center space-y-2">
+                <div class="w-10 h-10 mx-auto rounded-2xl bg-subtle flex items-center justify-center text-ink-muted">
+                  <PluginIcon icon="tasks" class="w-5 h-5" />
+                </div>
+                <div class="text-sm font-semibold text-ink-secondary">暂无匹配的任务记录</div>
                 <div class="text-xs text-ink-muted">可在「离线导入」提交链接/种子，或前往「解压中心」发起解压</div>
               </div>
 
@@ -2023,7 +2025,7 @@ onUnmounted(() => {
                               'bg-amber-500/10 text-amber-700 dark:text-amber-300 ring-amber-500/20': t.status === 'paused',
                               'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 ring-emerald-500/20': t.status === 'done',
                               'bg-rose-500/10 text-rose-600 dark:text-rose-300 ring-rose-500/20': t.status === 'failed',
-                              'bg-subtle text-ink-muted ring-black/5 dark:ring-white/10': t.status === 'canceled'
+                              'bg-subtle text-ink-muted ring-subtle': t.status === 'canceled'
                             }">
                         <span class="w-1.5 h-1.5 rounded-full"
                               :class="{
@@ -2031,7 +2033,7 @@ onUnmounted(() => {
                                 'bg-amber-500': t.status === 'paused',
                                 'bg-emerald-500': t.status === 'done',
                                 'bg-rose-500': t.status === 'failed',
-                                'bg-slate-400': t.status === 'canceled'
+                                'bg-ink-muted/60': t.status === 'canceled'
                               }"></span>
                         {{ STATUS_LABELS[t.status] || t.status }}
                       </span>
@@ -2372,8 +2374,19 @@ onUnmounted(() => {
                 <span class="text-right">状态</span>
               </div>
 
-              <div v-if="!filteredLogs.length" class="py-16 text-center text-sm text-ink-muted">
-                暂无匹配日志（实时流：{{ sseStatus === 'connected' ? '已连接' : '重连中' }}）
+              <div v-if="initialLoading && !logs.length" class="divide-y divide-[var(--border-subtle)]">
+                <div v-for="i in 5" :key="i" class="px-4 py-3 flex items-center gap-4 animate-pulse">
+                  <div class="h-3.5 bg-subtle rounded w-20"></div>
+                  <div class="h-5 bg-subtle rounded-full w-20"></div>
+                  <div class="h-3.5 bg-subtle rounded flex-1"></div>
+                </div>
+              </div>
+              <div v-else-if="!filteredLogs.length" class="py-16 text-center space-y-2">
+                <div class="w-10 h-10 mx-auto rounded-2xl bg-subtle flex items-center justify-center text-ink-muted">
+                  <PluginIcon icon="logs" class="w-5 h-5" />
+                </div>
+                <div class="text-sm font-semibold text-ink-secondary">暂无匹配日志</div>
+                <div class="text-xs text-ink-muted">实时流：{{ sseStatus === 'connected' ? '已连接' : '重连中' }}</div>
               </div>
 
               <div v-else class="divide-y divide-[var(--border-subtle)] max-h-[72vh] overflow-y-auto loom-scroll">
@@ -2432,8 +2445,8 @@ onUnmounted(() => {
     </nav>
 
     <!-- Task Detail Modal -->
-    <div v-if="detailTask" class="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4" @click.self="detailTask = null">
-      <div class="w-full sm:max-w-xl bg-surface rounded-t-2xl sm:rounded-2xl border border-subtle shadow-2xl overflow-hidden">
+    <div v-if="detailTask" role="dialog" aria-modal="true" class="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4" @click.self="detailTask = null">
+      <div class="loom-modal-panel w-full sm:max-w-xl bg-surface rounded-t-2xl sm:rounded-2xl border border-subtle shadow-2xl overflow-hidden">
         <div class="px-5 py-4 border-b border-subtle flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">
             <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent/12 text-accent">{{ taskKindLabel(detailTask) }}</span>
