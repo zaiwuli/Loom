@@ -221,7 +221,7 @@ defineExpose({ save, saving, refresh })
           <h3 class="text-[13px] font-semibold text-ink">115 云端默认目录</h3>
           <p class="text-xs text-ink-muted mt-0.5">一页配齐云根目录、离线下载、解压输出与归档分类库，自动同步至各业务插件</p>
         </div>
-        <button :disabled="initDirsBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent dark:text-blue-300 ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-white text-xs font-semibold transition disabled:opacity-50" @click="emit('init-dirs')">
+        <button :disabled="initDirsBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="emit('init-dirs')">
           {{ initDirsBusy ? '创建中...' : '一键初始化标准目录' }}
         </button>
       </div>
@@ -288,7 +288,7 @@ defineExpose({ save, saving, refresh })
           <h3 class="text-[13px] font-semibold text-ink">NAS 本地挂载与暂存路径</h3>
           <p class="text-xs text-ink-muted mt-0.5">单挂 /media 总目录即可一键生成「待解压 / 解压输出 / 原包留存 / .loom-work」</p>
         </div>
-        <button :disabled="initLocalBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent dark:text-blue-300 ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-white text-xs font-semibold transition disabled:opacity-50" @click="initLocalDirs">
+        <button :disabled="initLocalBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="initLocalDirs">
           {{ initLocalBusy ? '创建中...' : '一键初始化本地目录' }}
         </button>
       </div>
@@ -355,7 +355,7 @@ defineExpose({ save, saving, refresh })
             <button v-if="newSrc.kind === 'cloud_115'" class="shrink-0 h-9 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pick115(f => { newSrc.target = f.cid; if (!newSrc.name) newSrc.name = f.name })">选目录</button>
             <button v-else class="shrink-0 h-9 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openLocalBrowser(form.local.media_root, p => { newSrc.target = p; if (!newSrc.name) newSrc.name = p.split('/').filter(Boolean).pop() || p })">浏览</button>
           </div>
-          <button class="sm:col-span-2 h-9 px-3 rounded-lg bg-accent/10 text-accent dark:text-blue-300 ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-white text-xs font-semibold transition" @click="addSourceItem">+ 添加</button>
+          <button class="sm:col-span-2 h-9 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition" @click="addSourceItem">+ 添加</button>
         </div>
 
         <div v-if="!form.sources.length" class="py-6 text-center text-xs text-ink-muted rounded-xl border border-dashed border-subtle">
