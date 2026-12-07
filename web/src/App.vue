@@ -63,7 +63,7 @@ const taskPage = ref(1)
 const taskPageSize = ref(20)
 const confirmClearTasksOpen = ref(false)
 const busyTaskIds = ref({})
-const unpackForm = ref({ auto_extract_offline: true, output_date_dir: true, squash_root: true, original_action: 'archive', cloud_failure_action: 'confirm_local', extract_output_cid: '', keep_original_archive: true, passwords: [] })
+const unpackForm = ref({ auto_extract_offline: true, output_date_dir: true, squash_root: true, original_action: 'archive', extract_output_cid: '', passwords: [] })
 const passwordLines = ref('')
 const stripPrefixLines = ref('')
 const wbScanCid = ref('')
@@ -195,10 +195,8 @@ async function loadAll(includeLogs = true) {
       auto_extract_offline: u.auto_extract_offline !== false,
       output_date_dir: u.output_date_dir !== false,
       squash_root: u.squash_root !== false,
-      original_action: u.original_action || (u.keep_original_archive === false ? 'delete' : 'archive'),
-      cloud_failure_action: u.cloud_failure_action || 'confirm_local',
+      original_action: u.original_action || 'archive',
       extract_output_cid: u.extract_output_cid || '',
-      keep_original_archive: (u.original_action || 'archive') !== 'delete',
       passwords: u.passwords || []
     }
     passwordLines.value = (unpackForm.value.passwords || []).join('\n')
@@ -1450,17 +1448,6 @@ onUnmounted(() => {
                 <option value="archive">移入归档区/原包留存（推荐）</option>
                 <option value="keep">保留在原目录不动</option>
                 <option value="delete">解压成功后直接删除原包</option>
-              </select>
-            </div>
-            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div>
-                <div class="text-[13px] font-medium text-ink">云端解压失败回退策略</div>
-                <div class="text-xs text-ink-muted mt-0.5">遇到 115 云端不支持的格式或加密分卷时的处理方式</div>
-              </div>
-              <select v-model="unpackForm.cloud_failure_action" class="h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
-                <option value="confirm_local">暂停等待确认转本地 7-Zip（推荐）</option>
-                <option value="auto_local">自动流式拉取本地 7-Zip 解压</option>
-                <option value="move_failed">移入归档区/异常待查</option>
               </select>
             </div>
             <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">

@@ -238,31 +238,8 @@ func (s *Server) handleExtractScanCloud(w http.ResponseWriter, r *http.Request, 
 }
 
 func countCloudVolumeMembers(primaryName string, siblings []string) int {
-	if m := rePartRar.FindStringSubmatch(primaryName); len(m) == 3 {
-		base := strings.ToLower(m[1])
-		cnt := 0
-		for _, s := range siblings {
-			if sm := rePartRar.FindStringSubmatch(s); len(sm) == 3 && strings.ToLower(sm[1]) == base {
-				cnt++
-			}
-		}
-		if cnt > 0 {
-			return cnt
-		}
-	}
-	if m := reNumVol.FindStringSubmatch(primaryName); len(m) == 3 {
-		base := strings.ToLower(m[1])
-		cnt := 0
-		for _, s := range siblings {
-			if sm := reNumVol.FindStringSubmatch(s); len(sm) == 3 && strings.ToLower(sm[1]) == base {
-				cnt++
-			}
-		}
-		if cnt > 0 {
-			return cnt
-		}
-	}
-	return 1
+	_, cnt, _ := extract.InspectCloudVolumeSiblings(primaryName, siblings)
+	return cnt
 }
 
 func (s *Server) handleExtractScanLocal(w http.ResponseWriter, r *http.Request, rawTarget string, maxDepth int) {

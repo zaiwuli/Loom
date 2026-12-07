@@ -5,6 +5,15 @@ import (
 	"strings"
 )
 
+const (
+	CatHotel   = "酒店偷拍"
+	CatAuthor  = "大神约拍与私拍泄密"
+	CatArchive = "压缩包"
+	CatPending = "过渡待定"
+	CatCleanup = "待清理"
+	CatDelete  = "待删除"
+)
+
 // DefaultCategories returns the preset 6-category template aligned with Section 8.3.
 func DefaultCategories() []CategoryRule {
 	authorSubs := []AuthorRule{
@@ -67,7 +76,6 @@ func DefaultRuleConfig() RuleConfig {
 	return RuleConfig{
 		DeleteBeforeYear: 2020,
 		SmallVideoMB:     100,
-		SmallVideoDirs:   []string{},
 		AuthorRules:      authorRules,
 		StripPrefixes: []string{
 			"新片推荐", "高质酒店偷拍", "《监控破解》", "《居家摄像头破解》",
@@ -82,201 +90,12 @@ func DefaultRuleConfig() RuleConfig {
 			"福利APP", "破解软件", "免费看片",
 		},
 		AdKeywordMaxMB:           20,
-		DedupKeepPolicy:          "cleanest",
 		Categories:               cats,
 		AutoCleanEmptyDateShells: boolPtr(true),
 	}
 }
 
 func boolPtr(b bool) *bool { return &b }
-
-type StatusResponse struct {
-	App                string     `json:"app"`
-	Version            string     `json:"version"`
-	ListenAddr         string     `json:"listen_addr"`
-	ArkBaseURL         string     `json:"ark_base_url"`
-	ArkReachable       bool       `json:"ark_reachable"`
-	ArkP115Enabled     bool       `json:"ark_p115_enabled"`
-	ArkCircuitOpen     bool       `json:"ark_circuit_open"`
-	ArkSchedulerPaused bool       `json:"ark_scheduler_paused"`
-	ArkCenterStatus    string     `json:"ark_center_status"`
-	ActiveRunID        string     `json:"active_run_id"`
-	Auth               AuthStatus `json:"auth"`
-}
-
-type AuthStatus struct {
-	NoAuthMode    bool `json:"no_auth_mode"`
-	Authenticated bool `json:"authenticated"`
-}
-
-type TargetOption struct {
-	ID        string `json:"id,omitempty"`
-	TargetKey string `json:"target_key"`
-	Name      string `json:"name"`
-	Kind      string `json:"kind"`
-	CID       string `json:"cid"`
-	Depth     int    `json:"depth"`
-	Source    string `json:"source"`
-	Deletable bool   `json:"deletable"`
-}
-
-type CreateTargetRequest struct {
-	Name  string `json:"name"`
-	CID   string `json:"cid"`
-	Depth int    `json:"depth"`
-}
-
-type ArkSourceOption struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Type    string `json:"type"`   // cloud | local
-	Detail  string `json:"detail"` // cid or local path
-	Enabled bool   `json:"enabled"`
-}
-
-type ScanRequest struct {
-	Name          string `json:"name"`
-	TargetKey     string `json:"target_key"`
-	TargetCID     string `json:"target_cid"`
-	OutputRootCID string `json:"output_root_cid"`
-	RecentDays    int    `json:"recent_days"`
-	Depth         int    `json:"depth"`
-	ForceRefresh  bool   `json:"force_refresh"`
-}
-
-type PlanSummary struct {
-	ID                 string         `json:"id"`
-	Name               string         `json:"name"`
-	TargetKey          string         `json:"target_key"`
-	RootCID            string         `json:"root_cid"`
-	OutputRootCID      string         `json:"output_root_cid"`
-	RecentDays         int            `json:"recent_days"`
-	Status             string         `json:"status"`
-	SnapshotFileCount  int            `json:"snapshot_file_count"`
-	TotalItems         int            `json:"total_items"`
-	ReviewPendingCount int            `json:"review_pending_count"`
-	ReadyMoveCount     int            `json:"ready_move_count"`
-	ReadyTrashCount    int            `json:"ready_trash_count"`
-	SkippedCount       int            `json:"skipped_count"`
-	ArkLockedCount     int            `json:"ark_locked_count"`
-	CategoryCounts     map[string]int `json:"category_counts"`
-	ReviewReasonCounts map[string]int `json:"review_reason_counts"`
-	DryRunPassed       bool           `json:"dry_run_passed"`
-	LastDryRunAt       int64          `json:"last_dry_run_at,omitempty"`
-	LastRunID          string         `json:"last_run_id,omitempty"`
-	CreatedAt          int64          `json:"created_at"`
-	UpdatedAt          int64          `json:"updated_at"`
-}
-
-type PlanItem struct {
-	ID               string        `json:"id"`
-	PlanID           string        `json:"plan_id"`
-	ActionType       string        `json:"action_type"` // file_move | folder_move | trash | cleanup | delete
-	ExecPhase        int           `json:"exec_phase"`  // 0=trash, 1=cleanup/delete, 2=folder_move, 3=file_move
-	Category         string        `json:"category"`
-	SubBucket        string        `json:"sub_bucket"`
-	SrcPath          string        `json:"src_path"`
-	DstPath          string        `json:"dst_path"`
-	SuggestedDstPath string        `json:"suggested_dst_path"`
-	FID              string        `json:"fid"`
-	SrcCID           string        `json:"src_cid"`
-	SHA1             string        `json:"sha1"`
-	SizeBytes        int64         `json:"size_bytes"`
-	IsDir            bool          `json:"is_dir"`
-	ChildCount       int           `json:"child_count"`
-	Confidence       string        `json:"confidence"` // high | medium | low
-	ReviewRequired   bool          `json:"review_required"`
-	ReviewReason     string        `json:"review_reason"`
-	DecisionStatus   string        `json:"decision_status"` // auto_ready | pending_review | approved | skipped | executed | failed
-	Rollbackable     bool          `json:"rollbackable"`
-	ArkLocked        bool          `json:"ark_locked"`
-	RuleReason       string        `json:"rule_reason"`
-	GroupKey         string        `json:"group_key"`
-	AISuggestion     *AISuggestion `json:"ai_suggestion,omitempty"`
-}
-
-type ItemQuery struct {
-	ReviewOnly     bool
-	ReviewReason   string
-	Category       string
-	ActionType     string
-	DecisionStatus string
-	ArkLocked      *bool
-	Query          string
-	Page           int
-	PageSize       int
-}
-
-type ItemDecisionRequest struct {
-	Decision      string `json:"decision"` // approve | trash | move_delete | move_cleanup | skip | reset
-	Category      string `json:"category"`
-	YearMonth     string `json:"year_month"`
-	AuthorOrSub   string `json:"author_or_sub"`
-	CustomName    string `json:"custom_name"`
-	CustomDstPath string `json:"custom_dst_path"`
-}
-
-type BatchDecisionRequest struct {
-	ItemIDs     []string `json:"item_ids"`
-	Decision    string   `json:"decision"`
-	Category    string   `json:"category"`
-	YearMonth   string   `json:"year_month"`
-	AuthorOrSub string   `json:"author_or_sub"`
-}
-
-type ExecuteRequest struct {
-	DryRun             bool     `json:"dry_run"`
-	Scope              string   `json:"scope"` // all_ready | approved_only | selected
-	ItemIDs            []string `json:"item_ids"`
-	ConfirmTrash       bool     `json:"confirm_trash"`
-	RefreshArkSnapshot *bool    `json:"refresh_ark_snapshot,omitempty"`
-	SyncJunkSHA1       *bool    `json:"sync_junk_sha1,omitempty"`
-	BatchSize          int      `json:"batch_size"`
-	BatchIntervalSec   int      `json:"batch_interval_sec"`
-}
-
-type RunSummary struct {
-	Trashed             int  `json:"trashed"`
-	Moved               int  `json:"moved"`
-	Renamed             int  `json:"renamed"`
-	Skipped             int  `json:"skipped"`
-	Failed              int  `json:"failed"`
-	RollbackableEntries int  `json:"rollbackable_entries"`
-	SHA1Synced          int  `json:"sha1_synced"`
-	ArkSnapshotRefresh  bool `json:"ark_snapshot_refreshed"`
-}
-
-type RunState struct {
-	RunID         string     `json:"run_id"`
-	PlanID        string     `json:"plan_id"`
-	Mode          string     `json:"mode"`   // scan | dry_run | exec | rollback
-	Status        string     `json:"status"` // queued | running | done | cancelled | failed
-	Phase         int        `json:"phase"`  // 0..3
-	BatchCur      int        `json:"batch_cur"`
-	BatchTotal    int        `json:"batch_total"`
-	ProgressCur   int        `json:"progress_cur"`
-	ProgressTotal int        `json:"progress_total"`
-	StageLabel    string     `json:"stage_label"`
-	Summary       RunSummary `json:"summary"`
-	Logs          []string   `json:"logs"`
-	Errors        []string   `json:"errors,omitempty"`
-	StartedAt     int64      `json:"started_at"`
-	FinishedAt    int64      `json:"finished_at,omitempty"`
-}
-
-type TrashAuditEntry struct {
-	ID         string `json:"id"`
-	RunID      string `json:"run_id"`
-	FID        string `json:"fid"`
-	SrcCID     string `json:"src_cid"`
-	Name       string `json:"name"`
-	SrcPath    string `json:"src_path"`
-	SHA1       string `json:"sha1"`
-	SizeBytes  int64  `json:"size_bytes"`
-	Reason     string `json:"reason"`
-	SHA1Synced bool   `json:"sha1_synced"`
-	DeletedAt  int64  `json:"deleted_at"`
-}
 
 type AuthorRule struct {
 	Folder   string   `json:"folder"`
@@ -295,16 +114,6 @@ type CategoryRule struct {
 	Priority      int          `json:"priority"`
 	Enabled       bool         `json:"enabled"`
 	Builtin       bool         `json:"builtin"`
-}
-
-type AISuggestion struct {
-	Category      string  `json:"category"`
-	SubBucket     string  `json:"sub_bucket,omitempty"`
-	SuggestedName string  `json:"suggested_name"`
-	Confidence    float64 `json:"confidence"`
-	Reason        string  `json:"reason"`
-	Model         string  `json:"model"`
-	GeneratedAt   int64   `json:"generated_at"`
 }
 
 type RegexRule struct {
@@ -452,13 +261,11 @@ func extSliceToSet(exts []string) map[string]bool {
 type RuleConfig struct {
 	DeleteBeforeYear         int                  `json:"delete_before_year"`
 	SmallVideoMB             float64              `json:"small_video_mb"`
-	SmallVideoDirs           []string             `json:"small_video_dirs"`
 	AuthorRules              []AuthorRule         `json:"author_rules"`
 	StripPrefixes            []string             `json:"strip_prefixes"`
 	AdExts                   []string             `json:"ad_exts"`
 	AdKeywords               []string             `json:"ad_keywords"`
 	AdKeywordMaxMB           float64              `json:"ad_keyword_max_mb"`
-	DedupKeepPolicy          string               `json:"dedup_keep_policy"` // cleanest | newest | oldest
 	DefaultOutputRootCID     string               `json:"default_output_root_cid"`
 	SplitPhotoSet            bool                 `json:"split_photo_set"`
 	AutoCleanEmptyDateShells *bool                `json:"auto_clean_empty_date_shells"`
@@ -489,44 +296,10 @@ type ScheduleConfig struct {
 }
 
 // SnapshotExport mirrors Ark's /api/v1/organizer/center/snapshot/export?format=json payload.
-type SnapshotExport struct {
-	CreatedAt   int64                `json:"created_at"`
-	ExpiresAt   int64                `json:"expires_at"`
-	TargetKeys  []string             `json:"target_keys"`
-	TargetNames []string             `json:"target_names"`
-	FileCount   int                  `json:"file_count"`
-	Files       []SnapshotExportFile `json:"files"`
-}
-
-type SnapshotExportFile struct {
-	TargetKey  string `json:"target_key"`
-	TargetName string `json:"target_name"`
-	Scope      string `json:"scope"`
-	RelPath    string `json:"rel_path"`
-	Name       string `json:"name"`
-	Size       int64  `json:"size"`
-	SHA1       string `json:"sha1"`
-	FID        string `json:"fid"`
-	CID        string `json:"cid"`
-	ModTime    int64  `json:"mod_time,omitempty"`
-}
-
-const (
-	CatHotel   = "酒店偷拍"
-	CatAuthor  = "大神约拍与私拍泄密"
-	CatArchive = "压缩包"
-	CatPending = "过渡待定"
-	CatCleanup = "待清理"
-	CatDelete  = "待删除"
-)
-
 // Normalize ensures backward compatibility for legacy RuleConfig records without categories/ai_assist.
 func (cfg *RuleConfig) Normalize() {
 	if cfg.DeleteBeforeYear < 1990 || cfg.DeleteBeforeYear > 2099 {
 		cfg.DeleteBeforeYear = 2020
-	}
-	if cfg.DedupKeepPolicy == "" {
-		cfg.DedupKeepPolicy = "cleanest"
 	}
 	if len(cfg.Categories) == 0 {
 		cfg.Categories = DefaultCategories()
@@ -742,10 +515,6 @@ func (cfg RuleConfig) EffectiveImageExts() map[string]bool {
 	return extSliceToSet(normalizeExtSlice(cfg.MediaExtensions.Image, DefaultImageExts()))
 }
 
-func (cfg RuleConfig) EffectiveAudioExts() map[string]bool {
-	return extSliceToSet(normalizeExtSlice(cfg.MediaExtensions.Audio, DefaultAudioExts()))
-}
-
 func (cfg RuleConfig) EffectiveArchiveExts() map[string]bool {
 	return extSliceToSet(normalizeExtSlice(cfg.MediaExtensions.Archive, DefaultArchiveExts()))
 }
@@ -768,21 +537,8 @@ func (cfg RuleConfig) ShouldAutoCleanEmptyDateShells() bool {
 	return cfg.AutoCleanEmptyDateShells == nil || *cfg.AutoCleanEmptyDateShells
 }
 
-type OutputIndexStats struct {
-	OutputRootCID string `json:"output_root_cid"`
-	IndexedCount  int    `json:"indexed_count"`
-	LastSyncedAt  int64  `json:"last_synced_at"`
-}
-
-type OutputIndexSyncRequest struct {
-	OutputRootCID string `json:"output_root_cid"`
-	Depth         int    `json:"depth"`
-	ForceRefresh  *bool  `json:"force_refresh,omitempty"`
-}
-
-type OutputIndexSyncResponse struct {
-	OutputRootCID string `json:"output_root_cid"`
-	ScannedFiles  int    `json:"scanned_files"`
-	IndexedSHA1   int    `json:"indexed_sha1"`
-	SyncedAt      int64  `json:"synced_at"`
+func normalizeRel(p string) string {
+	p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	p = strings.Trim(p, "/")
+	return p
 }

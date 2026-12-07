@@ -21,7 +21,6 @@ func Catalog() []PluginMeta {
 		{ID: "naming", Category: "archive", Name: "命名清洗词库", Desc: "维护冗余前缀与水印清理词库", Icon: "edit", Color: "purple", Core: true, Ready: true},
 		{ID: "regex_rules", Category: "archive", Name: "正则清洗规则", Desc: "编辑、停用或删除默认正则并实时试跑", Icon: "code", Color: "indigo", Core: false, Ready: true},
 		{ID: "ocr", Category: "archive", Name: "OCR 分类识别", Desc: "按需连接独立 loom-ocr 容器辅助封面与无意义命名归类", Icon: "scan", Color: "violet", Core: false, Ready: true},
-		{ID: "sources", Category: "ingest", Name: "监控来源管理", Desc: "管理 115 云端与本地监控目录", Icon: "radar", Color: "cyan", Core: false, Ready: true},
 		{ID: "bark_trigger", Category: "ingest", Name: "Bark 联动触发解压", Desc: "接收 Bark 通知并按 90 秒合并窗口自动扫描解压，支持透传转发", Icon: "bell", Color: "amber", Core: false, Ready: true},
 		{ID: "year_rules", Category: "archive", Name: "年份与日期规则", Desc: "旧资源年份阈值、日期格式与目录定年", Icon: "calendar", Color: "teal", Core: false, Ready: true},
 		{ID: "junk", Category: "archive", Name: "广告过滤与查重", Desc: "小视频阈值、广告词与 SHA1 查重策略", Icon: "shield", Color: "rose", Core: false, Ready: true},
