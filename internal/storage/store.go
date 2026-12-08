@@ -8,18 +8,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/zaiwuli/Loom/internal/archive"
 	_ "modernc.org/sqlite"
 )
 
-const maxEventLogs = 5000
+const (
+	maxEventLogs     = 5000
+	logPruneInterval = 50
+)
 
 // Store wraps a single low-memory SQLite WAL database plus AES-256-GCM sealing for secrets.
 type Store struct {
-	db     *sql.DB
-	sealer *Sealer
+	db        *sql.DB
+	sealer    *Sealer
+	logWrites atomic.Uint64
 }
 
 func Open(dbPath string) (*Store, error) {
@@ -31,7 +36,11 @@ func Open(dbPath string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 
 	keyPath := filepath.Join(filepath.Dir(dbPath), "secret.key")
-	sealer, err := NewSealer(keyPath, strings.TrimSpace(os.Getenv("LOOM_SECRET_KEY")))
+	secretKey := strings.TrimSpace(os.Getenv("LOOM_SECRET_KEY"))
+	if secretKey == "" {
+		secretKey = strings.TrimSpace(os.Getenv("ZHIJI_SECRET_KEY"))
+	}
+	sealer, err := NewSealer(keyPath, secretKey)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("init sealer: %w", err)
@@ -143,7 +152,9 @@ func (s *Store) SaveRules(ctx context.Context, cfg archive.RuleConfig) error {
 
 func (s *Store) AppendLog(ctx context.Context, topic, level, msg string) {
 	_, _ = s.db.ExecContext(ctx, `INSERT INTO event_logs(topic, level, message, created_at) VALUES(?, ?, ?, ?)`, topic, level, msg, time.Now().Unix())
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM event_logs WHERE id <= (SELECT COALESCE(MAX(id), 0) - ? FROM event_logs)`, maxEventLogs)
+	if s.logWrites.Add(1)%logPruneInterval == 0 {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM event_logs WHERE id <= (SELECT COALESCE(MAX(id), 0) - ? FROM event_logs)`, maxEventLogs)
+	}
 }
 
 type LogEntry struct {
