@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch, onMounted } from 'vue'
 import { api } from '../api/client'
+import { displayCIDName } from '../api/cidNames'
 import ToggleSwitch from './ToggleSwitch.vue'
 
 const props = defineProps({
@@ -534,7 +535,7 @@ defineExpose({ save, saving })
       <div class="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
         <input v-model="sc.cron_expr" placeholder="Cron（如 0 3 * * *）" class="h-9 px-2.5 rounded-lg font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
         <div class="flex gap-1">
-          <input v-model="sc.target_cid" placeholder="源目录 CID" class="flex-1 min-w-0 h-9 px-2.5 rounded-lg font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+          <button type="button" :title="sc.target_cid ? `CID: ${sc.target_cid}` : ''" class="flex-1 min-w-0 h-9 px-2.5 rounded-lg text-left border border-subtle bg-subtle/60 hover:border-strong truncate" :class="sc.target_cid ? 'text-ink font-medium' : 'text-ink-muted'" @click="pickScheduleTarget(i)">{{ displayCIDName(sc.target_cid, sc.target_name, '选择 115 源目录') }}</button>
           <button class="shrink-0 px-2 rounded-lg border border-subtle bg-surface hover:border-strong font-semibold" @click="pickScheduleTarget(i)">选目录</button>
         </div>
         <select v-model="sc.policy" class="h-9 px-2.5 rounded-lg border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent">
@@ -564,7 +565,7 @@ defineExpose({ save, saving })
       <div>
         <label class="block text-sm font-semibold text-ink-secondary mb-1.5">作用父目录</label>
         <div class="flex gap-2">
-          <input v-model="folding.parent_cid" placeholder="选择父目录 CID" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+          <button type="button" :title="folding.parent_cid ? `CID: ${folding.parent_cid}` : ''" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm text-left border border-subtle bg-subtle/60 hover:border-strong truncate" :class="folding.parent_cid ? 'text-ink font-medium' : 'text-ink-muted'" @click="pickFoldingParent">{{ displayCIDName(folding.parent_cid, folding.parent_name, '选择作用父目录') }}</button>
           <button class="shrink-0 h-10 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pickFoldingParent">选目录</button>
         </div>
         <div v-if="folding.parent_name" class="text-xs text-ink-muted mt-1">当前目录：{{ folding.parent_name }}</div>

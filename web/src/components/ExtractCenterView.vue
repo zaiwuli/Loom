@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { api } from '../api/client'
+import { displayCIDName } from '../api/cidNames'
 
 const props = defineProps({
   defaultCloudCid: { type: String, default: '' },
@@ -370,11 +371,14 @@ async function triggerFromPeek(route) {
 
       <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
         <div class="sm:col-span-6 flex gap-2">
-          <input v-if="mode === 'cloud_115'"
-                 v-model="cloudTarget"
-                 @input="cloudTargetName = ''"
-                 :placeholder="cloudTargetName ? `${cloudTargetName} (${cloudTarget})` : '115 目录 CID（留空默认扫描离线/云根目录）'"
-                 class="flex-1 min-w-0 h-10 px-3.5 rounded-xl font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+          <button v-if="mode === 'cloud_115'"
+                  type="button"
+                  :title="cloudTarget ? `CID: ${cloudTarget}` : ''"
+                  class="flex-1 min-w-0 h-10 px-3.5 rounded-xl text-xs text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 transition"
+                  @click="pickFolder">
+            <span class="truncate" :class="cloudTarget ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(cloudTarget, cloudTargetName, '留空默认扫描离线/云根目录') }}</span>
+            <span v-if="cloudTarget" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="cloudTarget = ''; cloudTargetName = ''">×</span>
+          </button>
           <input v-else
                  v-model="localTarget"
                  placeholder="NAS 本地挂载路径（如 /media/Downloads）"

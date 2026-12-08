@@ -321,7 +321,7 @@ function isRootActive(rt) {
       <!-- Footer -->
       <div class="px-5 sm:px-6 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex items-center justify-between gap-3 shrink-0">
         <span class="text-xs text-ink-muted font-mono truncate">
-          {{ mode === 'local' ? (localPath || '未挂载') : `CID: ${cid}` }}
+          {{ mode === 'local' ? (localPath || '未挂载') : (breadcrumbs.length ? breadcrumbs[breadcrumbs.length - 1].name : '115 根目录') }}
         </span>
         <div class="flex items-center gap-2.5 shrink-0">
           <button v-if="(mode === 'cloud_115' && cid !== '0') || (mode === 'local' && localParent)"
