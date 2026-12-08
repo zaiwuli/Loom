@@ -67,7 +67,7 @@ const mediaForm = ref({ video: '', image: '', audio: '', archive: '', subtitle: 
 const schedules = ref([])
 
 // 6. Folding
-const folding = ref({ enabled: false, keep_days: 7, parent_cid: '', parent_name: '', targets: [], clean_empty: true, archive_title: '历史归档' })
+const folding = ref({ enabled: false, keep_days: 7, parent_cid: '', parent_name: '', targets: [], dest_mode: 'local', dest_root_cid: '', dest_root_name: '', clean_empty: true, archive_title: '历史归档' })
 
 // 7. Telegram
 const tg = ref({ enabled: false, bot_token: '', has_token: false, chat_id: '', api_base: '', proxy_url: '', bot_menu: true, notify_done: true, notify_failed: true, notify_archive: true })
@@ -142,7 +142,14 @@ async function loadPluginData(id) {
       const res = await api('/api/v1/settings/folding')
       if (seq === loadSeq) {
         const targets = Array.isArray(res.targets) ? res.targets : (res.parent_cid ? [{ cid: res.parent_cid, name: res.parent_name || '' }] : [])
-        folding.value = { ...folding.value, ...res, targets }
+        folding.value = {
+          ...folding.value,
+          ...res,
+          targets,
+          dest_mode: res.dest_mode === 'unified' ? 'unified' : 'local',
+          dest_root_cid: res.dest_root_cid || '',
+          dest_root_name: res.dest_root_name || ''
+        }
       }
     } else if (id === 'telegram') {
       const res = await api('/api/v1/settings/telegram')
@@ -265,6 +272,14 @@ function addFoldingTarget() {
 
 function removeFoldingTarget(idx) {
   folding.value.targets = (folding.value.targets || []).filter((_, i) => i !== idx)
+}
+
+function pickFoldingDestRoot() {
+  emit('open-picker', (f) => {
+    if (!f?.cid) return
+    folding.value.dest_root_cid = f.cid
+    folding.value.dest_root_name = f.name || ''
+  })
 }
 
 async function saveFolding() {
@@ -576,9 +591,26 @@ defineExpose({ save, saving })
         <input v-model="folding.archive_title" placeholder="历史归档" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </div>
+    <div class="rounded-xl bg-subtle/50 border border-subtle p-3.5 space-y-3">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <span class="text-sm font-semibold text-ink-secondary">收纳位置模式</span>
+        <div class="inline-flex p-0.5 rounded-lg bg-surface border border-subtle gap-0.5 text-xs">
+          <button type="button" class="h-7 px-3 rounded-md font-medium transition" :class="folding.dest_mode !== 'unified' ? 'bg-accent text-accent-fg font-semibold' : 'text-ink-secondary hover:text-ink'" @click="folding.dest_mode = 'local'">各自就地（默认）</button>
+          <button type="button" class="h-7 px-3 rounded-md font-medium transition" :class="folding.dest_mode === 'unified' ? 'bg-accent text-accent-fg font-semibold' : 'text-ink-secondary hover:text-ink'" @click="folding.dest_mode = 'unified'">统一总目录</button>
+        </div>
+      </div>
+      <div v-if="folding.dest_mode === 'unified'" class="space-y-2 pt-0.5">
+        <div class="flex gap-2">
+          <button type="button" :title="folding.dest_root_cid ? `CID: ${folding.dest_root_cid}` : ''" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm text-left border border-subtle bg-surface hover:border-strong truncate transition" :class="folding.dest_root_cid ? 'text-ink font-medium' : 'text-ink-muted'" @click="pickFoldingDestRoot">{{ displayCIDName(folding.dest_root_cid, folding.dest_root_name, '点击选择 115 统一收纳目录') }}</button>
+          <button type="button" class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pickFoldingDestRoot">选目录</button>
+        </div>
+        <p class="text-xs text-ink-muted">所有作用父目录统一收纳到此目录；配置多个父目录时会自动按来源目录名分子夹，避免同日期目录重名冲突。</p>
+      </div>
+      <div v-else class="text-xs text-ink-muted">在每个作用父目录内部各自创建「{{ folding.archive_title || '历史归档' }}/YYYY年/YYYY-MM/」收纳过期日期文件夹。</div>
+    </div>
     <div>
       <div class="flex items-center justify-between gap-2 mb-1.5">
-        <label class="block text-sm font-semibold text-ink-secondary">作用父目录（支持多目录，各自在目录下收纳）</label>
+        <label class="block text-sm font-semibold text-ink-secondary">作用父目录（支持多目录）</label>
         <button type="button" class="shrink-0 h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="addFoldingTarget">+ 添加目录</button>
       </div>
       <div v-if="!folding.targets?.length" class="py-4 px-3 text-center text-xs text-ink-muted border border-dashed border-subtle rounded-xl">暂未选择目录，点击右上角「+ 添加目录」可添加多个 115 父目录</div>
@@ -655,7 +687,7 @@ defineExpose({ save, saving })
     </div>
     <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
       <input type="checkbox" v-model="tg.bot_menu" class="w-4 h-4 accent-[rgb(var(--accent))]" />
-      <span>启用机器人快捷指令菜单（支持 /status、/tasks、/logs、/help）</span>
+      <span>启用机器人快捷指令与按钮面板（支持 /menu、直发磁力/ed2k 离线、/status、/tasks、/retry、/scan、/organize、/fold、/bark、/logs）</span>
     </label>
     <div class="flex items-center gap-2">
       <button :disabled="testing" class="h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold disabled:opacity-50" @click="testTelegram">{{ testing ? '发送中...' : '发送测试消息' }}</button>

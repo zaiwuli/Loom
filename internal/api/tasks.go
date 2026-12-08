@@ -108,13 +108,19 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 		rawText = strings.Join(parts, "\n")
 	}
 
-	var req struct{ TargetCID string }
-	req.TargetCID = reqTargetCID
+	respPayload, err := s.submitOfflineLinks(r.Context(), rawText, reqTargetCID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.idemp.Set(idempKey, respPayload)
+	writeJSON(w, http.StatusOK, respPayload)
+}
 
+func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID string) (map[string]any, error) {
 	extracted, parseErrs, err := links.Extract(rawText)
 	if err != nil || len(extracted) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未识别到有效的磁力链、电驴或下载链接"})
-		return
+		return nil, fmt.Errorf("未识别到有效的磁力链、电驴或下载链接")
 	}
 
 	s.mu.RLock()
@@ -125,7 +131,7 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.RUnlock()
 
-	targetCID := strings.TrimSpace(req.TargetCID)
+	targetCID := strings.TrimSpace(reqTargetCID)
 	if targetCID == "" {
 		targetCID = strings.TrimSpace(defaultCID)
 	}
@@ -149,7 +155,7 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 		}
 		if ident != "" {
 			seen[ident] = true
-			existing, findErr := s.store.FindActiveTaskByIdentity(r.Context(), ident)
+			existing, findErr := s.store.FindActiveTaskByIdentity(ctx, ident)
 			if findErr == nil && existing != nil {
 				skipped++
 				continue
@@ -171,7 +177,7 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 			detail = "尚未配置 115 Cookie，配置后可点击续跑提交离线"
 		}
 
-		t, createErr := s.store.CreateTask(r.Context(), storage.Task{
+		t, createErr := s.store.CreateTask(ctx, storage.Task{
 			Kind:      lk.Kind,
 			SourceURI: lk.Original,
 			Identity:  ident,
@@ -207,38 +213,36 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 			for _, t := range batch {
 				rawLinks = append(rawLinks, t.SourceURI)
 			}
-			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
 				for _, t := range batch {
-					_ = s.store.UpdateTaskStatus(r.Context(), t.ID, "paused", "offline_submit", "网关冷却中，请稍后点击续跑："+err.Error())
+					_ = s.store.UpdateTaskStatus(ctx, t.ID, "paused", "offline_submit", "网关冷却中，请稍后点击续跑："+err.Error())
 				}
 				continue
 			}
-			if err := client.SubmitOffline(r.Context(), rawLinks, targetCID); err != nil {
+			if err := client.SubmitOffline(ctx, rawLinks, targetCID); err != nil {
 				for _, t := range batch {
-					_ = s.store.UpdateTaskStatus(r.Context(), t.ID, "failed", "offline_submit", "115 离线提交失败："+err.Error())
+					_ = s.store.UpdateTaskStatus(ctx, t.ID, "failed", "offline_submit", "115 离线提交失败："+err.Error())
 				}
 				continue
 			}
 			submitted += len(batch)
 			for _, t := range batch {
-				_ = s.store.UpdateTaskStatus(r.Context(), t.ID, "running", "offline_poll", "已提交至 115 云端离线，等待拉取状态")
+				_ = s.store.UpdateTaskStatus(ctx, t.ID, "running", "offline_poll", "已提交至 115 云端离线，等待拉取状态")
 			}
 		}
 	}
 
 	msg := fmt.Sprintf("导入 %d 条链接（提交 115：%d，重复跳过：%d）", len(created), submitted, skipped)
-	s.store.AppendLog(r.Context(), "tasks", "info", msg)
+	s.store.AppendLog(ctx, "tasks", "info", msg)
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: msg})
 
-	respPayload := map[string]any{
+	return map[string]any{
 		"ok":           true,
 		"created":      len(created),
 		"submitted":    submitted,
 		"skipped":      skipped,
 		"parse_errors": len(parseErrs),
-	}
-	s.idemp.Set(idempKey, respPayload)
-	writeJSON(w, http.StatusOK, respPayload)
+	}, nil
 }
 
 func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
@@ -358,49 +362,53 @@ func (s *Server) handleParseTorrent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRetryFailedTasks(w http.ResponseWriter, r *http.Request) {
+	retried, failed, statusCode, err := s.retryFailedTasks(r.Context())
+	if err != nil {
+		writeJSON(w, statusCode, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "retried": retried, "failed": failed})
+}
+
+func (s *Server) retryFailedTasks(ctx context.Context) (retried int, failed int, statusCode int, err error) {
 	s.mu.RLock()
 	client := s.client
 	s.mu.RUnlock()
 	if client == nil {
-		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
-		return
+		return 0, 0, http.StatusPreconditionFailed, fmt.Errorf("请先配置 115 Cookie")
 	}
-	items, err := s.store.ListRetryableTasks(r.Context())
+	items, err := s.store.ListRetryableTasks(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
+		return 0, 0, http.StatusInternalServerError, err
 	}
 	if len(items) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "retried": 0, "failed": 0})
-		return
+		return 0, 0, http.StatusOK, nil
 	}
-	retried := 0
-	failed := 0
 	for _, t := range items {
-		claimed, err := s.store.TransitionTaskStatus(r.Context(), t.ID, []string{"failed", "paused"}, "queued", "offline_submit", "正在批量重试提交 115 离线...")
-		if err != nil || !claimed {
+		claimed, cerr := s.store.TransitionTaskStatus(ctx, t.ID, []string{"failed", "paused"}, "queued", "offline_submit", "正在批量重试提交 115 离线...")
+		if cerr != nil || !claimed {
 			continue
 		}
-		if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-			_, _ = s.store.TransitionTaskStatus(r.Context(), t.ID, []string{"queued"}, "paused", "offline_submit", "网关冷却中："+err.Error())
+		if gerr := s.gateway.Acquire(ctx, p115.P1ActiveTask); gerr != nil {
+			_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "paused", "offline_submit", "网关冷却中："+gerr.Error())
 			failed++
 			continue
 		}
-		if err := client.SubmitOffline(r.Context(), []string{t.SourceURI}, t.TargetCID); err != nil {
-			_, _ = s.store.TransitionTaskStatus(r.Context(), t.ID, []string{"queued"}, "failed", "offline_submit", "重试提交失败："+err.Error())
+		if serr := client.SubmitOffline(ctx, []string{t.SourceURI}, t.TargetCID); serr != nil {
+			_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "failed", "offline_submit", "重试提交失败："+serr.Error())
 			failed++
-			if p115.IsFatalRiskError(err) {
+			if p115.IsFatalRiskError(serr) {
 				break
 			}
 			continue
 		}
-		_, _ = s.store.TransitionTaskStatus(r.Context(), t.ID, []string{"queued"}, "running", "offline_poll", "已重新提交至 115 云端离线")
+		_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "running", "offline_poll", "已重新提交至 115 云端离线")
 		retried++
 	}
 	msg := fmt.Sprintf("批量重试完成：重新提交 %d 条，仍失败 %d 条", retried, failed)
-	s.store.AppendLog(r.Context(), "tasks", "info", msg)
+	s.store.AppendLog(ctx, "tasks", "info", msg)
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: msg})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "retried": retried, "failed": failed})
+	return retried, failed, http.StatusOK, nil
 }
 
 func (s *Server) handleClearTasks(w http.ResponseWriter, r *http.Request) {

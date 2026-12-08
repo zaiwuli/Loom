@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { api } from '../api/client'
 import { displayCIDName } from '../api/cidNames'
 import PluginIcon from './PluginIcon.vue'
@@ -12,10 +12,103 @@ const props = defineProps({
 const emit = defineEmits(['open-picker', 'jump-tasks', 'toast'])
 
 const mode = ref('cloud_115') // 'cloud_115' | 'local'
-const cloudTarget = ref(props.defaultCloudCid || '')
-const cloudTargetName = ref(props.defaultCloudName || '')
-const localTarget = ref(props.defaultLocalRoot || '/media')
+const cloudTargets = ref([]) // [{ cid, name }]
+const localTargets = ref([]) // ['/loom/待解压', ...]
+const localDraft = ref('')
+const quickSources = ref([])
 const maxDepth = ref(4)
+
+try {
+  const savedCloud = JSON.parse(localStorage.getItem('loom_extract_cloud_targets') || '[]')
+  if (Array.isArray(savedCloud)) {
+    cloudTargets.value = savedCloud.filter((x) => x && x.cid).map((x) => ({ cid: String(x.cid), name: String(x.name || '') }))
+  }
+  const savedLocal = JSON.parse(localStorage.getItem('loom_extract_local_targets') || '[]')
+  if (Array.isArray(savedLocal)) {
+    localTargets.value = savedLocal.filter((x) => typeof x === 'string' && x.trim())
+  }
+} catch {}
+
+function persistTargets() {
+  try {
+    localStorage.setItem('loom_extract_cloud_targets', JSON.stringify(cloudTargets.value))
+    localStorage.setItem('loom_extract_local_targets', JSON.stringify(localTargets.value))
+  } catch {}
+}
+
+function addCloudTarget(cid, name = '') {
+  const cleanCid = String(cid || '').trim()
+  if (!cleanCid) return
+  if (cloudTargets.value.some((x) => x.cid === cleanCid)) {
+    emit('toast', `目录「${displayCIDName(cleanCid, name)}」已在待扫列表中`)
+    return
+  }
+  cloudTargets.value = [...cloudTargets.value, { cid: cleanCid, name: String(name || '') }]
+  persistTargets()
+}
+
+function removeCloudTarget(cid) {
+  cloudTargets.value = cloudTargets.value.filter((x) => x.cid !== cid)
+  persistTargets()
+}
+
+function addLocalTarget(rawPath) {
+  const p = String(rawPath || '').trim()
+  if (!p) return
+  if (localTargets.value.includes(p)) {
+    emit('toast', `目录「${p}」已在待扫列表中`)
+    return
+  }
+  localTargets.value = [...localTargets.value, p]
+  persistTargets()
+}
+
+function removeLocalTarget(p) {
+  localTargets.value = localTargets.value.filter((x) => x !== p)
+  persistTargets()
+}
+
+function addLocalFromInput() {
+  const p = localDraft.value.trim()
+  if (!p) return
+  addLocalTarget(p)
+  localDraft.value = ''
+}
+
+function clearCurrentTargets() {
+  if (mode.value === 'local') localTargets.value = []
+  else cloudTargets.value = []
+  persistTargets()
+}
+
+const modeSources = computed(() => {
+  const wantKind = mode.value === 'local' ? 'local_dir' : 'cloud_115'
+  return quickSources.value.filter((s) => s.enabled !== false && s.kind === wantKind && s.target)
+})
+
+function isQuickSourceActive(src) {
+  if (src.kind === 'local_dir') return localTargets.value.includes(src.target)
+  return cloudTargets.value.some((x) => x.cid === src.target)
+}
+
+function toggleQuickSource(src) {
+  if (src.kind === 'local_dir') {
+    mode.value = 'local'
+    if (localTargets.value.includes(src.target)) removeLocalTarget(src.target)
+    else addLocalTarget(src.target)
+  } else {
+    mode.value = 'cloud_115'
+    if (cloudTargets.value.some((x) => x.cid === src.target)) removeCloudTarget(src.target)
+    else addCloudTarget(src.target, src.name || '')
+  }
+}
+
+onMounted(async () => {
+  try {
+    const res = await api('/api/v1/settings/sources')
+    quickSources.value = Array.isArray(res.items) ? res.items : []
+  } catch {}
+})
 
 const scanning = ref(false)
 const submitting = ref(false)
@@ -43,19 +136,10 @@ let peekReqSeq = 0
 let prevBodyOverflow = ''
 
 watch(
-  () => props.defaultCloudCid,
-  (v) => {
-    if (v && !cloudTarget.value) {
-      cloudTarget.value = v
-      cloudTargetName.value = props.defaultCloudName || ''
-    }
-  }
-)
-watch(
   () => props.defaultLocalRoot,
   (v) => {
-    if (v && (localTarget.value === '/media' || !localTarget.value)) {
-      localTarget.value = v
+    if (v && !localDraft.value) {
+      localDraft.value = ''
     }
   }
 )
@@ -155,19 +239,20 @@ function switchMode(next) {
 }
 
 function pickFolder() {
+  const lastCloud = cloudTargets.value[cloudTargets.value.length - 1]?.cid || props.defaultCloudCid || '0'
+  const lastLocal = localDraft.value.trim() || localTargets.value[localTargets.value.length - 1] || props.defaultLocalRoot || '/media'
   emit('open-picker', {
     mode: mode.value === 'local' ? 'local' : 'cloud_115',
     allowSwitch: true,
-    initialCid: cloudTarget.value || props.defaultCloudCid || '0',
-    initialPath: localTarget.value || props.defaultLocalRoot || '/media',
+    initialCid: lastCloud,
+    initialPath: lastLocal,
     onSelect: (f) => {
       if (f.mode === 'local') {
         mode.value = 'local'
-        localTarget.value = f.path
+        addLocalTarget(f.path)
       } else {
         mode.value = 'cloud_115'
-        cloudTarget.value = f.cid
-        cloudTargetName.value = f.name
+        addCloudTarget(f.cid, f.name)
       }
     }
   })
@@ -179,21 +264,73 @@ async function scanArchives() {
   scanning.value = true
   selectedIds.value = new Set()
   try {
-    const target = reqMode === 'local' ? localTarget.value.trim() : cloudTarget.value.trim()
-    const res = await api('/api/v1/extract/scan', {
-      method: 'POST',
-      body: { mode: reqMode, target, max_depth: Number(maxDepth.value) || 4 },
-      timeoutMs: 60000
-    })
+    let scanList = []
+    if (reqMode === 'local') {
+      if (localDraft.value.trim()) {
+        addLocalTarget(localDraft.value.trim())
+        localDraft.value = ''
+      }
+      if (localTargets.value.length) {
+        scanList = localTargets.value.map((p) => ({ target: p, label: p }))
+      } else {
+        const defLocal = (props.defaultLocalRoot || '/media').trim()
+        scanList = [{ target: defLocal, label: defLocal }]
+      }
+    } else {
+      if (cloudTargets.value.length) {
+        scanList = cloudTargets.value.map((x) => ({
+          target: x.cid,
+          label: displayCIDName(x.cid, x.name, x.cid)
+        }))
+      } else {
+        const defCid = (props.defaultCloudCid || '').trim()
+        scanList = [{ target: defCid, label: displayCIDName(defCid, props.defaultCloudName, '默认目录') }]
+      }
+    }
+
+    const merged = []
+    const seen = new Set()
+    let anyTruncated = false
+    const errs = []
+    const multi = scanList.length > 1
+
+    for (const entry of scanList) {
+      if (seq !== scanReqSeq) return
+      try {
+        const res = await api('/api/v1/extract/scan', {
+          method: 'POST',
+          body: { mode: reqMode, target: entry.target, max_depth: Number(maxDepth.value) || 4 },
+          timeoutMs: 60000
+        })
+        if (seq !== scanReqSeq) return
+        if (res.truncated) anyTruncated = true
+        for (const it of res.items || []) {
+          const dedupKey = it.pickcode || it.local_path || it.id
+          if (seen.has(dedupKey)) continue
+          seen.add(dedupKey)
+          merged.push(multi ? { ...it, source_label: entry.label } : it)
+        }
+      } catch (e) {
+        errs.push(`${entry.label}: ${e.message}`)
+      }
+    }
+
     if (seq !== scanReqSeq) return
-    items.value = res.items || []
-    truncated.value = !!res.truncated
+    items.value = merged
+    truncated.value = anyTruncated
     const autoSel = new Set()
     for (const it of items.value) {
       if (it.route !== 'skip_missing_volume') autoSel.add(it.id)
     }
     selectedIds.value = autoSel
-    emit('toast', items.value.length ? `共发现 ${items.value.length} 组压缩包` : '未扫描到压缩包')
+    if (errs.length && !merged.length) {
+      emit('toast', errs[0])
+    } else if (errs.length) {
+      emit('toast', `已扫描 ${scanList.length} 个目录，发现 ${merged.length} 组压缩包（${errs.length} 个目录报错）`)
+    } else {
+      const dirHint = multi ? `${scanList.length} 个目录共` : '共'
+      emit('toast', merged.length ? `${dirHint}发现 ${merged.length} 组压缩包` : '未扫描到压缩包')
+    }
   } catch (e) {
     if (seq === scanReqSeq) emit('toast', e.message)
   } finally {
@@ -393,42 +530,44 @@ async function triggerFromPeek(route) {
         </div>
 
         <div class="flex-1 flex items-center gap-2 min-w-0">
-          <button
-            v-if="mode === 'cloud_115'"
-            type="button"
-            :title="cloudTarget ? `CID: ${cloudTarget}` : ''"
-            class="flex-1 min-w-0 h-9 px-3 rounded-lg text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 transition-colors"
-            @click="pickFolder"
-          >
-            <span class="flex items-center gap-2 min-w-0">
-              <PluginIcon icon="folder" class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span class="truncate" :class="cloudTarget ? 'text-ink font-medium' : 'text-ink-muted'">
-                {{ displayCIDName(cloudTarget, cloudTargetName, '留空默认扫描离线/云根目录') }}
-              </span>
-            </span>
-            <span
-              v-if="cloudTarget"
-              role="button"
-              aria-label="清空所选目录"
-              class="text-ink-muted hover:text-red-600 p-0.5 shrink-0"
-              @click.stop="cloudTarget = ''; cloudTargetName = ''"
+          <template v-if="mode === 'cloud_115'">
+            <button
+              type="button"
+              class="flex-1 min-w-0 h-9 px-3 rounded-lg text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 transition-colors"
+              @click="pickFolder"
             >
-              <PluginIcon icon="x" class="w-3.5 h-3.5" />
-            </span>
-          </button>
-          <input
-            v-else
-            v-model="localTarget"
-            placeholder="NAS 本地挂载路径（如 /media/Downloads）"
-            class="flex-1 min-w-0 h-9 px-3 rounded-lg font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:border-accent focus:outline-none transition-colors"
-          />
-          <button
-            type="button"
-            class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink whitespace-nowrap transition-colors"
-            @click="pickFolder"
-          >
-            选目录
-          </button>
+              <span class="flex items-center gap-2 min-w-0">
+                <PluginIcon icon="folder" class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span class="truncate" :class="cloudTargets.length ? 'text-ink font-medium' : 'text-ink-muted'">
+                  {{ cloudTargets.length ? `已添加 ${cloudTargets.length} 个 115 目录，点此继续添加` : `默认：${displayCIDName(defaultCloudCid, defaultCloudName, '离线/云根目录')}（可点此添加多个）` }}
+                </span>
+              </span>
+              <span class="text-xs text-accent font-semibold shrink-0">+ 添加目录</span>
+            </button>
+          </template>
+          <template v-else>
+            <input
+              v-model="localDraft"
+              :placeholder="localTargets.length ? '输入另一个 NAS 路径按回车添加...' : `输入 NAS 路径（默认 ${defaultLocalRoot || '/media'}）按回车添加`"
+              class="flex-1 min-w-0 h-9 px-3 rounded-lg font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:border-accent focus:outline-none transition-colors"
+              @keyup.enter="addLocalFromInput"
+            />
+            <button
+              v-if="localDraft.trim()"
+              type="button"
+              class="shrink-0 h-9 px-3 rounded-lg border border-accent/35 bg-accent/10 text-accent text-xs font-semibold whitespace-nowrap transition-colors"
+              @click="addLocalFromInput"
+            >
+              + 添加
+            </button>
+            <button
+              type="button"
+              class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink whitespace-nowrap transition-colors"
+              @click="pickFolder"
+            >
+              + 浏览添加
+            </button>
+          </template>
         </div>
 
         <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap">
@@ -458,6 +597,67 @@ async function triggerFromPeek(route) {
             {{ scanning ? '扫描中...' : '扫描压缩包' }}
           </button>
         </div>
+      </div>
+
+      <!-- Selected Multi-Folder Chips -->
+      <div
+        v-if="(mode === 'cloud_115' && cloudTargets.length) || (mode === 'local' && localTargets.length)"
+        class="flex items-center gap-2 flex-wrap text-xs"
+      >
+        <span class="text-ink-muted shrink-0">待扫目录：</span>
+        <template v-if="mode === 'cloud_115'">
+          <span
+            v-for="t in cloudTargets"
+            :key="t.cid"
+            :title="`CID: ${t.cid}`"
+            class="inline-flex items-center gap-1.5 h-7 pl-2.5 pr-1.5 rounded-lg bg-accent/10 border border-accent/25 text-accent font-medium"
+          >
+            <span class="truncate max-w-[200px]">{{ displayCIDName(t.cid, t.name) }}</span>
+            <button
+              type="button"
+              class="w-4 h-4 rounded hover:bg-accent/20 flex items-center justify-center"
+              aria-label="移除目录"
+              @click="removeCloudTarget(t.cid)"
+            >×</button>
+          </span>
+        </template>
+        <template v-else>
+          <span
+            v-for="p in localTargets"
+            :key="p"
+            class="inline-flex items-center gap-1.5 h-7 pl-2.5 pr-1.5 rounded-lg bg-accent/10 border border-accent/25 text-accent font-mono"
+          >
+            <span class="truncate max-w-[240px]">{{ p }}</span>
+            <button
+              type="button"
+              class="w-4 h-4 rounded hover:bg-accent/20 flex items-center justify-center"
+              aria-label="移除目录"
+              @click="removeLocalTarget(p)"
+            >×</button>
+          </span>
+        </template>
+        <button
+          type="button"
+          class="text-xs text-ink-muted hover:text-rose-500 ml-1 transition-colors"
+          @click="clearCurrentTargets"
+        >
+          清空
+        </button>
+      </div>
+
+      <!-- Quick Configured Source Chips -->
+      <div v-if="modeSources.length" class="flex items-center gap-1.5 flex-wrap text-xs">
+        <span class="text-ink-muted shrink-0">常用目录快捷勾选：</span>
+        <button
+          v-for="s in modeSources"
+          :key="s.id || s.target"
+          type="button"
+          class="h-7 px-2.5 rounded-lg border transition-colors"
+          :class="isQuickSourceActive(s) ? 'border-accent bg-accent text-accent-fg font-semibold' : 'border-subtle bg-subtle/50 text-ink-secondary hover:border-accent hover:text-accent'"
+          @click="toggleQuickSource(s)"
+        >
+          {{ isQuickSourceActive(s) ? '✓ ' : '+ ' }}{{ s.name || (s.kind === 'cloud_115' ? displayCIDName(s.target, '', s.target) : s.target) }}
+        </button>
       </div>
 
       <!-- Filter & Batch Bar -->
@@ -567,6 +767,7 @@ async function triggerFromPeek(route) {
                 </span>
               </div>
               <div class="text-xs text-ink-muted flex items-center gap-3 flex-wrap">
+                <span v-if="it.source_label" class="px-1.5 py-0.5 rounded bg-subtle border border-subtle text-ink-secondary shrink-0">{{ it.source_label }}</span>
                 <span class="font-mono truncate max-w-full sm:max-w-[380px]" :title="it.rel_path">{{ it.rel_path }}</span>
                 <span class="font-mono num-tabular shrink-0">{{ fmtSize(it.size) }}</span>
               </div>

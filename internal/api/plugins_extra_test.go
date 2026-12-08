@@ -43,6 +43,48 @@ func TestNormalizeFoldingConfig(t *testing.T) {
 	if multi.ParentCID != "1001" || multi.ParentName != "解压输出" {
 		t.Fatalf("unexpected synced parent: %s / %s", multi.ParentCID, multi.ParentName)
 	}
+	if multi.DestMode != "local" {
+		t.Fatalf("expected default dest_mode=local, got %q", multi.DestMode)
+	}
+
+	unified := normalizeFoldingConfig(FoldingConfig{
+		Enabled:      true,
+		DestMode:     "unified",
+		DestRootCID:  " 9009 ",
+		DestRootName: " 历史归档 ",
+	})
+	if unified.DestMode != "unified" || unified.DestRootCID != "9009" || unified.DestRootName != "历史归档" {
+		t.Fatalf("unexpected unified config: %+v", unified)
+	}
+}
+
+func TestFoldingPutUnifiedRequiresDestRoot(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "loom.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	srv := &Server{store: st}
+
+	badBody, _ := json.Marshal(FoldingConfig{Enabled: true, DestMode: "unified"})
+	rec := httptest.NewRecorder()
+	srv.handlePutFolding(rec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/folding", bytes.NewReader(badBody)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when unified dest_root_cid missing, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	okBody, _ := json.Marshal(FoldingConfig{
+		Enabled:      true,
+		DestMode:     "unified",
+		DestRootCID:  "9009",
+		DestRootName: "归档区",
+		Targets:      []FoldingTarget{{CID: "1001", Name: "解压输出"}},
+	})
+	rec2 := httptest.NewRecorder()
+	srv.handlePutFolding(rec2, httptest.NewRequest(http.MethodPut, "/api/v1/settings/folding", bytes.NewReader(okBody)))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec2.Code, rec2.Body.String())
+	}
 }
 
 func TestTelegramPlainBotTokenAndLegacyMigration(t *testing.T) {

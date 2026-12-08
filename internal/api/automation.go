@@ -294,10 +294,15 @@ func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
 	if client == nil {
 		return 0, fmt.Errorf("未连接 115 网盘")
 	}
+	if cfg.DestMode == "unified" && cfg.DestRootCID == "" {
+		return 0, fmt.Errorf("统一总目录模式下未配置目标收纳目录")
+	}
 	cutoff := time.Now().AddDate(0, 0, -cfg.KeepDays).Format("2006-01-02")
 	archiveTitle := cfg.ArchiveTitle
 	moved := 0
 	var firstErr error
+	var unifiedRootCID string
+	multiTargets := len(cfg.Targets) > 1
 	for _, target := range cfg.Targets {
 		var targetFiles []p115.CloudFile
 		offset := 0
@@ -330,17 +335,65 @@ func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
 				continue
 			}
 			if histRootCID == "" {
-				if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-					break
-				}
-				var err error
-				histRootCID, err = client.EnsureFolder(ctx, target.CID, archiveTitle)
-				if err != nil {
-					s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建「%s」失败（父目录 %s）：%v", archiveTitle, target.CID, err))
-					if firstErr == nil {
-						firstErr = err
+				if cfg.DestMode == "unified" {
+					if unifiedRootCID == "" {
+						if strings.EqualFold(cfg.DestRootName, archiveTitle) && cfg.DestRootCID != target.CID {
+							unifiedRootCID = cfg.DestRootCID
+						} else {
+							if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+								break
+							}
+							var err error
+							unifiedRootCID, err = client.EnsureFolder(ctx, cfg.DestRootCID, archiveTitle)
+							if err != nil {
+								s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建统一目录「%s」失败：%v", archiveTitle, err))
+								if firstErr == nil {
+									firstErr = err
+								}
+								break
+							}
+						}
 					}
-					break
+					if multiTargets {
+						srcLabel := strings.TrimSpace(target.Name)
+						if srcLabel == "" {
+							if err := s.gateway.Acquire(ctx, p115.P2Background); err == nil {
+								if segs, perr := client.DirectoryPath(ctx, target.CID); perr == nil && len(segs) > 0 {
+									srcLabel = strings.TrimSpace(segs[len(segs)-1])
+								}
+							}
+						}
+						if srcLabel == "" {
+							srcLabel = target.CID
+						}
+						if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+							break
+						}
+						var err error
+						histRootCID, err = client.EnsureFolder(ctx, unifiedRootCID, srcLabel)
+						if err != nil {
+							s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建来源子目录「%s」失败：%v", srcLabel, err))
+							if firstErr == nil {
+								firstErr = err
+							}
+							break
+						}
+					} else {
+						histRootCID = unifiedRootCID
+					}
+				} else {
+					if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+						break
+					}
+					var err error
+					histRootCID, err = client.EnsureFolder(ctx, target.CID, archiveTitle)
+					if err != nil {
+						s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建「%s」失败（父目录 %s）：%v", archiveTitle, target.CID, err))
+						if firstErr == nil {
+							firstErr = err
+						}
+						break
+					}
 				}
 			}
 			yearFolder := f.Name[:4] + "年"

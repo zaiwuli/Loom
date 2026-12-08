@@ -127,17 +127,30 @@ func TestHandleTelegramBotCommand(t *testing.T) {
 	defer st.Close()
 	srv := &Server{store: st, startedAt: time.Now().Add(-5 * time.Minute)}
 	st.AppendLog(context.Background(), "system", "info", "test log entry")
+	st.AppendLog(context.Background(), "bark", "warn", "bark warn sample")
 
 	if reply := srv.handleTelegramBotCommand(context.Background(), "plain hello"); reply != "" {
 		t.Fatalf("expected non-command ignored, got %q", reply)
 	}
-	if reply := srv.handleTelegramBotCommand(context.Background(), "/status@mybot"); !strings.Contains(reply, "织机运行状态") {
+	if menu := srv.handleTelegramBotReply(context.Background(), "/menu"); menu.ReplyMarkup == nil || !strings.Contains(menu.Text, "快捷控制面板") {
+		t.Fatalf("expected /menu with inline keyboard, got %+v", menu)
+	}
+	if reply := srv.handleTelegramBotCommand(context.Background(), "/status@mybot"); !strings.Contains(reply, "织机运行状态") || !strings.Contains(reply, "日期折叠") {
 		t.Fatalf("unexpected /status reply: %q", reply)
 	}
-	if reply := srv.handleTelegramBotCommand(context.Background(), "/logs"); !strings.Contains(reply, "test log entry") {
-		t.Fatalf("unexpected /logs reply: %q", reply)
+	if reply := srv.handleTelegramBotCommand(context.Background(), "/bark"); !strings.Contains(reply, "Bark 联动状态") {
+		t.Fatalf("unexpected /bark reply: %q", reply)
 	}
-	if reply := srv.handleTelegramBotCommand(context.Background(), "/help"); !strings.Contains(reply, "/status") {
+	if reply := srv.handleTelegramBotCommand(context.Background(), "/logs bark"); !strings.Contains(reply, "bark warn sample") || strings.Contains(reply, "test log entry") {
+		t.Fatalf("unexpected filtered /logs bark reply: %q", reply)
+	}
+	if reply := srv.handleTelegramBotCommand(context.Background(), "/cancel abc"); !strings.Contains(reply, "用法") {
+		t.Fatalf("unexpected /cancel usage reply: %q", reply)
+	}
+	if reply := srv.handleTelegramBotCommand(context.Background(), "/help"); !strings.Contains(reply, "/organize") || !strings.Contains(reply, "/fold") {
 		t.Fatalf("unexpected /help reply: %q", reply)
+	}
+	if cmds := telegramBotCommands(); len(cmds) < 10 {
+		t.Fatalf("expected rich bot menu commands, got %d", len(cmds))
 	}
 }

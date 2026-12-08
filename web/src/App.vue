@@ -676,14 +676,14 @@ onUnmounted(() => {
             {
               title: '工作台',
               items: [
-                { id: 'tasks', label: '任务中心', icon: 'tasks', badge: activeTaskCount || tasks.length },
+                { id: 'tasks', label: '任务中心', icon: 'tasks' },
                 { id: 'extract', label: '解压中心', icon: 'extract' },
                 { id: 'workbench', label: '整理工作台', icon: 'workbench' }
               ]
             },
             {
               title: '配置',
-              items: [{ id: 'plugins', label: '插件中心', icon: 'plugins', badge: readyPluginsCount }]
+              items: [{ id: 'plugins', label: '插件中心', icon: 'plugins' }]
             },
             {
               title: '系统',

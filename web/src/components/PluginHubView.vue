@@ -517,15 +517,15 @@ defineExpose({ refreshPathCenter })
     </div>
   </div>
 
-  <!-- 2. Plugin Detail Configuration View -->
-  <section v-else class="min-w-0 space-y-4">
-    <!-- Detail Header -->
-    <div class="loom-panel rounded-2xl px-5 py-4 flex items-start sm:items-center justify-between gap-4 flex-wrap">
+  <!-- 2. Plugin Detail Configuration View (Previous spacious rounded-2xl UI) -->
+  <section v-else class="w-full min-w-0 space-y-4">
+    <!-- Flat Plugin Header Bar (no redundant card-in-card chrome) -->
+    <div class="pb-4 border-b border-subtle flex items-start sm:items-center justify-between gap-4 flex-wrap">
       <div class="flex items-center gap-3.5 min-w-0">
         <PluginIcon :icon="effectivePlugin.icon" :color="effectivePlugin.color" size="lg" />
         <div class="min-w-0">
-          <div class="flex items-center gap-2 flex-wrap">
-            <h2 class="text-lg font-bold text-ink tracking-tight">{{ effectivePlugin.name }}</h2>
+          <div class="flex items-center gap-2 overflow-x-auto sm:flex-wrap pb-0.5 sm:pb-0">
+            <h2 class="text-xl font-bold text-ink tracking-tight">{{ effectivePlugin.name }}</h2>
             <span
               class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs ring-1 ring-inset whitespace-nowrap"
               :class="(PLUGIN_STATUS_STYLES[getPluginStatus(effectivePlugin).state] || PLUGIN_STATUS_STYLES.off).pill"
@@ -534,14 +534,14 @@ defineExpose({ refreshPathCenter })
               {{ getPluginStatus(effectivePlugin).label }}
             </span>
           </div>
-          <p class="text-xs text-ink-secondary mt-1">{{ effectivePlugin.desc }}</p>
+          <p class="text-sm text-ink-secondary mt-1">{{ effectivePlugin.desc }}</p>
         </div>
       </div>
 
       <div class="flex items-center gap-2 shrink-0">
         <button
           type="button"
-          class="h-9 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary hover:text-ink inline-flex items-center gap-1.5 transition-colors"
+          class="h-9 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary hover:text-ink inline-flex items-center gap-1.5 transition"
           @click="emit('select-plugin', null)"
         >
           <PluginIcon icon="arrowLeft" class="w-3.5 h-3.5" />
@@ -551,41 +551,42 @@ defineExpose({ refreshPathCenter })
           v-if="effectivePlugin.id !== 'api'"
           type="button"
           :disabled="activeSaving"
-          class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-50"
+          class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold whitespace-nowrap transition disabled:opacity-50"
           @click="handleSaveActive"
         >
-          {{ activeSaving ? '保存中...' : '保存配置' }}
+          {{ activeSaving ? '保存中...' : '保存' }}
         </button>
       </div>
     </div>
 
-      <!-- 1. 115 Connection -->
-      <div v-if="effectivePlugin.id === 'cloud115'" class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
-        <div class="loom-panel rounded-xl p-4 space-y-2.5">
-          <div class="flex items-center justify-between text-xs">
-            <label for="p115-cookie-input" class="font-semibold text-ink">115 Cookie（服务端 AES-GCM 加密保存）</label>
-            <span v-if="p115Form.has_cookie" class="text-emerald-600 dark:text-emerald-400 font-medium">已保存</span>
-          </div>
-          <textarea
-            id="p115-cookie-input"
-            v-model="p115Form.cookie"
-            rows="4"
-            :placeholder="p115Form.has_cookie ? '已加密保存（留空保持不变，粘贴新 Cookie 则覆盖）' : '粘贴 UID=...; CID=...; SEID=...'"
-            class="w-full p-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
-          />
+    <!-- 1. 115 Connection -->
+    <div v-if="effectivePlugin.id === 'cloud115'" class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      <div class="loom-card rounded-2xl p-4 space-y-2.5">
+        <div class="flex items-center justify-between text-xs">
+          <label for="p115-cookie-input" class="font-semibold text-ink">115 Cookie（服务端加密保存）</label>
+          <span v-if="p115Form.has_cookie" class="text-emerald-600 dark:text-emerald-400 font-medium">已保存</span>
         </div>
-        <div class="loom-panel rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <textarea
+          id="p115-cookie-input"
+          v-model="p115Form.cookie"
+          rows="4"
+          :placeholder="p115Form.has_cookie ? '已加密保存（留空保持不变，粘贴新 Cookie 则覆盖）' : '粘贴 UID=...; CID=...; SEID=...'"
+          class="w-full p-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+        />
+      </div>
+      <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+        <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div>
-            <div class="text-sm font-semibold text-ink">云根目录 CID</div>
+            <div class="text-[15px] font-semibold text-ink">云根目录 CID</div>
             <div class="text-xs text-ink-muted mt-0.5">
-              作为离线下载、扫描与目录初始化的默认根锚点
+              作为离线下载、扫描与目录初始化的默认根锚点<span v-if="p115Form.cloud_root_cid" class="text-accent font-medium"> · {{ displayCIDName(p115Form.cloud_root_cid, p115Form.cloud_root_name) }}</span>
             </div>
           </div>
           <div class="flex gap-2 w-full sm:w-auto">
             <button
               type="button"
               :title="p115Form.cloud_root_cid ? `CID: ${p115Form.cloud_root_cid}` : ''"
-              class="flex-1 sm:w-52 h-9 px-3 rounded-lg text-xs text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition-colors"
+              class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition"
               @click="emit('open-picker', (f) => { p115Form.cloud_root_cid = f.cid; p115Form.cloud_root_name = f.name })"
             >
               <span class="truncate" :class="p115Form.cloud_root_cid ? 'text-ink font-medium' : 'text-ink-muted'">
@@ -595,15 +596,13 @@ defineExpose({ refreshPathCenter })
                 v-if="p115Form.cloud_root_cid"
                 role="button"
                 aria-label="清空云根目录"
-                class="text-ink-muted hover:text-red-600"
+                class="text-xs text-ink-muted hover:text-rose-500 px-1"
                 @click.stop="p115Form.cloud_root_cid = ''; p115Form.cloud_root_name = ''"
-              >
-                <PluginIcon icon="x" class="w-3.5 h-3.5" />
-              </span>
+              >×</span>
             </button>
             <button
               type="button"
-              class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium whitespace-nowrap"
+              class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold whitespace-nowrap"
               @click="emit('open-picker', (f) => { p115Form.cloud_root_cid = f.cid; p115Form.cloud_root_name = f.name })"
             >
               选目录
@@ -611,482 +610,452 @@ defineExpose({ refreshPathCenter })
           </div>
         </div>
       </div>
+    </div>
 
-      <!-- 2. Path & Mount Center -->
-      <PathCenterView
-        v-else-if="effectivePlugin.id === 'storage'"
-        ref="pathCenterRef"
-        :init-dirs-busy="initDirsBusy"
-        :output-idx-stats="outputIdxStats"
-        :output-idx-syncing="outputIdxSyncing"
-        @open-picker="(v) => emit('open-picker', v)"
-        @init-dirs="emit('init-dirs')"
-        @sync-index="emit('sync-index')"
-        @saved="(v) => emit('paths-saved', v)"
-        @toast="(m) => emit('toast', m)"
-      />
+    <!-- 2. Path & Mount Center -->
+    <PathCenterView
+      v-else-if="effectivePlugin.id === 'storage'"
+      ref="pathCenterRef"
+      :init-dirs-busy="initDirsBusy"
+      :output-idx-stats="outputIdxStats"
+      :output-idx-syncing="outputIdxSyncing"
+      @open-picker="(v) => emit('open-picker', v)"
+      @init-dirs="emit('init-dirs')"
+      @sync-index="emit('sync-index')"
+      @saved="(v) => emit('paths-saved', v)"
+      @toast="(m) => emit('toast', m)"
+    />
 
-      <!-- 3. Unpack Policy -->
-      <div v-else-if="effectivePlugin.id === 'unpack'" class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
-        <div class="loom-panel rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-          <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div>
-              <div class="text-sm font-semibold text-ink">默认解压输出目录 CID</div>
-              <div class="text-xs text-ink-muted mt-0.5">云解压与本地解压产物统一落地到此目录</div>
-            </div>
-            <div class="flex gap-2 w-full sm:w-auto">
-              <button
-                type="button"
-                :title="unpackForm.extract_output_cid ? `CID: ${unpackForm.extract_output_cid}` : ''"
-                class="flex-1 sm:w-52 h-9 px-3 rounded-lg text-xs text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0"
-                @click="emit('open-picker', (f) => { unpackForm.extract_output_cid = f.cid; unpackForm.extract_output_name = f.name })"
-              >
-                <span class="truncate" :class="unpackForm.extract_output_cid ? 'text-ink font-medium' : 'text-ink-muted'">
-                  {{ displayCIDName(unpackForm.extract_output_cid, unpackForm.extract_output_name, '留空则解压至源目录') }}
-                </span>
-                <span
-                  v-if="unpackForm.extract_output_cid"
-                  role="button"
-                  aria-label="清空解压输出目录"
-                  class="text-ink-muted hover:text-red-600"
-                  @click.stop="unpackForm.extract_output_cid = ''; unpackForm.extract_output_name = ''"
-                >
-                  <PluginIcon icon="x" class="w-3.5 h-3.5" />
-                </span>
-              </button>
-              <button
-                type="button"
-                class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium whitespace-nowrap"
-                @click="emit('open-picker', (f) => { unpackForm.extract_output_cid = f.cid; unpackForm.extract_output_name = f.name })"
-              >
-                选目录
-              </button>
+    <!-- 3. Unpack Policy -->
+    <div v-else-if="effectivePlugin.id === 'unpack'" class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+        <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div>
+            <div class="text-[15px] font-semibold text-ink">默认解压输出目录 CID</div>
+            <div class="text-xs text-ink-muted mt-0.5">
+              云解压与本地解压产物统一落地到此目录<span v-if="unpackForm.extract_output_cid" class="text-accent font-medium"> · {{ displayCIDName(unpackForm.extract_output_cid, unpackForm.extract_output_name) }}</span>
             </div>
           </div>
-
-          <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div>
-              <div class="text-sm font-semibold text-ink">解压成功后原压缩包处理</div>
-              <div class="text-xs text-ink-muted mt-0.5">云端与本地解压统一复用此策略</div>
-            </div>
-            <select v-model="unpackForm.original_action" class="h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
-              <option value="archive">移入归档区/原包留存（推荐）</option>
-              <option value="keep">保留在原目录不动</option>
-              <option value="delete">解压成功后直接删除原包</option>
-            </select>
-          </div>
-
-          <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div>
-              <div class="text-sm font-semibold text-ink">本地 7-Zip 兜底与临时缓存</div>
-              <div class="text-xs text-ink-muted mt-0.5">
-                7-Zip 状态: {{ cacheStatus.sevenzip_available ? '已就绪' : '未检测到' }} · 当前缓存
-                <span class="font-mono num-tabular text-ink">{{ cacheStatus.cache_mb || '0.0' }} MB</span>
-              </div>
-            </div>
+          <div class="flex gap-2 w-full sm:w-auto">
             <button
               type="button"
-              :disabled="cacheClearing"
-              class="shrink-0 h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium whitespace-nowrap disabled:opacity-50"
-              @click="emit('clear-cache')"
+              :title="unpackForm.extract_output_cid ? `CID: ${unpackForm.extract_output_cid}` : ''"
+              class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition"
+              @click="emit('open-picker', (f) => { unpackForm.extract_output_cid = f.cid; unpackForm.extract_output_name = f.name })"
             >
-              {{ cacheClearing ? '清理中...' : '清理残留缓存' }}
+              <span class="truncate" :class="unpackForm.extract_output_cid ? 'text-ink font-medium' : 'text-ink-muted'">
+                {{ displayCIDName(unpackForm.extract_output_cid, unpackForm.extract_output_name, '留空则解压至源目录') }}
+              </span>
+              <span
+                v-if="unpackForm.extract_output_cid"
+                role="button"
+                aria-label="清空解压输出目录"
+                class="text-xs text-ink-muted hover:text-rose-500 px-1"
+                @click.stop="unpackForm.extract_output_cid = ''; unpackForm.extract_output_name = ''"
+              >×</span>
+            </button>
+            <button
+              type="button"
+              class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold whitespace-nowrap"
+              @click="emit('open-picker', (f) => { unpackForm.extract_output_cid = f.cid; unpackForm.extract_output_name = f.name })"
+            >
+              选目录
             </button>
           </div>
         </div>
-
-        <div class="loom-panel rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-          <div class="px-4 py-3.5 flex items-center justify-between gap-4">
-            <div>
-              <div class="text-sm font-semibold text-ink">离线完成后自动接力云解压</div>
-              <div class="text-xs text-ink-muted mt-0.5">115 离线任务完成后自动扫描落盘目录并提交压缩包云解压</div>
-            </div>
-            <ToggleSwitch v-model="unpackForm.auto_extract_offline" aria-label="离线完成后自动接力云解压" />
+        <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div>
+            <div class="text-[15px] font-semibold text-ink">解压成功后原压缩包处理</div>
+            <div class="text-xs text-ink-muted mt-0.5">云端与本地解压统一复用此策略（默认移入原包留存）</div>
           </div>
-          <div class="px-4 py-3.5 flex items-center justify-between gap-4">
-            <div>
-              <div class="text-sm font-semibold text-ink">按当天日期创建子目录（YYYY-MM-DD）</div>
-              <div class="text-xs text-ink-muted mt-0.5">解压产物落盘到「解压输出/YYYY-MM-DD/」，便于整理与折叠</div>
+          <select v-model="unpackForm.original_action" class="h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
+            <option value="archive">移入归档区/原包留存（推荐）</option>
+            <option value="keep">保留在原目录不动</option>
+            <option value="delete">解压成功后直接删除原包</option>
+          </select>
+        </div>
+        <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div>
+            <div class="text-[15px] font-semibold text-ink">本地 7-Zip 流式兜底与临时缓存</div>
+            <div class="text-xs text-ink-muted mt-0.5">
+              7-Zip 状态：{{ cacheStatus.sevenzip_available ? '已就绪' : '未检测到' }} · 当前临时缓存 {{ cacheStatus.cache_mb || '0.0' }} MB（解压完自动清理）
             </div>
-            <ToggleSwitch v-model="unpackForm.output_date_dir" aria-label="按当天日期创建子目录" />
           </div>
-          <div class="px-4 py-3.5 flex items-center justify-between gap-4">
-            <div>
-              <div class="text-sm font-semibold text-ink">自动去除多余嵌套目录</div>
-              <div class="text-xs text-ink-muted mt-0.5">避免解压后出现同名文件夹多层嵌套</div>
-            </div>
-            <ToggleSwitch v-model="unpackForm.squash_root" aria-label="自动去除多余嵌套目录" />
-          </div>
+          <button
+            type="button"
+            :disabled="cacheClearing"
+            class="shrink-0 h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold transition disabled:opacity-50"
+            @click="emit('clear-cache')"
+          >
+            {{ cacheClearing ? '清理中...' : '清理残留缓存' }}
+          </button>
         </div>
       </div>
 
-      <!-- 4. Password Book -->
-      <div v-else-if="effectivePlugin.id === 'passwords'" class="loom-panel rounded-xl p-4 space-y-2.5">
-        <div class="flex items-center justify-between gap-2">
-          <label for="pwd-book-textarea" class="text-xs font-medium text-ink-secondary">
-            每行一条常用解压密码，服务端加密存储，云解压与本地解压自动依次尝试
-          </label>
-          <span class="text-xs font-mono num-tabular text-ink-muted">
-            {{ pwdLineModel.split(/\r?\n/).filter((x) => x.trim()).length }} 条
+      <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+        <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+          <div>
+            <div class="text-[15px] font-semibold text-ink">离线完成后自动接力云解压</div>
+            <div class="text-xs text-ink-muted mt-0.5">默认开启，115 离线任务完成后自动扫描落盘目录并提交压缩包云解压</div>
+          </div>
+          <ToggleSwitch v-model="unpackForm.auto_extract_offline" aria-label="离线完成后自动接力云解压" />
+        </div>
+        <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+          <div>
+            <div class="text-[15px] font-semibold text-ink">按当天日期创建子目录（YYYY-MM-DD）</div>
+            <div class="text-xs text-ink-muted mt-0.5">默认开启，解压产物落盘到「解压输出/YYYY-MM-DD/」，便于后续整理与日期折叠</div>
+          </div>
+          <ToggleSwitch v-model="unpackForm.output_date_dir" aria-label="按当天日期创建子目录" />
+        </div>
+        <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+          <div>
+            <div class="text-[15px] font-semibold text-ink">自动去除多余嵌套目录</div>
+            <div class="text-xs text-ink-muted mt-0.5">避免解压后出现「同名文件夹套同名文件夹」的多余嵌套</div>
+          </div>
+          <ToggleSwitch v-model="unpackForm.squash_root" aria-label="自动去除多余嵌套目录" />
+        </div>
+      </div>
+    </div>
+
+    <!-- 4. Password Book -->
+    <div v-else-if="effectivePlugin.id === 'passwords'" class="loom-card rounded-2xl p-5 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <label for="pwd-book-textarea" class="text-xs font-medium text-ink-secondary">
+          每行一条常用解压密码，服务端加密存储，云解压与本地解压自动依次尝试
+        </label>
+        <span class="text-xs font-mono text-ink-muted">
+          {{ pwdLineModel.split(/\r?\n/).filter((x) => x.trim()).length }} 条
+        </span>
+      </div>
+      <textarea
+        id="pwd-book-textarea"
+        v-model="pwdLineModel"
+        rows="14"
+        placeholder="每行一条密码"
+        class="w-full min-h-[44vh] p-4 rounded-xl font-mono text-sm leading-6 bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent resize-y"
+      />
+    </div>
+
+    <!-- 5. OCR Sidecar -->
+    <div v-else-if="effectivePlugin.id === 'ocr'" class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+        <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+          <div>
+            <div class="text-[15px] font-semibold text-ink">启用独立 OCR 容器（loom-ocr）</div>
+            <div class="text-xs text-ink-muted mt-0.5">空闲 10 分钟自动卸载模型，极低常驻内存</div>
+          </div>
+          <ToggleSwitch v-model="ocrForm.enabled" aria-label="启用独立 OCR 容器" />
+        </div>
+        <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <label for="ocr-endpoint-input" class="text-xs font-medium text-ink">服务地址</label>
+          <div class="flex gap-2 w-full sm:w-auto">
+            <input
+              id="ocr-endpoint-input"
+              v-model="ocrForm.endpoint"
+              placeholder="http://loom-ocr:8080"
+              class="flex-1 sm:w-60 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+            />
+            <button
+              type="button"
+              class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold whitespace-nowrap"
+              @click="emit('ping-ocr')"
+            >
+              检测连接
+            </button>
+          </div>
+        </div>
+        <div v-if="ocrPingStatus" class="px-4 py-2.5 text-xs text-ink-secondary bg-subtle/40">
+          {{ ocrPingStatus }}
+        </div>
+      </div>
+
+      <div class="loom-card rounded-2xl p-4 space-y-2 text-xs">
+        <div class="font-semibold text-ink">按需启停命令（NAS 终端执行）</div>
+        <div
+          v-for="cmd in ['docker compose --profile ocr up -d loom-ocr', 'docker compose stop loom-ocr']"
+          :key="cmd"
+          class="flex items-center justify-between gap-2 bg-[#0E1015] text-slate-200 px-3 py-2 rounded-lg font-mono"
+        >
+          <span class="truncate">{{ cmd }}</span>
+          <button type="button" class="shrink-0 text-blue-400 hover:underline" @click="copyText(cmd)">
+            复制
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 6. Categories -->
+    <div v-else-if="effectivePlugin.id === 'categories' && rules" class="space-y-4">
+      <div class="loom-card rounded-2xl px-5 py-4 flex items-center justify-between gap-4">
+        <div>
+          <div class="text-sm font-semibold text-ink">拆分「写真套包」为视频与图集</div>
+          <div class="text-xs text-ink-muted mt-0.5">关闭时默认整目录原子移动，保护混合图+视频套包不被拆散</div>
+        </div>
+        <ToggleSwitch v-model="rules.split_photo_set" aria-label="拆分写真套包" />
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div class="lg:col-span-4 space-y-3">
+          <div class="flex items-center justify-between px-0.5">
+            <span class="text-sm font-semibold text-ink">分类列表（按优先级匹配）</span>
+            <button
+              type="button"
+              class="h-8 px-3 rounded-lg bg-accent/10 text-accent text-xs font-semibold hover:bg-accent hover:text-accent-fg transition"
+              @click="addCategory"
+            >
+              + 新增分类
+            </button>
+          </div>
+          <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+            <div
+              v-for="c in sortedCategories"
+              :key="c.id"
+              class="p-4 flex items-center justify-between gap-3 cursor-pointer transition"
+              :class="selectedCategory?.id === c.id ? 'bg-accent/10 border-l-4 border-l-[rgb(var(--accent))]' : 'hover:bg-subtle/40'"
+              @click="selectedCatId = c.id"
+            >
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="text-sm font-semibold text-ink truncate">{{ c.name || '未命名分类' }}</span>
+                  <span v-if="!c.builtin" class="px-1.5 py-0.5 rounded text-xs font-semibold bg-accent/15 text-accent shrink-0">自定义</span>
+                </div>
+                <div class="text-xs text-ink-muted font-mono mt-0.5">
+                  优先级 {{ c.priority }} · {{ categoryModeLabel(c.mode) }}
+                </div>
+              </div>
+              <div @click.stop><ToggleSwitch v-model="c.enabled" :aria-label="`启用分类 ${c.name}`" /></div>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="selectedCategory" class="lg:col-span-8 loom-card rounded-2xl p-5 sm:p-6 space-y-5">
+          <div class="flex items-center justify-between gap-3 pb-4 border-b border-subtle">
+            <div>
+              <div class="text-lg font-bold text-ink">{{ selectedCategory.name || '未命名分类' }}</div>
+              <div class="text-xs text-ink-muted mt-0.5">选中左侧任意分类即可直接编辑规则，完成后点右上角保存</div>
+            </div>
+            <button
+              v-if="!selectedCategory.builtin"
+              type="button"
+              class="h-9 px-3.5 rounded-xl text-sm font-semibold text-rose-500 hover:bg-rose-500/10"
+              @click="removeCategory(selectedCategory.id)"
+            >
+              删除分类
+            </button>
+            <span v-else class="px-2.5 py-1 rounded-lg bg-subtle text-xs font-medium text-ink-muted">内置核心分类</span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <label class="space-y-1.5">
+              <span class="block text-sm font-medium text-ink-secondary">分类名称</span>
+              <input v-model="selectedCategory.name" placeholder="例如：电影 / 动漫" class="w-full h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+            </label>
+            <label class="space-y-1.5">
+              <span class="block text-sm font-medium text-ink-secondary">目标归档子目录</span>
+              <input v-model="selectedCategory.target_path" placeholder="例如：影视/动漫" class="w-full h-10 px-3.5 rounded-xl text-sm font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+            </label>
+            <label class="space-y-1.5">
+              <span class="block text-sm font-medium text-ink-secondary">匹配模式</span>
+              <div v-if="isSystemFixedCategory(selectedCategory)" class="h-10 px-3.5 rounded-xl text-sm bg-subtle/40 border border-subtle flex items-center text-ink-muted">
+                {{ categoryModeLabel(selectedCategory.mode) }}（内置固定）
+              </div>
+              <select v-else v-model="selectedCategory.mode" class="w-full h-10 px-3 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
+                <option value="keyword_sub">关键词 / 子分类</option>
+                <option value="archive">压缩包分类</option>
+                <option value="date_tree">按年月分目录</option>
+              </select>
+            </label>
+            <label class="space-y-1.5">
+              <span class="block text-sm font-medium text-ink-secondary">优先级（越小越先匹配）</span>
+              <input v-model.number="selectedCategory.priority" type="number" min="1" max="99" class="w-full h-10 px-3.5 rounded-xl text-sm font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+            </label>
+          </div>
+
+          <template v-if="!isSystemFixedCategory(selectedCategory)">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <label class="space-y-1.5">
+                <span class="block text-sm font-medium text-ink-secondary">匹配关键词（逗号分隔）</span>
+                <input
+                  :value="joinTagList(selectedCategory.keywords)"
+                  placeholder="例如：4K, 蓝光, 纪录片"
+                  class="w-full h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+                  @change="selectedCategory.keywords = parseTagList($event.target.value)"
+                />
+              </label>
+              <label class="space-y-1.5">
+                <span class="block text-sm font-medium text-ink-secondary">匹配扩展名（逗号分隔）</span>
+                <input
+                  :value="joinTagList(selectedCategory.extensions)"
+                  placeholder="例如：.zip, .rar, .7z"
+                  class="w-full h-10 px-3.5 rounded-xl text-sm font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+                  @change="selectedCategory.extensions = parseTagList($event.target.value)"
+                />
+              </label>
+            </div>
+
+            <div v-if="selectedCategory.mode === 'keyword_sub' || selectedCategory.mode === 'archive'" class="space-y-3 pt-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-sm font-semibold text-ink">二级子目录规则</span>
+                <button type="button" class="h-8 px-3 rounded-lg bg-subtle hover:bg-subtle/80 text-xs font-semibold text-ink" @click="addCategorySubRule(selectedCategory)">+ 添加子目录</button>
+              </div>
+              <div v-if="!(selectedCategory.sub_rules && selectedCategory.sub_rules.length)" class="text-xs text-ink-muted px-4 py-3 rounded-xl bg-subtle/40">
+                暂无二级子目录规则；直接填写上方「匹配关键词」或点击右上角添加子目录。
+              </div>
+              <div v-else class="space-y-2.5">
+                <div v-for="(sr, sIdx) in selectedCategory.sub_rules" :key="sIdx" class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <input v-model="sr.folder" placeholder="子目录名（如：动漫）" class="sm:w-52 h-10 px-3 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+                  <input
+                    :value="joinTagList(sr.keywords)"
+                    placeholder="命中关键词，逗号分隔（如：番剧, 动画, OVA）"
+                    class="flex-1 h-10 px-3 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+                    @change="sr.keywords = parseTagList($event.target.value)"
+                  />
+                  <button type="button" class="h-10 px-3 rounded-xl text-sm text-rose-500 hover:bg-rose-500/10 shrink-0" @click="removeCategorySubRule(selectedCategory, sIdx)">删除</button>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+    <!-- 7. Naming Words -->
+    <div v-else-if="effectivePlugin.id === 'naming' && rules" class="loom-card rounded-2xl p-5 sm:p-6 space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div class="text-base font-bold text-ink">自动剥离的推广前缀与水印词（{{ namingWordsList.length }} 条）</div>
+          <p class="text-xs text-ink-muted mt-0.5">默认以标签胶囊平铺铺满宽屏，需要一次粘贴几十条时可切换到批量文本模式</p>
+        </div>
+        <div class="inline-flex rounded-xl bg-subtle p-1 shrink-0 self-start">
+          <button type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition" :class="!namingBatchMode ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted'" @click="namingBatchMode = false">胶囊视图</button>
+          <button type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition" :class="namingBatchMode ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted'" @click="namingBatchMode = true">批量文本</button>
+        </div>
+      </div>
+
+      <template v-if="!namingBatchMode">
+        <div class="flex gap-2.5 max-w-2xl">
+          <input
+            v-model="newNamingWord"
+            placeholder="输入要剥离的前缀词（支持逗号一次加多个），按回车添加"
+            class="flex-1 h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+            @keyup.enter="addNamingWords"
+          />
+          <button type="button" class="shrink-0 h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold" @click="addNamingWords">添加词条</button>
+        </div>
+        <div class="flex flex-wrap gap-2.5">
+          <span
+            v-for="(word, idx) in namingWordsList"
+            :key="word + idx"
+            class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-sm bg-subtle border border-subtle text-ink hover:border-strong transition"
+          >
+            <span>{{ word }}</span>
+            <button type="button" class="text-ink-muted hover:text-rose-500 text-base leading-none" title="移除" @click="removeNamingWord(idx)">×</button>
           </span>
         </div>
-        <textarea
-          id="pwd-book-textarea"
-          v-model="pwdLineModel"
-          rows="14"
-          placeholder="每行一条密码"
-          class="w-full min-h-[40vh] p-3.5 rounded-lg font-mono text-sm leading-6 bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent resize-y"
-        />
-      </div>
+      </template>
+      <textarea
+        v-else
+        v-model="stripPrefixModel"
+        rows="16"
+        placeholder="每行一条前缀词或水印词"
+        class="w-full min-h-[48vh] p-4 rounded-xl text-sm font-mono leading-7 bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent resize-y"
+      />
+    </div>
 
-      <!-- 5. OCR Sidecar -->
-      <div v-else-if="effectivePlugin.id === 'ocr'" class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
-        <div class="loom-panel rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-          <div class="px-4 py-3.5 flex items-center justify-between gap-4">
-            <div>
-              <div class="text-sm font-semibold text-ink">启用独立 OCR 容器（loom-ocr）</div>
-              <div class="text-xs text-ink-muted mt-0.5">空闲 10 分钟自动卸载模型，极低常驻内存</div>
-            </div>
-            <ToggleSwitch v-model="ocrForm.enabled" aria-label="启用独立 OCR 容器" />
-          </div>
-          <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <label for="ocr-endpoint-input" class="text-xs font-medium text-ink">服务地址</label>
-            <div class="flex gap-2 w-full sm:w-auto">
-              <input
-                id="ocr-endpoint-input"
-                v-model="ocrForm.endpoint"
-                placeholder="http://loom-ocr:8080"
-                class="flex-1 sm:w-56 h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
-              />
-              <button
-                type="button"
-                class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium whitespace-nowrap"
-                @click="emit('ping-ocr')"
-              >
-                检测连接
-              </button>
-            </div>
-          </div>
-          <div v-if="ocrPingStatus" class="px-4 py-2.5 text-xs text-ink-secondary bg-subtle/40">
-            {{ ocrPingStatus }}
-          </div>
+    <!-- 8. Regex Rules + Live Test Lab -->
+    <div v-else-if="effectivePlugin.id === 'regex_rules' && rules" class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+      <div class="xl:col-span-7 space-y-3.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-sm font-semibold text-ink">清洗规则列表（按顺序依次执行）</span>
+          <button type="button" class="h-9 px-3.5 rounded-xl bg-accent/10 text-accent text-sm font-semibold hover:bg-accent hover:text-accent-fg transition" @click="addRegexRule">+ 新增正则</button>
         </div>
-
-        <div class="loom-panel rounded-xl p-4 space-y-2.5 text-xs">
-          <div class="font-semibold text-ink">按需启停命令（NAS 终端执行）</div>
-          <div
-            v-for="cmd in ['docker compose --profile ocr up -d loom-ocr', 'docker compose stop loom-ocr']"
-            :key="cmd"
-            class="flex items-center justify-between gap-2 bg-subtle border border-subtle px-3 py-2 rounded-lg font-mono text-ink"
-          >
-            <span class="truncate">{{ cmd }}</span>
-            <button type="button" class="shrink-0 text-accent hover:underline font-sans font-medium" @click="copyText(cmd)">
-              复制
-            </button>
+        <div v-for="(rx, idx) in rules.clean_options?.regex_rules || []" :key="rx.id || idx" class="loom-card rounded-2xl p-4 space-y-3">
+          <div class="flex items-center gap-3 flex-wrap">
+            <ToggleSwitch v-model="rx.enabled" :aria-label="`启用正则 ${rx.name}`" />
+            <input v-model="rx.name" placeholder="规则名称" class="w-full sm:w-64 h-10 px-3 rounded-xl text-sm font-medium bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+            <select v-model="rx.mode" class="sm:w-40 h-10 px-3 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
+              <option value="strip">清除匹配片段</option>
+              <option value="meaningless">判定无意义主名</option>
+            </select>
+            <button type="button" class="ml-auto h-9 px-3 rounded-lg text-sm font-medium text-rose-500 hover:bg-rose-500/10" @click="rules.clean_options.regex_rules.splice(idx, 1)">删除</button>
           </div>
+          <input v-model="rx.pattern" placeholder="Go 正则表达式" class="w-full h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
         </div>
       </div>
 
-      <!-- 6. Categories -->
-      <div v-else-if="effectivePlugin.id === 'categories' && rules" class="space-y-4">
-        <div class="loom-panel rounded-xl px-4 py-3.5 flex items-center justify-between gap-4">
-          <div>
-            <div class="text-sm font-semibold text-ink">拆分「写真套包」为视频与图集</div>
-            <div class="text-xs text-ink-muted mt-0.5">关闭时默认整目录原子移动，保护混合图与视频套包不被拆散</div>
-          </div>
-          <ToggleSwitch v-model="rules.split_photo_set" aria-label="拆分写真套包" />
+      <div class="xl:col-span-5 xl:sticky xl:top-0 loom-card rounded-2xl p-5 space-y-4">
+        <div>
+          <div class="text-base font-bold text-ink">实时试跑实验室</div>
+          <p class="text-xs text-ink-muted mt-0.5">输入测试文件名点击试跑，同步观察每条规则命中状态</p>
         </div>
-
-        <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-          <div class="xl:col-span-4 space-y-2.5">
-            <div class="flex items-center justify-between px-0.5">
-              <span class="text-xs font-semibold text-ink-secondary">分类列表（按优先级匹配）</span>
-              <button
-                type="button"
-                class="h-7 px-2.5 rounded-md bg-accent/10 text-accent text-xs font-semibold hover:bg-accent hover:text-accent-fg transition-colors"
-                @click="addCategory"
-              >
-                + 新增分类
-              </button>
-            </div>
-            <div class="loom-panel rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-              <div
-                v-for="c in sortedCategories"
-                :key="c.id"
-                class="px-3.5 py-3 flex items-center justify-between gap-3 cursor-pointer transition-colors"
-                :class="selectedCategory?.id === c.id ? 'bg-accent/10 border-l-2 border-l-[rgb(var(--accent))]' : 'hover:bg-subtle/50'"
-                @click="selectedCatId = c.id"
-              >
-                <div class="min-w-0">
-                  <div class="flex items-center gap-1.5">
-                    <span class="text-xs font-semibold text-ink truncate">{{ c.name || '未命名分类' }}</span>
-                    <span v-if="!c.builtin" class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-accent/10 text-accent shrink-0">
-                      自定义
-                    </span>
-                  </div>
-                  <div class="text-[11px] text-ink-muted font-mono mt-0.5">
-                    优先级 {{ c.priority }} · {{ categoryModeLabel(c.mode) }}
-                  </div>
-                </div>
-                <div @click.stop><ToggleSwitch v-model="c.enabled" :aria-label="`启用分类 ${c.name}`" /></div>
-              </div>
-            </div>
-          </div>
-
-          <div v-if="selectedCategory" class="xl:col-span-8 loom-panel rounded-xl p-5 space-y-4">
-            <div class="flex items-center justify-between gap-3 pb-3.5 border-b border-subtle">
-              <div>
-                <div class="text-base font-semibold text-ink">{{ selectedCategory.name || '未命名分类' }}</div>
-                <div class="text-xs text-ink-muted mt-0.5">编辑完成后点击右上角「保存配置」生效</div>
-              </div>
-              <button
-                v-if="!selectedCategory.builtin"
-                type="button"
-                class="h-8 px-3 rounded-lg text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-500/10"
-                @click="removeCategory(selectedCategory.id)"
-              >
-                删除分类
-              </button>
-              <span v-else class="px-2 py-0.5 rounded-md bg-subtle text-xs font-medium text-ink-muted">内置分类</span>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <label class="space-y-1">
-                <span class="block text-xs font-medium text-ink-secondary">分类名称</span>
-                <input v-model="selectedCategory.name" placeholder="例如: 电影 / 动漫" class="w-full h-9 px-3 rounded-lg text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-              </label>
-              <label class="space-y-1">
-                <span class="block text-xs font-medium text-ink-secondary">目标归档子目录</span>
-                <input v-model="selectedCategory.target_path" placeholder="例如: 影视/动漫" class="w-full h-9 px-3 rounded-lg text-sm font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-              </label>
-              <label class="space-y-1">
-                <span class="block text-xs font-medium text-ink-secondary">匹配模式</span>
-                <div v-if="isSystemFixedCategory(selectedCategory)" class="h-9 px-3 rounded-lg text-xs bg-subtle/40 border border-subtle flex items-center text-ink-muted">
-                  {{ categoryModeLabel(selectedCategory.mode) }}（内置固定）
-                </div>
-                <select v-else v-model="selectedCategory.mode" class="w-full h-9 px-2.5 rounded-lg text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
-                  <option value="keyword_sub">关键词 / 子分类</option>
-                  <option value="archive">压缩包分类</option>
-                  <option value="date_tree">按年月分目录</option>
-                </select>
-              </label>
-              <label class="space-y-1">
-                <span class="block text-xs font-medium text-ink-secondary">优先级（越小越先匹配）</span>
-                <input v-model.number="selectedCategory.priority" type="number" min="1" max="99" class="w-full h-9 px-3 rounded-lg text-sm font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-              </label>
-            </div>
-
-            <template v-if="!isSystemFixedCategory(selectedCategory)">
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <label class="space-y-1">
-                  <span class="block text-xs font-medium text-ink-secondary">匹配关键词（逗号分隔）</span>
-                  <input
-                    :value="joinTagList(selectedCategory.keywords)"
-                    placeholder="例如: 4K, 蓝光, 纪录片"
-                    class="w-full h-9 px-3 rounded-lg text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
-                    @change="selectedCategory.keywords = parseTagList($event.target.value)"
-                  />
-                </label>
-                <label class="space-y-1">
-                  <span class="block text-xs font-medium text-ink-secondary">匹配扩展名（逗号分隔）</span>
-                  <input
-                    :value="joinTagList(selectedCategory.extensions)"
-                    placeholder="例如: .zip, .rar, .7z"
-                    class="w-full h-9 px-3 rounded-lg text-sm font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
-                    @change="selectedCategory.extensions = parseTagList($event.target.value)"
-                  />
-                </label>
-              </div>
-
-              <div v-if="selectedCategory.mode === 'keyword_sub' || selectedCategory.mode === 'archive'" class="space-y-2.5 pt-1">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs font-semibold text-ink">二级子目录规则</span>
-                  <button
-                    type="button"
-                    class="h-7 px-2.5 rounded-md border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary"
-                    @click="addCategorySubRule(selectedCategory)"
-                  >
-                    + 添加子目录
-                  </button>
-                </div>
-                <div v-if="!(selectedCategory.sub_rules && selectedCategory.sub_rules.length)" class="text-xs text-ink-muted px-3.5 py-2.5 rounded-lg bg-subtle/40 border border-subtle">
-                  暂无二级子目录规则，可填写上方「匹配关键词」或点击添加子目录。
-                </div>
-                <div v-else class="space-y-2">
-                  <div v-for="(sr, sIdx) in selectedCategory.sub_rules" :key="sIdx" class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                    <input v-model="sr.folder" placeholder="子目录名（如 动漫）" class="sm:w-44 h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-                    <input
-                      :value="joinTagList(sr.keywords)"
-                      placeholder="命中关键词，逗号分隔"
-                      class="flex-1 h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
-                      @change="sr.keywords = parseTagList($event.target.value)"
-                    />
-                    <button type="button" class="h-9 px-2.5 rounded-lg text-xs text-red-600 dark:text-red-400 hover:bg-red-500/10 shrink-0" @click="removeCategorySubRule(selectedCategory, sIdx)">
-                      删除
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </template>
-          </div>
-        </div>
-      </div>
-
-      <!-- 7. Naming Words -->
-      <div v-else-if="effectivePlugin.id === 'naming' && rules" class="loom-panel rounded-xl p-5 space-y-4">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div class="text-sm font-semibold text-ink">自动剥离的推广前缀与水印词（{{ namingWordsList.length }} 条）</div>
-            <p class="text-xs text-ink-muted mt-0.5">支持胶囊快速增删或切换批量文本一次粘贴</p>
-          </div>
-          <div class="inline-flex rounded-lg bg-subtle p-0.5 border border-subtle shrink-0 self-start">
-            <button type="button" class="px-3 py-1 rounded-md text-xs font-medium transition-colors" :class="!namingBatchMode ? 'bg-surface text-accent font-semibold shadow-sm' : 'text-ink-muted'" @click="namingBatchMode = false">
-              胶囊视图
-            </button>
-            <button type="button" class="px-3 py-1 rounded-md text-xs font-medium transition-colors" :class="namingBatchMode ? 'bg-surface text-accent font-semibold shadow-sm' : 'text-ink-muted'" @click="namingBatchMode = true">
-              批量文本
-            </button>
-          </div>
-        </div>
-
-        <template v-if="!namingBatchMode">
-          <div class="flex gap-2 max-w-xl">
+        <div class="space-y-2">
+          <div class="flex gap-2">
             <input
-              v-model="newNamingWord"
-              placeholder="输入要剥离的前缀词（支持逗号一次加多个），按回车添加"
-              class="flex-1 h-9 px-3 rounded-lg text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
-              @keyup.enter="addNamingWords"
+              v-model="previewInput"
+              placeholder="输入测试文件名查看清洗对比..."
+              class="flex-1 h-10 px-3.5 rounded-xl text-sm font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+              @keyup.enter="runRulePreview"
             />
-            <button type="button" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold" @click="addNamingWords">
-              添加词条
-            </button>
+            <button type="button" class="shrink-0 h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold" @click="runRulePreview">试跑</button>
           </div>
-          <div class="flex flex-wrap gap-2">
-            <span
-              v-for="(word, idx) in namingWordsList"
-              :key="word + idx"
-              class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs bg-subtle border border-subtle text-ink"
-            >
-              <span>{{ word }}</span>
-              <button type="button" :aria-label="`移除 ${word}`" class="text-ink-muted hover:text-red-600" @click="removeNamingWord(idx)">
-                <PluginIcon icon="x" class="w-3 h-3" />
-              </button>
-            </span>
-          </div>
-        </template>
-        <textarea
-          v-else
-          v-model="stripPrefixModel"
-          rows="16"
-          placeholder="每行一条前缀词或水印词"
-          class="w-full min-h-[42vh] p-3.5 rounded-lg text-sm font-mono leading-6 bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent resize-y"
-        />
-      </div>
-
-      <!-- 8. Regex Rules + Live Test Lab -->
-      <div v-else-if="effectivePlugin.id === 'regex_rules' && rules" class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        <div class="xl:col-span-7 space-y-3">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-ink-secondary">清洗规则列表（按顺序依次执行）</span>
+          <div class="flex flex-wrap gap-1.5">
             <button
+              v-for="sample in ['https://abc.vip_【今日12月07日】高清测试视频(1).mkv', '【2025酒店偷拍】最新流出(2).mp4', 'VID_20251207.mp4']"
+              :key="sample"
               type="button"
-              class="h-8 px-3 rounded-lg bg-accent/10 text-accent text-xs font-semibold hover:bg-accent hover:text-accent-fg transition-colors"
-              @click="addRegexRule"
+              class="text-xs px-2.5 py-1 rounded-lg bg-subtle text-ink-secondary hover:text-ink transition"
+              @click="previewInput = sample; runRulePreview()"
             >
-              + 新增正则
+              示例：{{ sample.slice(0, 16) }}...
             </button>
           </div>
-          <div v-for="(rx, idx) in rules.clean_options?.regex_rules || []" :key="rx.id || idx" class="loom-panel rounded-xl p-3.5 space-y-2.5">
-            <div class="flex items-center gap-2.5 flex-wrap">
-              <ToggleSwitch v-model="rx.enabled" :aria-label="`启用正则 ${rx.name}`" />
-              <input v-model="rx.name" placeholder="规则名称" class="flex-1 min-w-[140px] h-8 px-2.5 rounded-lg text-xs font-medium bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-              <select v-model="rx.mode" class="h-8 px-2.5 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
-                <option value="strip">清除匹配片段</option>
-                <option value="meaningless">判定无意义主名</option>
-              </select>
-              <button type="button" class="h-8 px-2.5 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10" @click="rules.clean_options.regex_rules.splice(idx, 1)">
-                删除
-              </button>
-            </div>
-            <input v-model="rx.pattern" placeholder="Go 正则表达式" class="w-full h-9 px-3 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          </div>
         </div>
-
-        <div class="xl:col-span-5 xl:sticky xl:top-0 loom-panel rounded-xl p-4 space-y-3.5">
-          <div>
-            <div class="text-sm font-semibold text-ink">实时试跑实验室</div>
-            <p class="text-xs text-ink-muted mt-0.5">输入测试文件名点击试跑，观察每条规则命中状态</p>
-          </div>
-          <div class="space-y-2">
-            <div class="flex gap-2">
-              <input
-                v-model="previewInput"
-                placeholder="输入测试文件名查看清洗对比..."
-                class="flex-1 h-9 px-3 rounded-lg text-xs font-mono bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
-                @keyup.enter="runRulePreview"
-              />
-              <button type="button" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold" @click="runRulePreview">
-                试跑
-              </button>
-            </div>
-            <div class="flex flex-wrap gap-1.5">
-              <button
-                v-for="sample in ['https://abc.vip_【今日12月07日】高清测试视频(1).mkv', '【2025酒店偷拍】最新流出(2).mp4', 'VID_20251207.mp4']"
-                :key="sample"
-                type="button"
-                class="text-xs px-2 py-1 rounded-md bg-subtle border border-subtle text-ink-secondary hover:text-ink transition-colors"
-                @click="previewInput = sample; runRulePreview()"
-              >
-                示例: {{ sample.slice(0, 14) }}...
-              </button>
-            </div>
-          </div>
-          <div v-if="previewOutput" class="px-3.5 py-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 space-y-0.5">
-            <div class="text-xs font-medium text-emerald-700 dark:text-emerald-300">服务端清洗结果</div>
-            <div class="text-xs font-mono font-semibold text-emerald-800 dark:text-emerald-200 break-all">{{ previewOutput }}</div>
-          </div>
-          <div class="space-y-1.5">
-            <div class="text-xs font-medium text-ink-muted">逐条规则状态</div>
-            <div v-for="(st, sIdx) in regexTrace" :key="sIdx" class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-subtle/60 text-xs">
-              <span class="truncate text-ink-secondary">{{ st.name }}</span>
-              <span v-if="st.error" class="text-red-600 dark:text-red-400 font-medium shrink-0">语法待校验</span>
-              <span v-else-if="st.matched" class="px-2 py-0.5 rounded-full bg-accent/10 text-accent font-semibold shrink-0">已命中</span>
-              <span v-else class="text-ink-muted shrink-0">未命中</span>
-            </div>
+        <div v-if="previewOutput" class="px-4 py-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-1">
+          <div class="text-xs font-semibold text-emerald-700 dark:text-emerald-300">服务端清洗结果</div>
+          <div class="text-sm font-mono font-semibold text-emerald-800 dark:text-emerald-200 break-all">{{ previewOutput }}</div>
+        </div>
+        <div class="space-y-1.5">
+          <div class="text-xs font-semibold text-ink-muted">逐条规则状态</div>
+          <div v-for="(st, sIdx) in regexTrace" :key="sIdx" class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-subtle/70 text-xs">
+            <span class="truncate text-ink-secondary">{{ st.name }}</span>
+            <span v-if="st.error" class="text-xs text-rose-500 font-medium shrink-0">正则语法待校验</span>
+            <span v-else-if="st.matched" class="text-xs px-2 py-0.5 rounded-full bg-accent/15 text-accent font-semibold shrink-0">已命中</span>
+            <span v-else class="text-xs text-ink-muted shrink-0">未命中</span>
           </div>
         </div>
       </div>
+    </div>
 
-      <!-- 9. Standardized Modular Built-in Plugins (web/src/plugins/registry.js) -->
-      <component
-        v-else-if="getPluginComponent(effectivePlugin.id)"
-        :is="getPluginComponent(effectivePlugin.id)"
-        ref="customPluginRef"
+    <!-- 9. Standardized Modular Built-in Plugins (web/src/plugins/registry.js) -->
+    <component
+      v-else-if="getPluginComponent(effectivePlugin.id)"
+      :is="getPluginComponent(effectivePlugin.id)"
+      ref="customPluginRef"
+      :key="effectivePlugin.id"
+      :plugin="effectivePlugin"
+      :rules="rules"
+      :git-plan-cfg="gitPlanCfg"
+      @open-picker="(v) => emit('open-picker', v)"
+      @saved="emit('reload-all')"
+      @jump-workbench="emit('jump-workbench', false)"
+      @toast="(m) => emit('toast', m)"
+    />
+
+    <!-- 10. Extra Built-in Plugins -->
+    <div v-else class="loom-card rounded-2xl p-5">
+      <PluginFormsExtra
+        ref="extraFormRef"
         :key="effectivePlugin.id"
-        :plugin="effectivePlugin"
+        :plugin-id="effectivePlugin.id"
         :rules="rules"
         :git-plan-cfg="gitPlanCfg"
         @open-picker="(v) => emit('open-picker', v)"
+        @save-rules="(r, m) => emit('save-rules-payload', r, m)"
+        @save-git="emit('save-git')"
         @saved="emit('reload-all')"
-        @jump-workbench="emit('jump-workbench', false)"
         @toast="(m) => emit('toast', m)"
+        @jump-workbench="emit('jump-workbench', true)"
       />
-
-      <!-- 10. Extra Built-in Plugins -->
-      <div v-else class="loom-panel rounded-xl p-5">
-        <PluginFormsExtra
-          ref="extraFormRef"
-          :key="effectivePlugin.id"
-          :plugin-id="effectivePlugin.id"
-          :rules="rules"
-          :git-plan-cfg="gitPlanCfg"
-          @open-picker="(v) => emit('open-picker', v)"
-          @save-rules="(r, m) => emit('save-rules-payload', r, m)"
-          @save-git="emit('save-git')"
-          @saved="emit('reload-all')"
-          @toast="(m) => emit('toast', m)"
-          @jump-workbench="emit('jump-workbench', true)"
-        />
-      </div>
+    </div>
   </section>
 </template>
