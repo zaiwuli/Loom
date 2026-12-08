@@ -290,6 +290,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/plans/encode-txt", s.handleEncodeTxtTree)
 	s.mux.HandleFunc("POST /api/v1/plans/export-115", s.handleExport115Tree)
 	s.mux.HandleFunc("POST /api/v1/plans/import", s.handleImportPlan)
+	s.mux.HandleFunc("POST /api/v1/rules/apply-patch", s.handleApplyRulePatch)
 	s.mux.HandleFunc("GET /api/v1/plans/git-list", s.handleGitPlanList)
 	s.mux.HandleFunc("POST /api/v1/plans/git-pull", s.handleGitPlanPull)
 	s.mux.HandleFunc("POST /api/v1/tasks/torrent", s.handleParseTorrent)
