@@ -17,3 +17,12 @@ func statFilesystem(target string) (total, free, avail uint64, ok bool) {
 	}
 	return 0, 0, 0, false
 }
+
+// isFUSEPath reports whether target resides on a Linux FUSE mount (e.g. CloudDrive2 / rclone).
+func isFUSEPath(target string) bool {
+	var fsStat syscall.Statfs_t
+	if err := syscall.Statfs(target, &fsStat); err == nil {
+		return uint64(fsStat.Type) == 0x65735546
+	}
+	return false
+}

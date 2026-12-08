@@ -35,3 +35,5 @@ func statFilesystem(target string) (total, free, avail uint64, ok bool) {
 	}
 	return totalBytes, totalFreeBytes, freeBytesAvail, true
 }
+
+func isFUSEPath(target string) bool { return false }

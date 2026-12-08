@@ -281,7 +281,7 @@ func (s *Server) effectiveWorkCacheDir(ctx context.Context) string {
 	}
 	mediaRoot := s.hardMediaRoot()
 	mediaSt := inspectMountPath("media", "NAS 媒体总目录", mediaRoot, cfg.MinFreeSpaceGB)
-	if mediaSt.Exists && mediaSt.IsDir && mediaSt.Writable {
+	if mediaSt.Exists && mediaSt.IsDir && mediaSt.Writable && !isFUSEPath(mediaRoot) {
 		fallbackWork := filepath.Join(mediaRoot, ".loom-work")
 		if err := os.MkdirAll(fallbackWork, 0o755); err == nil {
 			return filepath.Join(fallbackWork, "cache")

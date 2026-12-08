@@ -26,7 +26,7 @@ const (
 	maxExtractScanItems       = 400
 	maxCloudExtractScanDirs   = 40
 	maxZipPeekEntries         = 500
-	localMonitorPollInterval  = 90 * time.Second
+	localMonitorPollInterval  = 5 * time.Minute
 	localMonitorMinAge        = 45 * time.Second
 	localMonitorMaxTracked    = 5000
 	localMonitorMaxPersisted  = 2000
@@ -977,7 +977,7 @@ func (s *Server) pollLocalMonitoredDirs(ctx context.Context, tracker *localMonit
 			continue
 		}
 		realDir, matchedRoot, rootReal, err := resolveSafeLocalDir(src.Target, roots)
-		if err != nil {
+		if err != nil || isFUSEPath(realDir) {
 			continue
 		}
 		items, _ := scanLocalArchives(ctx, realDir, matchedRoot.Path, rootReal, 3)
@@ -988,6 +988,12 @@ func (s *Server) pollLocalMonitoredDirs(ctx context.Context, tracker *localMonit
 			realFile, err := s.resolveSafeLocalFile(ctx, it.LocalPath)
 			if err != nil {
 				continue
+			}
+			if info, stErr := os.Stat(realFile); stErr == nil && !info.IsDir() {
+				quickFP := fmt.Sprintf("%s|1|%d|%d", realFile, info.Size(), info.ModTime().Unix())
+				if _, alreadyDone := processed[quickFP]; alreadyDone {
+					continue
+				}
 			}
 			vs := extract.InspectVolume(realFile)
 			if !vs.IsArchive || !vs.IsPrimary || !vs.Complete || len(vs.Members) == 0 {
