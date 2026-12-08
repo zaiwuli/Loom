@@ -71,6 +71,7 @@ const gitPlanCfg = ref({
   repo: 'zaiwuli/loom-plans',
   branch: 'main',
   plans_dir: 'plans',
+  trees_dir: 'trees',
   token: '',
   has_token: false
 })
