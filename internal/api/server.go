@@ -293,6 +293,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/rules/apply-patch", s.handleApplyRulePatch)
 	s.mux.HandleFunc("GET /api/v1/plans/git-list", s.handleGitPlanList)
 	s.mux.HandleFunc("POST /api/v1/plans/git-pull", s.handleGitPlanPull)
+	s.mux.HandleFunc("POST /api/v1/plans/git-push-tree", s.handleGitPushTree)
 	s.mux.HandleFunc("POST /api/v1/tasks/torrent", s.handleParseTorrent)
 	s.mux.HandleFunc("POST /api/v1/tasks/retry-failed", s.handleRetryFailedTasks)
 	s.mux.HandleFunc("POST /api/v1/tasks/clear", s.handleClearTasks)
