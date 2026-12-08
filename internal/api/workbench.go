@@ -510,6 +510,7 @@ func callWithBusyRetry(ctx context.Context, fn func() error) error {
 }
 
 type workbenchExecuteRequest struct {
+	RunID        string              `json:"run_id,omitempty"`
 	SourceCID    string              `json:"source_cid"`
 	OutputCID    string              `json:"output_cid"`
 	Canary       bool                `json:"canary"`
@@ -1002,13 +1003,14 @@ moveLoop:
 		s.store.AppendLog(ctx, "workbench", "error", e)
 	}
 	rollbackEncoded := ""
+	undoRunID := ""
 	if len(rollbackItems) > 0 {
 		baseRoot := strings.TrimSpace(req.SourceCID)
 		if baseRoot == "" {
 			baseRoot = outputRoot
 		}
-		rbSummary := fmt.Sprintf("归档撤回（共 %d 项，%s）", len(rollbackItems), time.Now().Format("01-02 15:04"))
-		s.appendUndoRun(ctx, baseRoot, rbSummary, rollbackItems)
+		rbSummary := fmt.Sprintf("整理撤回（共 %d 项，%s）", len(rollbackItems), time.Now().Format("01-02 15:04"))
+		undoRunID = s.appendUndoRun(ctx, req.RunID, baseRoot, rbSummary, rollbackItems)
 		if enc, err := plan.Encode(plan.PlanDocument{
 			Version: 1,
 			RootCID: baseRoot,
@@ -1057,6 +1059,7 @@ moveLoop:
 		"failed_ids":        failedIDs,
 		"moved_cid_updates": movedCIDUpdates,
 		"rollback_plan":     rollbackEncoded,
+		"undo_run_id":       undoRunID,
 		"errors":            errs,
 	}, http.StatusOK, nil
 }
