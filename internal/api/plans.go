@@ -333,6 +333,10 @@ func (s *Server) export115TreeCloudFull(w http.ResponseWriter, r *http.Request, 
 		}
 		delCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if gerr := s.gateway.Acquire(delCtx, p115.P2Background); gerr != nil {
+			s.store.AppendLog(delCtx, "workbench", "warn", fmt.Sprintf("云端导出临时目录树文件（FID %s）因 115 冷却跳过自动清理：%v", finalStatus.FileID, gerr))
+			return
+		}
 		if err := client.BatchDelete(delCtx, "0", []string{finalStatus.FileID}); err != nil {
 			s.store.AppendLog(delCtx, "workbench", "warn", fmt.Sprintf("云端导出临时目录树文件（FID %s）自动清理失败，可手动在 115 根目录删除：%v", finalStatus.FileID, err))
 		}

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zaiwuli/Loom/internal/archive"
@@ -627,12 +628,45 @@ func telegramSendEndpoint(apiBase, token string) string {
 	return telegramAPIEndpoint(apiBase, token, "sendMessage")
 }
 
+var (
+	proxyTransportMu    sync.Mutex
+	proxyTransportCache = map[string]*http.Transport{}
+)
+
+func getSharedProxyTransport(proxyRaw string) *http.Transport {
+	p := strings.TrimSpace(proxyRaw)
+	if p == "" {
+		return nil
+	}
+	proxyTransportMu.Lock()
+	defer proxyTransportMu.Unlock()
+	if tr, ok := proxyTransportCache[p]; ok {
+		return tr
+	}
+	pu, err := url.Parse(p)
+	if err != nil {
+		return nil
+	}
+	if len(proxyTransportCache) >= 8 {
+		for k, old := range proxyTransportCache {
+			old.CloseIdleConnections()
+			delete(proxyTransportCache, k)
+		}
+	}
+	tr := &http.Transport{
+		Proxy:               http.ProxyURL(pu),
+		MaxIdleConns:        10,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	proxyTransportCache[p] = tr
+	return tr
+}
+
 func buildProxyHTTPClient(proxyRaw string, timeout time.Duration) *http.Client {
 	hc := &http.Client{Timeout: timeout}
-	if p := strings.TrimSpace(proxyRaw); p != "" {
-		if pu, err := url.Parse(p); err == nil {
-			hc.Transport = &http.Transport{Proxy: http.ProxyURL(pu)}
-		}
+	if tr := getSharedProxyTransport(proxyRaw); tr != nil {
+		hc.Transport = tr
 	}
 	return hc
 }

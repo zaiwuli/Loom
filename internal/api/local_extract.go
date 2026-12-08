@@ -66,6 +66,11 @@ func (s *Server) handleGetCacheStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClearCache(w http.ResponseWriter, r *http.Request) {
+	if !s.localExtractMu.TryLock() {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "当前有本地解压任务正在使用缓存，请等待完成后再清理"})
+		return
+	}
+	defer s.localExtractMu.Unlock()
 	dir := s.cacheDir()
 	entries, err := os.ReadDir(dir)
 	removed := 0
@@ -122,7 +127,7 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	t, _ := s.store.CreateTask(r.Context(), storage.Task{
+	t, createErr := s.store.CreateTask(r.Context(), storage.Task{
 		Kind:      "extract",
 		SourceURI: req.Pickcode,
 		Identity:  fmt.Sprintf("local_%d", time.Now().UnixNano()),
@@ -131,6 +136,11 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		Stage:     "local_extract",
 		Detail:    "已加入本地 7z 单并发队列，等待执行...",
 	})
+	if createErr != nil {
+		<-s.localExtractSem
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "创建本地解压任务失败：" + createErr.Error()})
+		return
+	}
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交本地 7z 流式兜底解压：" + name})
 
 	parentCtx := s.bgCtx

@@ -558,6 +558,10 @@ func (s *Server) telegramLogsText(ctx context.Context, filterArg string) string 
 }
 
 func (s *Server) telegramClearCache(ctx context.Context) string {
+	if !s.localExtractMu.TryLock() {
+		return "当前有本地解压任务正在使用缓存，请稍后再清理。"
+	}
+	defer s.localExtractMu.Unlock()
 	dir := s.cacheDir()
 	entries, err := os.ReadDir(dir)
 	removed := 0
