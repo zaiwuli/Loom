@@ -366,9 +366,12 @@ func (s *Server) ingestBarkSignal(ctx context.Context, cfg BarkTriggerConfig, ti
 		if s.barkWin.activeTargets == nil {
 			s.barkWin.activeTargets = map[string]barkTarget{}
 		}
-		s.barkWin.activeTargets[relPath] = barkTarget{
-			ReportedPath: reported,
-			RelativePath: relPath,
+		const maxBarkWindowTargets = 15
+		if _, exists := s.barkWin.activeTargets[relPath]; exists || len(s.barkWin.activeTargets) < maxBarkWindowTargets {
+			s.barkWin.activeTargets[relPath] = barkTarget{
+				ReportedPath: reported,
+				RelativePath: relPath,
+			}
 		}
 	}
 	cnt := s.barkWin.activeCount
@@ -428,8 +431,10 @@ func (s *Server) fireBarkWindow(winID string) {
 	totalScanned := 0
 	submitted := 0
 	failedTargets := 0
+	const maxBarkWindowAutoExtract = 5
 	for _, t := range targets {
-		scanned, sub, err := s.scanBarkTarget(ctx, "0", t, cfg.AutoExtract)
+		allowExtract := cfg.AutoExtract && submitted < maxBarkWindowAutoExtract
+		scanned, sub, err := s.scanBarkTarget(ctx, "0", t, allowExtract)
 		if err != nil {
 			failedTargets++
 			disp := "/"
@@ -437,6 +442,9 @@ func (s *Server) fireBarkWindow(winID string) {
 				disp = "/" + t.RelativePath
 			}
 			s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 定向路径 %s 解析失败：%v", disp, err))
+			if p115.IsFatalRiskError(err) {
+				break
+			}
 			continue
 		}
 		totalScanned += scanned
@@ -568,7 +576,7 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 		}
 	}
 
-	items, scanErr := s.scanWorkbenchItems(ctx, curCID)
+	items, scanErr := s.scanWorkbenchItemsWithPriority(ctx, curCID, p115.P1ActiveTask)
 	if scanErr != nil {
 		return 0, 0, scanErr
 	}
@@ -583,8 +591,14 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 				seenPickcodes[it.Pickcode] = true
 			}
 			if it.ExtractRoute == extract.RouteCloud115 && it.Pickcode != "" {
+				if submitted >= 5 {
+					break
+				}
 				if exErr := s.submitCloudExtractAuto(ctx, it); exErr != nil {
 					s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 自动提交云解压失败（%s）：%v", it.OriginalName, exErr))
+					if p115.IsFatalRiskError(exErr) {
+						return scannedCount, submitted, exErr
+					}
 				} else {
 					submitted++
 				}
@@ -639,6 +653,9 @@ func (s *Server) scanBarkNestedArchives(ctx context.Context, client *p115.Client
 
 		files, err := s.listAllDirFiles(ctx, client, cur.cid)
 		if err != nil {
+			if p115.IsFatalRiskError(err) {
+				break
+			}
 			continue
 		}
 		siblings := make([]string, 0, len(files))
@@ -674,8 +691,14 @@ func (s *Server) scanBarkNestedArchives(ctx context.Context, client *p115.Client
 					BundleKind:   archive.BundleArchive,
 					ExtractRoute: extract.RouteCloud115,
 				}
+				if submitted >= 5 {
+					return scanned, submitted
+				}
 				if exErr := s.submitCloudExtractAuto(ctx, it); exErr != nil {
 					s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 自动提交子目录云解压失败（%s）：%v", f.Name, exErr))
+					if p115.IsFatalRiskError(exErr) {
+						return scanned, submitted
+					}
 				} else {
 					submitted++
 				}

@@ -306,6 +306,10 @@ func hasExtMatch(ext string, list []string) bool {
 }
 
 func (s *Server) scanWorkbenchItems(ctx context.Context, rawCID string) ([]WorkbenchPlanItem, error) {
+	return s.scanWorkbenchItemsWithPriority(ctx, rawCID, p115.P0Interactive)
+}
+
+func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID string, prio p115.Priority) ([]WorkbenchPlanItem, error) {
 	s.mu.RLock()
 	client := s.client
 	rootCID := s.p115.CloudRootCID
@@ -345,7 +349,7 @@ func (s *Server) scanWorkbenchItems(ctx context.Context, rawCID string) ([]Workb
 			if ctx.Err() != nil {
 				return out, ctx.Err()
 			}
-			if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
+			if err := s.gateway.Acquire(ctx, prio); err != nil {
 				return out, err
 			}
 			page, err := client.Files(ctx, dirCID, offset)
@@ -421,7 +425,7 @@ func (s *Server) scanWorkbenchItems(ctx context.Context, rawCID string) ([]Workb
 		}
 		if f.IsDir && f.FID != "" && peeks < maxFolderPeeks {
 			peeks++
-			if err := s.gateway.Acquire(ctx, p115.P0Interactive); err == nil {
+			if err := s.gateway.Acquire(ctx, prio); err == nil {
 				if subPage, err := client.Files(ctx, f.FID, 0); err == nil {
 					for _, sf := range subPage.Files {
 						rec.SubEntries = append(rec.SubEntries, archive.BundleEntry{
@@ -657,6 +661,7 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 	if len(trashBySrc) > 0 && !req.ConfirmTrash {
 		return nil, http.StatusUnprocessableEntity, fmt.Errorf("包含直删 115 回收站的垃圾文件，请先勾选二次确认后再执行")
 	}
+	riskHalted := false
 	if len(trashBySrc) > 0 {
 		junkSHA1 := map[string]string{}
 		_, _ = s.store.GetJSON(ctx, "junk_sha1_blacklist", &junkSHA1)
@@ -681,12 +686,20 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 					failed += len(fids)
 					failedIDs = append(failedIDs, fids...)
 					errs = append(errs, "直删垃圾被限流："+err.Error())
+					if p115.IsFatalRiskError(err) {
+						riskHalted = true
+						break
+					}
 					continue
 				}
 				if err := client.BatchDelete(ctx, src, fids); err != nil {
 					failed += len(fids)
 					failedIDs = append(failedIDs, fids...)
 					errs = append(errs, fmt.Sprintf("直删 %d 个垃圾文件失败：%v", len(fids), err))
+					if p115.IsFatalRiskError(err) {
+						riskHalted = true
+						break
+					}
 					continue
 				}
 				succeeded += len(fids)
@@ -723,6 +736,9 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 	renameOnly := make([]WorkbenchPlanItem, 0)
 
 	for _, it := range nonTrash {
+		if riskHalted {
+			break
+		}
 		if idx := strings.Index(it.OriginalPath, "/"); idx > 0 {
 			prefix := it.OriginalPath[:idx]
 			if reStrictDateDir.MatchString(prefix) && prefix < todayStr && strings.TrimSpace(it.SourceCID) != "" {
@@ -773,6 +789,9 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 				if err != nil {
 					errs = append(errs, it.OriginalName+" 创建目录失败: "+err.Error())
 					destCID = ""
+					if p115.IsFatalRiskError(err) {
+						riskHalted = true
+					}
 					break
 				}
 				folderCache[ck] = nextCID
@@ -825,16 +844,27 @@ moveLoop:
 					renames[it.FID] = it.ProposedName
 				}
 			}
+			if riskHalted {
+				break moveLoop
+			}
 			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
 				failed += len(chunk)
 				failedIDs = append(failedIDs, fids...)
 				errs = append(errs, fmt.Sprintf("批量移动 %d 项（%s）被限流暂停：%v", len(chunk), sampleNames(chunk), err))
+				if p115.IsFatalRiskError(err) {
+					riskHalted = true
+					break moveLoop
+				}
 				continue
 			}
 			if err := client.BatchMove(ctx, key.srcCID, fids, key.destCID); err != nil {
 				failed += len(chunk)
 				failedIDs = append(failedIDs, fids...)
 				errs = append(errs, fmt.Sprintf("批量移动 %d 项（%s）失败：%v", len(chunk), sampleNames(chunk), err))
+				if p115.IsFatalRiskError(err) {
+					riskHalted = true
+					break moveLoop
+				}
 				continue
 			}
 			wave.AfterBatch(ctx, len(chunk), func(total int) {
@@ -854,10 +884,17 @@ moveLoop:
 							doneIDs = append(doneIDs, it.FID)
 							appendRollback(it, key.destCID)
 						} else {
-							// File is already in key.destCID; return updated source_cid so retry runs in-place rename.
+							// File is already in key.destCID; record rollback with its un-renamed OriginalName and return updated source_cid.
+							movedOnly := it
+							movedOnly.ProposedName = it.OriginalName
+							appendRollback(movedOnly, key.destCID)
 							movedCIDUpdates[it.FID] = key.destCID
 							failedIDs = append(failedIDs, it.FID)
 						}
+					}
+					if p115.IsFatalRiskError(renameErr) {
+						riskHalted = true
+						break moveLoop
 					}
 					continue
 				}
@@ -871,7 +908,7 @@ moveLoop:
 	}
 
 	// Step 3: In-place renames grouped by srcCID in <= 50/batch chunks.
-	if ctx.Err() == nil && len(renameOnly) > 0 {
+	if ctx.Err() == nil && !riskHalted && len(renameOnly) > 0 {
 		bySrc := make(map[string][]WorkbenchPlanItem)
 		for _, it := range renameOnly {
 			if it.ProposedName == "" || it.ProposedName == it.OriginalName {
@@ -912,6 +949,10 @@ moveLoop:
 						failedIDs = append(failedIDs, it.FID)
 					}
 					errs = append(errs, fmt.Sprintf("原地批量重命名 %d 项（%s）被限流：%v", len(chunk), sampleNames(chunk), err))
+					if p115.IsFatalRiskError(err) {
+						riskHalted = true
+						break renameLoop
+					}
 					continue
 				}
 				if err := client.BatchRename(ctx, src, rmap); err != nil {
@@ -920,6 +961,10 @@ moveLoop:
 						failedIDs = append(failedIDs, it.FID)
 					}
 					errs = append(errs, fmt.Sprintf("原地批量重命名 %d 项（%s）失败：%v", len(chunk), sampleNames(chunk), err))
+					if p115.IsFatalRiskError(err) {
+						riskHalted = true
+						break renameLoop
+					}
 				} else {
 					succeeded += len(chunk)
 					for _, it := range chunk {
@@ -997,7 +1042,8 @@ moveLoop:
 		s.notifyEvent(ctx, "archive", "Loom 归档完成", msg)
 	}
 	return map[string]any{
-		"ok":                failed == 0,
+		"ok":                failed == 0 && !riskHalted,
+		"risk_halted":       riskHalted,
 		"succeeded":         succeeded,
 		"failed":            failed,
 		"canary_paused":     canaryPaused,
