@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { api } from '../api/client'
 import { displayCIDName } from '../api/cidNames'
+import SimplePlanList from './SimplePlanList.vue'
 import DualTreePreview from './DualTreePreview.vue'
 import PluginIcon from './PluginIcon.vue'
 
@@ -34,7 +35,32 @@ const outputName = ref('')
 const items = ref([])
 const originalSnapshot = ref([])
 const sessionKey = ref(0)
-const dualTreeRef = ref(null)
+const activePreviewRef = ref(null)
+
+// Default to beginner-friendly simple list; power users can switch to dual-pane anytime
+const workspaceMode = ref('simple') // simple | dual
+const previewViewMode = ref('list') // list | grid (used in dual mode)
+
+try {
+  const savedWs = localStorage.getItem('loom_wb_mode')
+  if (savedWs === 'simple' || savedWs === 'dual') workspaceMode.value = savedWs
+  const savedView = localStorage.getItem('loom_wb_dst_view')
+  if (savedView === 'list' || savedView === 'grid') previewViewMode.value = savedView
+} catch {}
+
+function setWorkspaceMode(mode) {
+  workspaceMode.value = mode
+  try {
+    localStorage.setItem('loom_wb_mode', mode)
+  } catch {}
+}
+
+function setPreviewViewMode(mode) {
+  previewViewMode.value = mode
+  try {
+    localStorage.setItem('loom_wb_dst_view', mode)
+  } catch {}
+}
 
 const scanning = ref(false)
 const executing = ref(false)
@@ -44,10 +70,15 @@ const execProgress = ref({ done: 0, total: 0 })
 
 const canaryMode = ref(true)
 const canaryLimit = ref(10)
+const canaryExpanded = ref(false)
 const canaryPausedCount = ref(0)
 const canaryHadFailed = ref(false)
+const riskHaltedRemaining = ref(0)
+
 const confirmExecOpen = ref(false)
 const confirmTrash = ref(false)
+const confirmReview = ref(false)
+const lastCompletionReceipt = ref(null) // { succeeded, failed, undoRunId, targetLabel }
 
 const planSummary = ref('')
 const pendingRulePatch = ref(null)
@@ -56,27 +87,16 @@ const truncateWarn = ref('')
 const errors = ref([])
 const failedIds = ref([])
 const rollbackPlan = ref('')
+const lastUndoRunId = ref('')
+const rootScanWarn = ref(false)
 
 const toolsMenuOpen = ref(false)
 const toolsWrapRef = ref(null)
-const aiDrawerOpen = ref(false)
+const externalPlanModalOpen = ref(false)
+const gitConfigExpanded = ref(false)
 const showRawCidInput = ref(false)
 const exportDepth = ref(0)
-const previewViewMode = ref('list') // list | grid
 
-try {
-  const savedView = localStorage.getItem('loom_wb_dst_view')
-  if (savedView === 'list' || savedView === 'grid') previewViewMode.value = savedView
-} catch {}
-
-function setPreviewViewMode(mode) {
-  previewViewMode.value = mode
-  try {
-    localStorage.setItem('loom_wb_dst_view', mode)
-  } catch {}
-}
-
-const gitModalOpen = ref(false)
 const gitLoading = ref(false)
 const gitPulling = ref(false)
 const gitPlanFiles = ref([])
@@ -104,18 +124,29 @@ watch(
   { immediate: true }
 )
 
-const selectedCount = computed(() => items.value.filter((x) => x.selected && x.fid).length)
-const unmatchedCount = computed(() => items.value.filter((x) => !x.fid).length)
-const collisionCount = computed(() => dualTreeRef.value?.collisionCount || 0)
+const selectedCount = computed(() => items.value.filter((x) => x.selected && x.fid && !x.locked).length)
+const collisionCount = computed(() => activePreviewRef.value?.collisionCount || 0)
+const outputDisplayLabel = computed(() =>
+  displayCIDName(outputCid.value || props.rules?.default_output_root_cid, outputName.value, '原文件夹内分类')
+)
+const sourceDisplayLabel = computed(() =>
+  scanCid.value ? displayCIDName(scanCid.value, scanName.value, '已选文件夹') : ''
+)
+
+const selectedTrashItems = computed(() =>
+  items.value.filter((x) => x.selected && x.fid && !x.locked && x.action_type === 'trash')
+)
 
 const execStats = computed(() => {
   const outRoot = (outputCid.value || props.rules?.default_output_root_cid || '').trim()
   let moveCount = 0
   let renameOnlyCount = 0
   let trashCount = 0
+  let reviewCount = 0
   const dirs = new Set()
   for (const it of items.value) {
     if (!it.selected || !it.fid || it.locked) continue
+    if (it.review_required) reviewCount++
     if (it.action_type === 'trash') {
       trashCount++
       continue
@@ -126,14 +157,36 @@ const execStats = computed(() => {
     if (willMove) moveCount++
     else if ((it.proposed_name || '').trim() && it.proposed_name !== it.original_name) renameOnlyCount++
   }
-  return { moveCount, renameOnlyCount, trashCount, newDirCount: dirs.size, hasOutputRoot: !!outRoot }
+  return { moveCount, renameOnlyCount, trashCount, reviewCount, newDirCount: dirs.size, hasOutputRoot: !!outRoot }
 })
+
+function pickSourceFolder() {
+  emit('open-picker', (f) => {
+    scanCid.value = f.cid
+    scanName.value = f.name
+    rootScanWarn.value = f.cid === '0'
+    items.value = []
+    lastCompletionReceipt.value = null
+  })
+}
+
+function quickScanDefault() {
+  if (!props.defaultScanCid) {
+    pickSourceFolder()
+    return
+  }
+  scanCid.value = props.defaultScanCid
+  scanName.value = props.defaultScanName || '解压输出'
+  rootScanWarn.value = false
+  scan()
+}
 
 async function loadSnapshotIfEmpty() {
   if (items.value.length) return
   try {
     const sRes = await api('/api/v1/workbench/snapshot')
     if (sRes.has_snapshot && Array.isArray(sRes.items) && sRes.items.length) {
+      if (sRes.source_cid && !scanCid.value) scanCid.value = sRes.source_cid
       items.value = tagItems(sRes.items)
       originalSnapshot.value = JSON.parse(JSON.stringify(items.value))
       sessionKey.value++
@@ -146,12 +199,19 @@ async function scan(overrideCid = null) {
     scanCid.value = overrideCid
     scanName.value = ''
   }
+  if (!scanCid.value) {
+    pickSourceFolder()
+    return
+  }
   if (scanning.value) return
   scanning.value = true
+  rootScanWarn.value = false
   errors.value = []
   failedIds.value = []
   planSummary.value = ''
   truncateWarn.value = ''
+  riskHaltedRemaining.value = 0
+  lastCompletionReceipt.value = null
   try {
     const res = await api('/api/v1/workbench/scan', {
       method: 'POST',
@@ -163,7 +223,11 @@ async function scan(overrideCid = null) {
     sessionKey.value++
     canaryPausedCount.value = 0
     canaryHadFailed.value = false
-    emit('toast', `扫描完成，共 ${items.value.length} 项`)
+    if (items.value.length === 0) {
+      emit('toast', '该文件夹下暂无可整理的文件')
+    } else {
+      emit('toast', `预览已生成，共 ${items.value.length} 项`)
+    }
   } catch (e) {
     emit('toast', e.message)
   } finally {
@@ -171,15 +235,43 @@ async function scan(overrideCid = null) {
   }
 }
 
-async function recompute() {
+async function recompute(preserveManual = true) {
   if (recomputing.value) return
   recomputing.value = true
+  const manualMap = new Map()
+  if (preserveManual) {
+    for (const it of items.value) {
+      if (it._manual && it.fid) {
+        manualMap.set(it.fid, {
+          proposed_name: it.proposed_name,
+          target_subdir: it.target_subdir,
+          action_type: it.action_type,
+          selected: it.selected,
+          review_required: it.review_required
+        })
+      }
+    }
+  }
   try {
     const res = await api('/api/v1/workbench/recompute', { method: 'POST' })
-    items.value = tagItems(res.items)
+    const next = tagItems(res.items)
+    if (preserveManual && manualMap.size > 0) {
+      for (const it of next) {
+        const saved = manualMap.get(it.fid)
+        if (saved) {
+          it.proposed_name = saved.proposed_name
+          it.target_subdir = saved.target_subdir
+          it.action_type = saved.action_type
+          it.selected = saved.selected
+          it.review_required = saved.review_required
+          it._manual = true
+        }
+      }
+    }
+    items.value = next
     originalSnapshot.value = JSON.parse(JSON.stringify(items.value))
     sessionKey.value++
-    emit('toast', `零请求重算完成（共 ${items.value.length} 项）`)
+    emit('toast', `已按最新规则重新排布（共 ${items.value.length} 项）`)
   } catch (e) {
     emit('toast', e.message)
   } finally {
@@ -189,7 +281,7 @@ async function recompute() {
 
 function setAllSelected(flag) {
   for (const it of items.value) {
-    if (flag && !it.fid) continue
+    if (flag && (!it.fid || it.locked)) continue
     it.selected = flag
   }
 }
@@ -197,7 +289,7 @@ function setAllSelected(flag) {
 function resetPlan() {
   items.value = JSON.parse(JSON.stringify(originalSnapshot.value || []))
   failedIds.value = []
-  emit('toast', '已重置为初始整理方案')
+  emit('toast', '已还原为初始预览方案')
 }
 
 function downloadTextFile(filename, content) {
@@ -214,7 +306,7 @@ function downloadRollbackPlan() {
   if (!rollbackPlan.value) return
   const ts = new Date().toISOString().replace(/[-:]/g, '').replace(/T/g, '').slice(0, 14)
   downloadTextFile(`rollback_${ts}.loom.plan`, rollbackPlan.value)
-  emit('toast', '已导出回滚方案，重新导入即可恢复本批文件')
+  emit('toast', '已导出备份撤回文件')
 }
 
 async function export115Tree() {
@@ -236,11 +328,9 @@ async function export115Tree() {
     downloadTextFile(res.filename || 'loom.loom.tree', res.encoded)
     if (res.truncated && res.truncate_reason) {
       truncateWarn.value = res.truncate_reason
-      emit('toast', `已导出 ${res.count} 项（已触发目录上限截断，请看页面提示）`)
-    } else if (res.mode === 'cloud_full') {
-      emit('toast', `已通过 115 云端导出全部层级目录清单（共 ${res.count} 项）`)
+      emit('toast', `已导出 ${res.count} 项（已触发目录上限截断）`)
     } else {
-      emit('toast', `已导出脱敏目录清单（共 ${res.count} 项）`)
+      emit('toast', `已导出文件清单（共 ${res.count} 项，已隐去隐私信息）`)
     }
   } catch (e) {
     emit('toast', e.message)
@@ -265,7 +355,7 @@ async function onUploadTxtEncode(ev) {
       body: { text, root_cid: scanCid.value || '' }
     })
     downloadTextFile(res.filename || 'tree.loom.tree', res.encoded)
-    emit('toast', `外部目录树已转码导出（共 ${res.count} 项）`)
+    emit('toast', `外部目录树已转换导出（共 ${res.count} 项）`)
   } catch (e) {
     emit('toast', e.message)
   }
@@ -287,13 +377,14 @@ function applyImportedPlan(res, label) {
   rollbackPlan.value = ''
   canaryPausedCount.value = 0
   canaryHadFailed.value = false
-  aiDrawerOpen.value = false
+  riskHaltedRemaining.value = 0
+  lastCompletionReceipt.value = null
+  externalPlanModalOpen.value = false
   const unmatched = res.unmatched_count || 0
   if (items.value.length === 0 && pendingRulePatch.value) {
-    emit('toast', `${label}（含 AI 分类与规则补充建议，请点击上方卡片合并）`)
+    emit('toast', `${label}（发现新的自动分类建议，可点击上方按钮合并）`)
   } else {
-    const patchHint = pendingRulePatch.value ? '，含分类/规则补充建议' : ''
-    emit('toast', unmatched > 0 ? `${label}（共 ${items.value.length} 项，${unmatched} 项未匹配已跳过${patchHint}）` : `${label}（共 ${items.value.length} 项${patchHint}）`)
+    emit('toast', unmatched > 0 ? `${label}（共 ${items.value.length} 项，${unmatched} 项未找到已跳过）` : `${label}（共 ${items.value.length} 项）`)
   }
 }
 
@@ -308,7 +399,7 @@ async function onUploadPlanFile(ev) {
       body: { payload, root_cid: scanCid.value || '' },
       timeoutMs: 60000
     })
-    applyImportedPlan(res, '已导入执行方案')
+    applyImportedPlan(res, '已导入整理方案')
   } catch (e) {
     emit('toast', e.message)
   }
@@ -324,7 +415,10 @@ async function applyPendingRulePatch() {
     })
     pendingRulePatch.value = null
     emit('reload-meta')
-    emit('toast', res.message || '分类与规则补充已合并生效')
+    emit('toast', res.message || '已合并新的自动分类规则')
+    if (items.value.length > 0) {
+      await recompute(true)
+    }
   } catch (e) {
     emit('toast', e.message)
   } finally {
@@ -342,16 +436,24 @@ async function onUploadRulePatchFile(ev) {
       method: 'POST',
       body: { payload }
     })
+    externalPlanModalOpen.value = false
     emit('reload-meta')
-    emit('toast', res.message || '已从文件合并分类与规则补丁')
+    emit('toast', res.message || '已合并新的分类与规则')
+    if (items.value.length > 0) {
+      await recompute(true)
+    }
   } catch (e) {
     emit('toast', e.message)
   }
 }
 
-async function openGitPlanModal() {
-  gitModalOpen.value = true
-  await loadGitPlanList()
+async function openExternalPlanModal() {
+  toolsMenuOpen.value = false
+  externalPlanModalOpen.value = true
+  gitConfigExpanded.value = !props.gitPlanCfg?.repo
+  if (props.gitPlanCfg?.repo) {
+    await loadGitPlanList()
+  }
 }
 
 async function saveGitPlanCfg() {
@@ -359,8 +461,9 @@ async function saveGitPlanCfg() {
     const res = await api('/api/v1/settings/gitplan', { method: 'PUT', body: props.gitPlanCfg })
     if (res.config) emit('update:gitPlanCfg', { ...res.config, token: '' })
     else emit('update:gitPlanCfg', { ...props.gitPlanCfg, token: '' })
+    gitConfigExpanded.value = false
     emit('toast', 'Git 仓库配置已保存')
-    if (gitModalOpen.value) await loadGitPlanList()
+    if (externalPlanModalOpen.value) await loadGitPlanList()
   } catch (e) {
     emit('toast', e.message)
   }
@@ -387,7 +490,6 @@ async function pullGitPlan(filePath) {
       body: { path: filePath, root_cid: scanCid.value || '' },
       timeoutMs: 60000
     })
-    gitModalOpen.value = false
     applyImportedPlan(res, '已从 Git 拉取方案')
   } catch (e) {
     emit('toast', e.message)
@@ -405,25 +507,45 @@ function applyMovedCidUpdates(updates) {
   }
 }
 
+function keepTrashInModal(item) {
+  item.action_type = 'move'
+  if (item.target_subdir === '待清理' || String(item.target_subdir || '').startsWith('待清理/')) {
+    item.target_subdir = ''
+  }
+  item.selected = false
+  item._manual = true
+}
+
+function openConfirmModal() {
+  confirmTrash.value = false
+  confirmReview.value = false
+  canaryExpanded.value = false
+  confirmExecOpen.value = true
+}
+
 async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
   confirmExecOpen.value = false
   if (collisionCount.value > 0) {
-    emit('toast', '存在目标重名冲突，请先点击「定位冲突项」修正')
+    emit('toast', '存在重名冲突，请先点击「一键加序号解决」')
     return
   }
   const failedFilter = new Set(failedIds.value)
-  const chosen = items.value.filter((x) => x.selected && x.fid && (!retryFailedOnly || failedFilter.has(x.fid)))
+  const chosen = items.value.filter((x) => x.selected && x.fid && !x.locked && (!retryFailedOnly || failedFilter.has(x.fid)))
   if (!chosen.length || executing.value) return
   executing.value = true
   errors.value = []
+  riskHaltedRemaining.value = 0
+  lastCompletionReceipt.value = null
   execProgress.value = { done: 0, total: runCanary ? Math.min(chosen.length, canaryLimit.value) : chosen.length }
 
   const srcRoot = scanCid.value || props.p115RootCid || '0'
+  const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   try {
     if (runCanary && chosen.length > canaryLimit.value) {
       const res = await api('/api/v1/workbench/execute', {
         method: 'POST',
         body: {
+          run_id: runId,
           source_cid: srcRoot,
           output_cid: outputCid.value,
           canary: true,
@@ -440,9 +562,10 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
       errors.value = res.errors || []
       failedIds.value = res.failed_ids || []
       if (res.rollback_plan) rollbackPlan.value = res.rollback_plan
-      canaryPausedCount.value = items.value.filter((x) => x.selected && x.fid).length
+      if (res.undo_run_id) lastUndoRunId.value = res.undo_run_id
+      canaryPausedCount.value = items.value.filter((x) => x.selected && x.fid && !x.locked).length
       canaryHadFailed.value = (res.failed || 0) > 0
-      emit('toast', `第 1 批试跑完成（成功 ${res.succeeded} / 失败 ${res.failed}），核对后可继续余下 ${canaryPausedCount.value} 项`)
+      emit('toast', `已先整理 ${res.succeeded || 0} 个文件，核对满意后可继续整理剩下的 ${canaryPausedCount.value} 个`)
       return
     }
 
@@ -451,11 +574,13 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
     let totalFailed = 0
     const allErrors = []
     const allFailedIds = []
+    let halted = false
     for (let i = 0; i < chosen.length; i += chunkSize) {
       const chunk = chosen.slice(i, i + chunkSize)
       const res = await api('/api/v1/workbench/execute', {
         method: 'POST',
         body: {
+          run_id: runId,
           source_cid: srcRoot,
           output_cid: outputCid.value,
           canary: false,
@@ -473,9 +598,12 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
       if (res.errors?.length) allErrors.push(...res.errors)
       if (res.failed_ids?.length) allFailedIds.push(...res.failed_ids)
       if (res.rollback_plan) rollbackPlan.value = res.rollback_plan
+      if (res.undo_run_id) lastUndoRunId.value = res.undo_run_id
       execProgress.value = { done: Math.min(i + chunk.length, chosen.length), total: chosen.length }
       if (res.risk_halted) {
-        allErrors.push('触发 115 风控/限流保护，已立即停止后续批次，请等待冷却后重试')
+        halted = true
+        riskHaltedRemaining.value = items.value.filter((x) => x.selected && x.fid && !x.locked).length
+        allErrors.push('115 接口触发防风控保护，已自动暂停剩余批次，建议等待 1~2 分钟后点「继续整理」')
         break
       }
     }
@@ -483,11 +611,18 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
     failedIds.value = allFailedIds
     canaryPausedCount.value = 0
     canaryHadFailed.value = false
+    if (!halted) {
+      lastCompletionReceipt.value = {
+        succeeded: totalSucceeded,
+        failed: totalFailed,
+        undoRunId: lastUndoRunId.value,
+        targetLabel: outputDisplayLabel.value
+      }
+    }
     if (totalFailed > 0) {
-      emit('toast', `归档部分完成: 成功 ${totalSucceeded}，失败 ${totalFailed}（已标红失败项可直接重试）`)
-    } else {
-      emit('toast', `归档全部完成: 共成功 ${totalSucceeded} 项`)
-      if (items.value.length === 0) await scan()
+      emit('toast', `整理部分完成：成功 ${totalSucceeded} 项，失败 ${totalFailed} 项`)
+    } else if (!halted) {
+      emit('toast', `整理完成：共处理 ${totalSucceeded} 项，随时可一键还原`)
     }
   } catch (e) {
     errors.value = [...errors.value, e.message]
@@ -521,7 +656,7 @@ async function triggerCloudExtract(item, pwd = '') {
     })
     pwdModalItem.value = null
     pwdModalInput.value = ''
-    emit('toast', '已提交 115 云端解压，可在「任务中心」查看进度')
+    emit('toast', '已开始解压，可在「任务中心」查看进度')
     emit('refresh-tasks')
   } catch (e) {
     if (String(e.message || '').includes('密码')) {
@@ -542,7 +677,7 @@ async function triggerLocalExtract(item) {
       method: 'POST',
       body: { pickcode: item.pickcode, file_name: item.original_name || '' }
     })
-    emit('toast', '已启动本地 7z 流式兜底解压，可在「任务中心」查看进度')
+    emit('toast', '已开始解压，可在「任务中心」查看进度')
     emit('refresh-tasks')
   } catch (e) {
     emit('toast', e.message)
@@ -550,11 +685,18 @@ async function triggerLocalExtract(item) {
 }
 
 async function rollbackUndoRun(id) {
-  if (undoBusyId.value) return
+  if (!id || undoBusyId.value) return
   undoBusyId.value = id
   try {
     const res = await api(`/api/v1/workbench/undo-runs/${id}/rollback`, { method: 'POST', timeoutMs: 120000 })
-    emit('toast', `撤回完成: 已还原 ${res.restored || 0} 项，失败 ${res.failed || 0} 项`)
+    emit('toast', `已还原 ${res.restored || 0} 项${res.failed ? `，失败 ${res.failed} 项` : ''}`)
+    if (lastCompletionReceipt.value?.undoRunId === id) {
+      lastCompletionReceipt.value = null
+    }
+    if (lastUndoRunId.value === id) {
+      lastUndoRunId.value = ''
+      canaryPausedCount.value = 0
+    }
     emit('reload-meta')
   } catch (e) {
     emit('toast', e.message)
@@ -570,8 +712,7 @@ function formatTimeShort(ts) {
 }
 
 function openAiTools() {
-  aiDrawerOpen.value = true
-  toolsMenuOpen.value = false
+  openExternalPlanModal()
 }
 
 function setOutputRoot(cid, name = '') {
@@ -588,7 +729,7 @@ function onDocClick(e) {
 function onKeydown(e) {
   if (e.key === 'Escape') {
     if (pwdModalItem.value) { e.stopImmediatePropagation(); pwdModalItem.value = null; return }
-    if (gitModalOpen.value) { e.stopImmediatePropagation(); gitModalOpen.value = false; return }
+    if (externalPlanModalOpen.value) { e.stopImmediatePropagation(); externalPlanModalOpen.value = false; return }
     if (undoModalOpen.value) { e.stopImmediatePropagation(); undoModalOpen.value = false; return }
     if (confirmExecOpen.value) { e.stopImmediatePropagation(); confirmExecOpen.value = false; return }
     if (toolsMenuOpen.value) { toolsMenuOpen.value = false }
@@ -616,88 +757,120 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
 
 <template>
   <div class="space-y-3">
-    <!-- Tier 1: Streamlined Directory Flow & Primary Actions -->
+    <!-- Clean Top Control Card -->
     <section class="loom-panel rounded-xl p-3 space-y-2.5">
-      <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
-        <!-- Connected Path Flow Bar -->
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <!-- Step 1: Focused Source Folder Selector -->
         <div class="flex flex-col sm:flex-row sm:items-center gap-2 flex-1 min-w-0">
-          <div class="flex items-center justify-between gap-2 px-3 h-9 rounded-lg bg-subtle/60 border border-subtle flex-1 min-w-0">
+          <button
+            type="button"
+            class="flex items-center justify-between gap-2 px-3 h-10 rounded-lg bg-subtle/60 hover:bg-subtle border border-subtle flex-1 min-w-0 text-left transition-colors"
+            @click="pickSourceFolder"
+          >
             <div class="flex items-center gap-2 min-w-0">
-              <PluginIcon icon="folder" class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span class="text-xs text-ink-muted shrink-0">源目录</span>
-              <span class="text-xs font-semibold text-ink truncate">
-                {{ displayCIDName(scanCid, scanName, '根目录（默认）') }}
+              <PluginIcon icon="folder" class="w-4 h-4 text-accent shrink-0" />
+              <span class="text-xs text-ink-muted shrink-0">要整理的文件夹</span>
+              <span class="text-xs font-semibold truncate" :class="sourceDisplayLabel ? 'text-ink' : 'text-ink-muted'">
+                {{ sourceDisplayLabel || '点击选择文件夹…' }}
               </span>
             </div>
+            <span class="shrink-0 text-xs font-medium text-accent whitespace-nowrap">
+              {{ sourceDisplayLabel ? '更换' : '选择' }}
+            </span>
+          </button>
+
+          <!-- Compact Secondary Output Destination Line -->
+          <div class="flex items-center justify-between gap-2 px-3 h-9 rounded-lg border border-subtle bg-surface/60 text-xs shrink-0 sm:max-w-[260px]">
+            <span class="text-ink-muted shrink-0">整理到</span>
+            <span class="font-medium text-ink truncate flex-1">{{ outputDisplayLabel }}</span>
+            <button
+              v-if="outputCid"
+              type="button"
+              class="text-ink-muted hover:text-ink shrink-0"
+              @click="outputCid = ''; outputName = ''"
+            >
+              恢复默认
+            </button>
             <button
               type="button"
-              class="shrink-0 text-xs font-medium text-accent hover:underline whitespace-nowrap"
-              @click="emit('open-picker', (f) => { scanCid = f.cid; scanName = f.name; items = [] })"
+              class="text-accent hover:underline font-medium shrink-0"
+              @click="emit('open-picker', (f) => { outputCid = f.cid; outputName = f.name })"
             >
               更改
             </button>
           </div>
-
-          <PluginIcon icon="arrowRight" class="w-4 h-4 text-ink-muted shrink-0 hidden sm:block" />
-
-          <div class="flex items-center justify-between gap-2 px-3 h-9 rounded-lg bg-subtle/60 border border-subtle flex-1 min-w-0">
-            <div class="flex items-center gap-2 min-w-0">
-              <PluginIcon icon="archive" class="w-4 h-4 text-accent shrink-0" />
-              <span class="text-xs text-ink-muted shrink-0">目标库</span>
-              <span class="text-xs font-semibold text-ink truncate">
-                {{ displayCIDName(outputCid || rules?.default_output_root_cid, outputName, '按预览结构整理') }}
-              </span>
-            </div>
-            <div class="flex items-center gap-2 shrink-0">
-              <button
-                v-if="outputCid"
-                type="button"
-                class="text-xs text-ink-muted hover:text-ink"
-                @click="outputCid = ''; outputName = ''"
-              >
-                清空
-              </button>
-              <button
-                type="button"
-                class="text-xs font-medium text-accent hover:underline whitespace-nowrap"
-                @click="emit('open-picker', (f) => { outputCid = f.cid; outputName = f.name })"
-              >
-                更改
-              </button>
-            </div>
-          </div>
         </div>
 
-        <!-- Primary Action Cluster -->
+        <!-- Clean Right Action Cluster -->
         <div class="flex items-center gap-2 shrink-0 flex-wrap justify-end">
-          <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle h-9 items-center" role="group" aria-label="视图切换">
+          <!-- Mode Switcher (only shown once preview items exist) -->
+          <div
+            v-if="items.length"
+            class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle h-9 items-center"
+            role="group"
+            aria-label="预览模式"
+          >
+            <button
+              type="button"
+              class="h-8 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
+              :class="workspaceMode === 'simple' ? 'bg-surface text-ink shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
+              @click="setWorkspaceMode('simple')"
+            >
+              简洁清单
+            </button>
+            <button
+              type="button"
+              class="h-8 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
+              :class="workspaceMode === 'dual' ? 'bg-surface text-ink shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
+              @click="setWorkspaceMode('dual')"
+            >
+              双栏对比
+            </button>
+          </div>
+
+          <!-- Single View Switcher (only in dual mode on desktop) -->
+          <div
+            v-if="items.length && workspaceMode === 'dual'"
+            class="hidden md:inline-flex p-0.5 rounded-lg bg-subtle border border-subtle h-9 items-center"
+            role="group"
+            aria-label="视图切换"
+          >
             <button
               type="button"
               title="列表视图"
-              class="h-8 px-2.5 rounded-md inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors"
-              :class="previewViewMode === 'list' ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
+              class="h-8 px-2 rounded-md inline-flex items-center text-xs transition-colors"
+              :class="previewViewMode === 'list' ? 'bg-accent text-accent-fg shadow-sm' : 'text-ink-secondary hover:text-ink'"
               @click="setPreviewViewMode('list')"
             >
               <PluginIcon icon="list" class="w-3.5 h-3.5" />
-              <span>列表</span>
             </button>
             <button
               type="button"
               title="图标视图"
-              class="h-8 px-2.5 rounded-md inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors"
-              :class="previewViewMode === 'grid' ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-secondary hover:text-ink'"
+              class="h-8 px-2 rounded-md inline-flex items-center text-xs transition-colors"
+              :class="previewViewMode === 'grid' ? 'bg-accent text-accent-fg shadow-sm' : 'text-ink-secondary hover:text-ink'"
               @click="setPreviewViewMode('grid')"
             >
               <PluginIcon icon="grid" class="w-3.5 h-3.5" />
-              <span>图标</span>
             </button>
           </div>
 
+          <!-- Always-Visible Undo History Button -->
+          <button
+            type="button"
+            class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            @click="undoModalOpen = true"
+          >
+            <span>撤回记录</span>
+            <span v-if="undoRuns.length" class="px-1.5 py-0.5 rounded-full bg-subtle font-mono num-tabular text-[11px] text-ink-secondary">{{ undoRuns.length }}</span>
+          </button>
+
+          <!-- Advanced / Expert Tools Menu -->
           <div ref="toolsWrapRef" class="relative">
             <button
               type="button"
               :aria-expanded="toolsMenuOpen"
-              class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink inline-flex items-center gap-1 whitespace-nowrap transition-colors"
               @click="toolsMenuOpen = !toolsMenuOpen"
             >
               <span>更多工具</span>
@@ -709,35 +882,34 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
             >
               <button
                 type="button"
-                class="w-full px-3 py-2 text-left text-ink-secondary hover:bg-subtle hover:text-ink flex items-center justify-between"
-                @click="aiDrawerOpen = !aiDrawerOpen; toolsMenuOpen = false"
+                class="w-full px-3 py-2 text-left text-ink-secondary hover:bg-subtle hover:text-ink"
+                @click="openExternalPlanModal"
               >
-                <span>AI 外部方案工具栏</span>
-                <span class="text-accent">{{ aiDrawerOpen ? '已开' : '' }}</span>
+                外部 AI / Git 方案…
               </button>
               <button
                 v-if="items.length"
                 type="button"
                 :disabled="recomputing"
                 class="w-full px-3 py-2 text-left text-ink-secondary hover:bg-subtle hover:text-ink disabled:opacity-50"
-                @click="toolsMenuOpen = false; recompute()"
+                @click="toolsMenuOpen = false; recompute(true)"
               >
-                {{ recomputing ? '重算中...' : '0 请求重算规则' }}
+                {{ recomputing ? '排布中...' : '重新按规则排布' }}
               </button>
               <button
+                v-if="items.length"
                 type="button"
-                class="w-full px-3 py-2 text-left text-ink-secondary hover:bg-subtle hover:text-ink flex items-center justify-between"
-                @click="toolsMenuOpen = false; undoModalOpen = true"
+                class="w-full px-3 py-2 text-left text-ink-secondary hover:bg-subtle hover:text-ink"
+                @click="toolsMenuOpen = false; resetPlan()"
               >
-                <span>服务端撤回历史</span>
-                <span v-if="undoRuns.length" class="font-mono num-tabular text-ink-muted">{{ undoRuns.length }}</span>
+                重置手工微调
               </button>
               <button
                 type="button"
                 class="w-full px-3 py-2 text-left text-ink-secondary hover:bg-subtle hover:text-ink flex items-center justify-between"
                 @click="showRawCidInput = !showRawCidInput; toolsMenuOpen = false"
               >
-                <span>手动输入目录 CID</span>
+                <span>按文件夹编号指定</span>
                 <span class="text-accent">{{ showRawCidInput ? '已开' : '' }}</span>
               </button>
             </div>
@@ -745,150 +917,93 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
 
           <button
             type="button"
-            :disabled="scanning"
-            class="h-9 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink whitespace-nowrap transition-colors disabled:opacity-50"
+            :disabled="scanning || !scanCid"
+            class="h-9 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-45"
+            :class="scanCid && !items.length ? 'bg-accent hover:bg-accent-hover text-accent-fg' : 'border border-subtle bg-surface hover:border-strong text-ink'"
             @click="scan()"
           >
-            {{ scanning ? '扫描中...' : '扫描预览' }}
+            {{ scanning ? '扫描中...' : items.length ? '重新扫描' : '扫描预览' }}
           </button>
 
+          <!-- Desktop Primary Execute Button -->
           <button
+            v-if="items.length"
             type="button"
             :disabled="executing || !selectedCount || collisionCount > 0"
-            class="h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-45"
-            @click="confirmTrash = false; confirmExecOpen = true"
+            class="hidden md:inline-flex items-center justify-center h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-45"
+            @click="openConfirmModal"
           >
-            {{ executing ? (execProgress.total ? `执行中 ${execProgress.done}/${execProgress.total}` : '执行中...') : `执行归档 (${selectedCount})` }}
+            {{ executing ? (execProgress.total ? `整理中 ${execProgress.done}/${execProgress.total}` : '整理中...') : `开始整理 (${selectedCount})` }}
           </button>
         </div>
       </div>
 
-      <!-- Optional Raw CID Input -->
+      <!-- Optional Raw CID Input (Advanced) -->
       <div v-if="showRawCidInput" class="grid grid-cols-1 md:grid-cols-2 gap-2 pt-2 border-t border-subtle">
         <input
           v-model="scanCid"
-          placeholder="手动输入源目录 CID"
+          placeholder="输入要整理的文件夹编号（CID）"
           class="h-8 px-3 rounded-lg text-xs font-mono border border-subtle bg-subtle/50 focus:bg-surface focus:outline-none focus:border-accent"
           @input="scanName = ''"
         />
         <input
           v-model="outputCid"
-          placeholder="手动输入目标归档分类库 CID"
+          placeholder="输入目标归档库文件夹编号（CID）"
           class="h-8 px-3 rounded-lg text-xs font-mono border border-subtle bg-subtle/50 focus:bg-surface focus:outline-none focus:border-accent"
           @input="outputName = ''"
         />
       </div>
-
-      <!-- Optional AI External Plan Toolbar -->
-      <div v-if="aiDrawerOpen" class="pt-2.5 border-t border-subtle flex items-center gap-2 flex-wrap text-xs">
-        <div class="inline-flex items-center gap-1.5 rounded-lg border border-subtle bg-subtle/50 px-2.5 h-8">
-          <span class="text-ink-muted">导出深度</span>
-          <select v-model="exportDepth" class="bg-transparent font-semibold text-ink focus:outline-none">
-            <option :value="0">全部层级（云端）</option>
-            <option :value="1">1 层</option>
-            <option :value="2">2 层</option>
-            <option :value="3">3 层</option>
-            <option :value="4">4 层</option>
-            <option :value="5">5 层</option>
-          </select>
-        </div>
-        <button
-          type="button"
-          :disabled="exportBusy"
-          class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium whitespace-nowrap disabled:opacity-50"
-          @click="export115Tree"
-        >
-          {{ exportBusy ? (Number(exportDepth) === 0 ? '云端导出中...' : '导出中...') : '导出脱敏目录清单' }}
-        </button>
-        <label class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium inline-flex items-center cursor-pointer whitespace-nowrap">
-          转码外部 .txt
-          <input type="file" accept=".txt" class="hidden" @change="onUploadTxtEncode" />
-        </label>
-        <label class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium inline-flex items-center cursor-pointer whitespace-nowrap">
-          导入本地方案
-          <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadPlanFile" />
-        </label>
-        <label class="h-8 px-3 rounded-lg border border-accent/30 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg font-medium inline-flex items-center cursor-pointer whitespace-nowrap transition-colors">
-          导入分类/规则补丁
-          <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadRulePatchFile" />
-        </label>
-        <button
-          type="button"
-          class="h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg font-semibold whitespace-nowrap"
-          @click="openGitPlanModal"
-        >
-          从 Git 拉取
-        </button>
-      </div>
     </section>
 
-    <!-- Contextual Notices -->
-    <div v-if="planSummary" class="rounded-lg bg-accent/10 border border-accent/25 px-3.5 py-2 text-xs text-accent">
-      <strong>方案说明:</strong> {{ planSummary }}
-    </div>
-    <div v-if="pendingRulePatch" class="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2.5 text-xs">
-      <div class="flex items-start justify-between gap-3 flex-wrap">
-        <div class="space-y-1">
-          <div class="font-semibold text-emerald-800 dark:text-emerald-200">
-            检测到 AI 分类与规则补充建议（仅追加去重，不覆盖已有规则）
-          </div>
-          <div v-if="pendingRulePatch.summary" class="text-ink-secondary">{{ pendingRulePatch.summary }}</div>
-        </div>
-        <div class="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            class="h-7 px-2.5 rounded-md border border-subtle bg-surface text-ink-secondary font-medium"
-            @click="pendingRulePatch = null"
-          >
-            暂不合并
-          </button>
-          <button
-            type="button"
-            :disabled="applyingRulePatch"
-            class="h-7 px-3 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-50 transition-colors"
-            @click="applyPendingRulePatch"
-          >
-            {{ applyingRulePatch ? '合并中...' : '一键合并到分类与规则库' }}
-          </button>
-        </div>
-      </div>
-      <div class="flex flex-wrap gap-1.5 text-[11px]">
-        <span v-if="pendingRulePatch.add_categories?.length" class="px-2 py-0.5 rounded bg-surface border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-medium">
-          新增一级分类 {{ pendingRulePatch.add_categories.length }} 个：{{ pendingRulePatch.add_categories.map((c) => c.name || c.target_path).join('、') }}
-        </span>
-        <span v-if="pendingRulePatch.category_patches?.length" class="px-2 py-0.5 rounded bg-surface border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-medium">
-          补充分类/作者规则 {{ pendingRulePatch.category_patches.length }} 项
-        </span>
-        <span v-if="pendingRulePatch.add_strip_prefixes?.length" class="px-2 py-0.5 rounded bg-surface border border-subtle text-ink-secondary">
-          清洗前缀 +{{ pendingRulePatch.add_strip_prefixes.length }}
-        </span>
-        <span v-if="pendingRulePatch.add_regex_rules?.length" class="px-2 py-0.5 rounded bg-surface border border-subtle text-ink-secondary">
-          正则规则 +{{ pendingRulePatch.add_regex_rules.length }}
-        </span>
-        <span v-if="(pendingRulePatch.add_ad_exts?.length || 0) + (pendingRulePatch.add_ad_keywords?.length || 0) > 0" class="px-2 py-0.5 rounded bg-surface border border-subtle text-ink-secondary">
-          垃圾/广告规则 +{{ (pendingRulePatch.add_ad_exts?.length || 0) + (pendingRulePatch.add_ad_keywords?.length || 0) }}
-        </span>
+    <!-- Gentle Warning if User Picked 115 Root Folder -->
+    <div v-if="rootScanWarn" class="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 flex items-center justify-between gap-3 flex-wrap text-xs text-amber-800 dark:text-amber-200">
+      <span>你选择了 115 网盘最顶层的「根目录」，里面文件通常很多。建议先选一个具体的子文件夹试试看。</span>
+      <div class="flex items-center gap-2 shrink-0">
+        <button type="button" class="h-7 px-3 rounded-md border border-amber-500/40 bg-surface font-medium" @click="pickSourceFolder">
+          重新选子文件夹
+        </button>
+        <button type="button" class="h-7 px-3 rounded-md bg-amber-600 text-white font-semibold" @click="scan()">
+          仍要预览根目录
+        </button>
       </div>
     </div>
-    <div v-if="truncateWarn" class="rounded-lg bg-amber-500/10 border border-amber-500/25 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300">
-      <span>{{ truncateWarn }}</span>
-      <button type="button" class="shrink-0 font-semibold" @click="truncateWarn = ''">关闭</button>
+
+    <!-- Execution Progress Bar -->
+    <div v-if="executing && execProgress.total > 0" class="rounded-xl bg-accent/10 border border-accent/25 px-4 py-3 space-y-2 text-xs">
+      <div class="flex items-center justify-between text-accent font-semibold">
+        <span>正在安全整理文件（已开启防风控限速，请勿关闭页面）</span>
+        <span class="font-mono num-tabular">{{ execProgress.done }} / {{ execProgress.total }}</span>
+      </div>
+      <div class="h-1.5 rounded-full bg-accent/20 overflow-hidden">
+        <div
+          class="h-full bg-accent transition-all duration-300"
+          :style="{ width: `${Math.min(100, Math.round((execProgress.done / execProgress.total) * 100))}%` }"
+        />
+      </div>
     </div>
-    <div v-if="unmatchedCount > 0" class="rounded-lg bg-amber-500/10 border border-amber-500/25 px-3.5 py-2 text-xs text-amber-700 dark:text-amber-300">
-      有 <strong>{{ unmatchedCount }}</strong> 项未在当前源目录匹配到文件，已自动跳过。
-    </div>
-    <div v-if="errors.length" class="rounded-lg bg-red-500/10 border border-red-500/25 p-3.5 space-y-2 text-xs text-red-700 dark:text-red-300">
-      <div class="flex items-center justify-between gap-2">
-        <span class="font-semibold">上次执行有 {{ errors.length }} 条报错:</span>
+
+    <!-- Single Prioritized Notice Slot (avoid stacking 6 banners) -->
+    <div v-if="errors.length" class="rounded-xl bg-red-500/10 border border-red-500/25 p-3.5 space-y-2 text-xs text-red-700 dark:text-red-300">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <span class="font-semibold">本次整理遇到 {{ errors.length }} 条问题：</span>
         <div class="flex items-center gap-2">
           <button
-            v-if="failedIds.length"
+            v-if="riskHaltedRemaining > 0"
             type="button"
             :disabled="executing"
-            class="h-7 px-2.5 rounded-md bg-red-600 text-white font-semibold disabled:opacity-50"
+            class="h-7 px-3 rounded-md bg-amber-600 text-white font-semibold disabled:opacity-50"
+            @click="execute(false, false)"
+          >
+            继续整理剩余 {{ riskHaltedRemaining }} 项
+          </button>
+          <button
+            v-else-if="failedIds.length"
+            type="button"
+            :disabled="executing"
+            class="h-7 px-3 rounded-md bg-red-600 text-white font-semibold disabled:opacity-50"
             @click="execute(false, true)"
           >
-            仅重试失败项
+            重试失败项
           </button>
           <button type="button" class="font-semibold" @click="errors = []">关闭</button>
         </div>
@@ -899,65 +1014,209 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
     </div>
 
     <div
-      v-if="canaryPausedCount > 0"
-      class="rounded-lg p-3 flex items-center justify-between gap-3 flex-wrap text-xs border"
-      :class="canaryHadFailed ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-200' : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-200'"
+      v-else-if="canaryPausedCount > 0"
+      class="rounded-xl p-3.5 flex items-center justify-between gap-3 flex-wrap text-xs border"
+      :class="canaryHadFailed ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200' : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-200'"
     >
       <span>
-        {{ canaryHadFailed ? '第 1 批试跑存在部分失败，请检查后再继续；' : '第 1 批试跑完成，核对 115 效果后可继续余下' }}
+        {{ canaryHadFailed ? '先整理的那批里有部分失败，请检查后再决定是否继续；' : '已先整理了一小批文件，去 115 看看效果，满意再继续整理剩下的' }}
         <strong>{{ canaryPausedCount }}</strong> 项。
       </span>
       <div class="flex items-center gap-2">
-        <button v-if="rollbackPlan" type="button" class="h-7 px-2.5 rounded-md border border-current/30 font-semibold" @click="downloadRollbackPlan">
-          导出回滚方案
+        <button
+          v-if="lastUndoRunId"
+          type="button"
+          :disabled="!!undoBusyId"
+          class="h-8 px-3 rounded-lg border border-current/30 bg-surface/80 font-semibold disabled:opacity-50"
+          @click="rollbackUndoRun(lastUndoRunId)"
+        >
+          {{ undoBusyId === lastUndoRunId ? '还原中...' : '不满意，一键还原' }}
         </button>
         <button
           type="button"
           :disabled="executing"
-          class="h-7 px-3 rounded-md text-white font-semibold disabled:opacity-50"
-          :class="canaryHadFailed ? 'bg-amber-600' : 'bg-emerald-600'"
-          @click="canaryMode = false; confirmExecOpen = true"
+          class="h-8 px-3.5 rounded-lg text-white font-semibold disabled:opacity-50"
+          :class="canaryHadFailed ? 'bg-amber-600' : 'bg-emerald-600 hover:bg-emerald-700'"
+          @click="canaryMode = false; openConfirmModal()"
         >
-          继续余下批次
+          满意，继续整理剩下的 {{ canaryPausedCount }} 个
         </button>
       </div>
     </div>
-    <div
-      v-else-if="rollbackPlan"
-      class="rounded-lg bg-subtle/60 border border-subtle px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-ink-secondary"
-    >
-      <span>刚完成一批归档，如需撤回可导出回滚方案。</span>
-      <button type="button" class="h-7 px-2.5 rounded-md border border-subtle bg-surface font-semibold" @click="downloadRollbackPlan">
-        导出回滚方案
-      </button>
-    </div>
 
-    <!-- Empty / Dual-Pane Preview -->
-    <div v-if="!items.length" class="loom-panel rounded-xl py-16 px-4 text-center space-y-2.5">
-      <div class="w-10 h-10 mx-auto rounded-lg bg-subtle border border-subtle flex items-center justify-center text-ink-muted">
-        <PluginIcon icon="workbench" class="w-5 h-5" />
+    <div v-else-if="pendingRulePatch" class="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2 text-xs">
+      <div class="flex items-start justify-between gap-3 flex-wrap">
+        <div class="space-y-1">
+          <div class="font-semibold text-emerald-800 dark:text-emerald-200">
+            发现新的自动分类建议（仅新增，不影响你现有的分类设置）
+          </div>
+          <div v-if="pendingRulePatch.summary" class="text-ink-secondary">{{ pendingRulePatch.summary }}</div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" class="h-7 px-2.5 rounded-md border border-subtle bg-surface text-ink-secondary font-medium" @click="pendingRulePatch = null">
+            暂不需要
+          </button>
+          <button
+            type="button"
+            :disabled="applyingRulePatch"
+            class="h-7 px-3 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-50"
+            @click="applyPendingRulePatch"
+          >
+            {{ applyingRulePatch ? '合并中...' : '一键添加到自动分类' }}
+          </button>
+        </div>
       </div>
-      <div class="text-sm font-semibold text-ink">准备预览整理方案</div>
-      <p class="text-xs text-ink-muted max-w-md mx-auto">
-        选好源目录后点击右上角「扫描预览」，或点击「更多工具」导入外部 AI / Git 整理计划。
-      </p>
     </div>
-    <DualTreePreview
-      v-else
-      :key="sessionKey"
-      ref="dualTreeRef"
-      v-model:view-mode="previewViewMode"
-      :items="items"
-      :bundle-labels="BUNDLE_LABELS"
-      :extracting-pickcode="extractingPickcode"
-      :failed-ids="failedIds"
-      @reset="resetPlan"
-      @extract="triggerCloudExtract"
-      @local-extract="triggerLocalExtract"
-      @select-all="setAllSelected"
-    />
 
-    <!-- Confirm Execute Safe Archive Modal -->
+    <div v-else-if="truncateWarn" class="rounded-xl bg-amber-500/10 border border-amber-500/25 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-300">
+      <span>{{ truncateWarn }}</span>
+      <button type="button" class="shrink-0 font-semibold" @click="truncateWarn = ''">关闭</button>
+    </div>
+
+    <div v-else-if="planSummary" class="rounded-xl bg-accent/10 border border-accent/25 px-3.5 py-2 text-xs text-accent">
+      <strong>方案说明：</strong>{{ planSummary }}
+    </div>
+
+    <!-- Completion Receipt Card (replaces blank jump after finishing) -->
+    <div
+      v-if="lastCompletionReceipt && items.length === 0"
+      class="loom-panel rounded-xl p-6 text-center space-y-3"
+    >
+      <div class="w-11 h-11 mx-auto rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+        <PluginIcon icon="check" class="w-5 h-5" />
+      </div>
+      <div class="space-y-1">
+        <h3 class="text-base font-semibold text-ink">
+          整理完成，共处理 {{ lastCompletionReceipt.succeeded }} 个文件
+        </h3>
+        <p class="text-xs text-ink-muted">
+          文件已整理至「{{ lastCompletionReceipt.targetLabel }}」。如果觉得不合适，随时可以一键还原到整理前的位置。
+        </p>
+      </div>
+      <div class="flex items-center justify-center gap-2.5 flex-wrap pt-1">
+        <button
+          v-if="lastCompletionReceipt.undoRunId"
+          type="button"
+          :disabled="!!undoBusyId"
+          class="h-9 px-4 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-semibold disabled:opacity-50"
+          @click="rollbackUndoRun(lastCompletionReceipt.undoRunId)"
+        >
+          {{ undoBusyId === lastCompletionReceipt.undoRunId ? '正在还原...' : '一键撤销刚才的整理' }}
+        </button>
+        <button
+          type="button"
+          class="h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold"
+          @click="pickSourceFolder"
+        >
+          整理下一个文件夹
+        </button>
+      </div>
+    </div>
+
+    <!-- Beginner-Friendly 3-Step Empty State -->
+    <div v-else-if="!items.length" class="loom-panel rounded-xl py-12 px-5 text-center space-y-5">
+      <div class="space-y-1.5">
+        <div class="w-11 h-11 mx-auto rounded-xl bg-accent/10 text-accent flex items-center justify-center">
+          <PluginIcon icon="workbench" class="w-5 h-5" />
+        </div>
+        <h2 class="text-base font-semibold text-ink">三步轻松整理 115 网盘</h2>
+        <p class="text-xs text-ink-muted max-w-md mx-auto">
+          仅移动和清理文件名，不会永久删除文件；整理后随时可一键还原。
+        </p>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl mx-auto text-left text-xs">
+        <div class="p-3 rounded-lg bg-subtle/50 border border-subtle space-y-1">
+          <div class="font-semibold text-ink">1. 选文件夹并扫描预览</div>
+          <div class="text-ink-muted">选好文件夹后点击「扫描预览」，不会马上改动网盘。</div>
+        </div>
+        <div class="p-3 rounded-lg bg-subtle/50 border border-subtle space-y-1">
+          <div class="font-semibold text-ink">2. 看看会怎么整理</div>
+          <div class="text-ink-muted">清楚列出移动、改名与广告清理项，不想动的取消勾选。</div>
+        </div>
+        <div class="p-3 rounded-lg bg-subtle/50 border border-subtle space-y-1">
+          <div class="font-semibold text-ink">3. 放心开始整理</div>
+          <div class="text-ink-muted">默认先整理前 10 个看看效果，不满意一键还原。</div>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-center gap-2.5 flex-wrap">
+        <button
+          v-if="scanCid"
+          type="button"
+          :disabled="scanning"
+          class="h-10 px-5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold transition-colors disabled:opacity-50"
+          @click="scan()"
+        >
+          {{ scanning ? '正在扫描文件夹...' : `扫描预览「${sourceDisplayLabel}」` }}
+        </button>
+        <button
+          type="button"
+          :disabled="scanning"
+          class="h-10 px-4 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+          :class="scanCid ? 'border border-subtle bg-surface hover:border-strong text-ink' : 'bg-accent hover:bg-accent-hover text-accent-fg'"
+          @click="pickSourceFolder"
+        >
+          {{ scanCid ? '更换文件夹' : '选择要整理的文件夹' }}
+        </button>
+        <button
+          v-if="defaultScanCid && scanCid !== defaultScanCid"
+          type="button"
+          :disabled="scanning"
+          class="h-10 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink disabled:opacity-50"
+          @click="scanCid = defaultScanCid; scanName = defaultScanName || '解压输出'; rootScanWarn = false"
+        >
+          选中「{{ defaultScanName || '解压输出' }}」
+        </button>
+      </div>
+    </div>
+
+    <!-- Active Preview Area: Simple List (default) or Dual-Pane (power users) -->
+    <template v-else>
+      <SimplePlanList
+        v-if="workspaceMode === 'simple'"
+        :key="'simple-' + sessionKey"
+        ref="activePreviewRef"
+        :items="items"
+        :extracting-pickcode="extractingPickcode"
+        :failed-ids="failedIds"
+        :output-label="outputDisplayLabel"
+        @reset="resetPlan"
+        @extract="triggerCloudExtract"
+        @local-extract="triggerLocalExtract"
+      />
+      <DualTreePreview
+        v-else
+        :key="'dual-' + sessionKey"
+        ref="activePreviewRef"
+        v-model:view-mode="previewViewMode"
+        :items="items"
+        :bundle-labels="BUNDLE_LABELS"
+        :extracting-pickcode="extractingPickcode"
+        :failed-ids="failedIds"
+        @reset="resetPlan"
+        @extract="triggerCloudExtract"
+        @local-extract="triggerLocalExtract"
+        @select-all="setAllSelected"
+      />
+
+      <!-- Mobile Sticky Bottom Primary Execute Bar -->
+      <div class="md:hidden fixed bottom-[calc(3.75rem+env(safe-area-inset-bottom))] inset-x-0 z-20 px-4 py-2 bg-surface/95 backdrop-blur border-t border-subtle flex items-center justify-between gap-3">
+        <div class="text-xs text-ink-secondary min-w-0 truncate">
+          已选 <strong class="text-ink">{{ selectedCount }}</strong> 项 · 可一键还原
+        </div>
+        <button
+          type="button"
+          :disabled="executing || !selectedCount || collisionCount > 0"
+          class="shrink-0 h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-45"
+          @click="openConfirmModal"
+        >
+          {{ executing ? `整理中 ${execProgress.done}/${execProgress.total}` : `开始整理 (${selectedCount})` }}
+        </button>
+      </div>
+    </template>
+
+    <!-- Confirm Execute Modal (Clear, Reassuring, Beginner-Friendly) -->
     <div
       v-if="confirmExecOpen"
       role="dialog"
@@ -966,82 +1225,222 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
       class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-0 sm:p-6 overflow-y-auto"
       @click.self="confirmExecOpen = false"
     >
-      <div class="loom-overlay w-full sm:max-w-xl bg-surface rounded-t-xl sm:rounded-xl border border-subtle overflow-hidden">
+      <div class="loom-overlay w-full sm:max-w-lg bg-surface rounded-t-xl sm:rounded-xl border border-subtle overflow-hidden">
         <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between gap-3">
           <div>
-            <h3 id="confirm-exec-title" class="font-semibold text-lg text-ink">确认执行安全归档</h3>
-            <p class="text-xs text-ink-muted mt-0.5">按每批不超过 50 项限速执行，支持服务端一键撤回</p>
+            <h3 id="confirm-exec-title" class="font-semibold text-base text-ink">确认开始整理</h3>
+            <p class="text-xs text-ink-muted mt-0.5">移动和改名随时可在「撤回记录」中一键还原</p>
           </div>
-          <button type="button" aria-label="关闭确认执行弹窗" class="w-7 h-7 rounded-md border border-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="confirmExecOpen = false">
+          <button type="button" aria-label="关闭确认弹窗" class="w-7 h-7 rounded-md border border-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="confirmExecOpen = false">
             <PluginIcon icon="x" class="w-4 h-4" />
           </button>
         </div>
-        <div class="p-5 space-y-4">
+
+        <div class="p-5 space-y-3.5 text-xs">
           <div class="grid grid-cols-3 gap-2.5 text-center">
-            <div class="p-3 rounded-lg bg-subtle/60 border border-subtle">
+            <div class="p-2.5 rounded-lg bg-subtle/60 border border-subtle">
               <div class="text-lg font-semibold font-mono num-tabular text-accent">{{ execStats.moveCount }}</div>
-              <div class="text-xs text-ink-muted mt-0.5">移动文件</div>
+              <div class="text-ink-muted mt-0.5">移动分类</div>
             </div>
-            <div class="p-3 rounded-lg bg-subtle/60 border border-subtle">
+            <div class="p-2.5 rounded-lg bg-subtle/60 border border-subtle">
               <div class="text-lg font-semibold font-mono num-tabular text-ink">{{ execStats.renameOnlyCount }}</div>
-              <div class="text-xs text-ink-muted mt-0.5">仅改名</div>
+              <div class="text-ink-muted mt-0.5">仅改名</div>
             </div>
-            <div class="p-3 rounded-lg bg-subtle/60 border border-subtle">
-              <div class="text-lg font-semibold font-mono num-tabular text-ink">{{ execStats.newDirCount }}</div>
-              <div class="text-xs text-ink-muted mt-0.5">涉及目录</div>
+            <div class="p-2.5 rounded-lg bg-subtle/60 border border-subtle">
+              <div class="text-lg font-semibold font-mono num-tabular" :class="execStats.trashCount > 0 ? 'text-red-600 dark:text-red-400' : 'text-ink'">{{ execStats.trashCount }}</div>
+              <div class="text-ink-muted mt-0.5">移入回收站</div>
             </div>
           </div>
-          <div class="rounded-lg bg-subtle/45 border border-subtle px-3.5 py-2.5 text-xs text-ink-secondary leading-relaxed">
-            将对已勾选的 <strong class="text-ink">{{ selectedCount }}</strong> 项安全执行；目标位置:
-            <strong class="text-ink">{{ displayCIDName(outputCid || rules?.default_output_root_cid, outputName, '在源目录下按预览结构整理') }}</strong>。
+
+          <div class="rounded-lg bg-subtle/45 border border-subtle px-3.5 py-2.5 text-ink-secondary">
+            目标位置：<strong class="text-ink">{{ outputDisplayLabel }}</strong>
           </div>
-          <div v-if="selectedCount > 10" class="space-y-2.5 rounded-lg bg-subtle/50 border border-subtle p-3.5 text-xs">
-            <label class="flex items-center gap-2 font-medium text-ink cursor-pointer">
-              <input type="checkbox" v-model="canaryMode" class="w-4 h-4" />
-              <span>分批试跑: 先动前几项核对效果后再继续全量执行</span>
+
+          <!-- Collapsed Safe Canary Strategy -->
+          <div v-if="selectedCount > 10" class="rounded-lg bg-subtle/50 border border-subtle p-3 space-y-2">
+            <button
+              type="button"
+              class="w-full flex items-center justify-between gap-2 text-left font-medium text-ink"
+              @click="canaryExpanded = !canaryExpanded"
+            >
+              <span>
+                安全策略：{{ canaryMode ? `先整理前 ${canaryLimit} 个看看效果（推荐）` : '一次性全部整理' }}
+              </span>
+              <span class="text-accent shrink-0">{{ canaryExpanded ? '收起' : '修改' }}</span>
+            </button>
+            <div v-if="canaryExpanded" class="pt-2 border-t border-subtle flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded-md border font-medium"
+                :class="canaryMode && canaryLimit === 10 ? 'border-accent bg-accent text-accent-fg' : 'border-subtle bg-surface text-ink-secondary'"
+                @click="canaryMode = true; canaryLimit = 10"
+              >
+                先整理前 10 个（推荐）
+              </button>
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded-md border font-medium"
+                :class="canaryMode && canaryLimit === 50 ? 'border-accent bg-accent text-accent-fg' : 'border-subtle bg-surface text-ink-secondary'"
+                @click="canaryMode = true; canaryLimit = 50"
+              >
+                先整理前 50 个
+              </button>
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded-md border font-medium"
+                :class="!canaryMode ? 'border-accent bg-accent text-accent-fg' : 'border-subtle bg-surface text-ink-secondary'"
+                @click="canaryMode = false"
+              >
+                一次性全部整理
+              </button>
+            </div>
+          </div>
+
+          <!-- Trash Preview & Inline Keep Override -->
+          <div v-if="selectedTrashItems.length > 0" class="rounded-lg bg-red-500/10 border border-red-500/25 p-3 space-y-2 text-red-700 dark:text-red-300">
+            <div class="font-semibold">以下 {{ selectedTrashItems.length }} 个疑似广告/无用文件将移入 115 回收站：</div>
+            <div class="space-y-1 max-h-28 overflow-y-auto">
+              <div v-for="t in selectedTrashItems.slice(0, 5)" :key="t._uid" class="flex items-center justify-between gap-2 bg-surface/80 rounded px-2 py-1 text-ink">
+                <span class="truncate">{{ t.original_name }}</span>
+                <button type="button" class="shrink-0 text-accent hover:underline font-medium" @click="keepTrashInModal(t)">
+                  保留不删
+                </button>
+              </div>
+              <div v-if="selectedTrashItems.length > 5" class="text-[11px] opacity-80">
+                另有 {{ selectedTrashItems.length - 5 }} 个文件…
+              </div>
+            </div>
+            <label class="flex items-start gap-2 pt-1 cursor-pointer">
+              <input type="checkbox" v-model="confirmTrash" class="w-4 h-4 mt-0.5 shrink-0" />
+              <span>确认移入 115 回收站（以后遇到同款广告会自动识别，可在 115 回收站找回）</span>
             </label>
-            <div v-if="canaryMode" class="flex items-center gap-2 pl-6">
-              <span class="text-ink-muted">首批试跑数量:</span>
-              <button
-                type="button"
-                class="px-2.5 py-1 rounded-md border text-xs font-semibold transition-colors"
-                :class="canaryLimit === 10 ? 'border-accent bg-accent text-accent-fg' : 'border-subtle bg-surface text-ink-secondary'"
-                @click="canaryLimit = 10"
-              >
-                10 项
-              </button>
-              <button
-                type="button"
-                class="px-2.5 py-1 rounded-md border text-xs font-semibold transition-colors"
-                :class="canaryLimit === 50 ? 'border-accent bg-accent text-accent-fg' : 'border-subtle bg-surface text-ink-secondary'"
-                @click="canaryLimit = 50"
-              >
-                50 项
-              </button>
-            </div>
           </div>
+
+          <!-- Review-Required Notice -->
           <label
-            v-if="execStats.trashCount > 0"
-            class="flex items-start gap-2.5 rounded-lg bg-red-500/10 border border-red-500/25 p-3.5 text-xs text-red-700 dark:text-red-300 cursor-pointer"
+            v-if="execStats.reviewCount > 0"
+            class="flex items-start gap-2 rounded-lg bg-amber-500/10 border border-amber-500/25 p-3 text-amber-800 dark:text-amber-200 cursor-pointer"
           >
-            <input type="checkbox" v-model="confirmTrash" class="w-4 h-4 mt-0.5 shrink-0" />
-            <span>
-              确认将 <strong>{{ execStats.trashCount }}</strong> 个广告/垃圾文件直接移入 115 回收站（同时加入 SHA1 黑名单，不进入回滚方案）
-            </span>
+            <input type="checkbox" v-model="confirmReview" class="w-4 h-4 mt-0.5 shrink-0" />
+            <span>包含 <strong>{{ execStats.reviewCount }}</strong> 个「拿不准年份/分类」的文件，确认按当前预览位置整理</span>
           </label>
         </div>
+
         <div class="px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pb-3 border-t border-subtle bg-subtle/35 flex justify-end gap-2">
           <button type="button" class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary" @click="confirmExecOpen = false">
             取消
           </button>
           <button
             type="button"
-            :disabled="execStats.trashCount > 0 && !confirmTrash"
+            :disabled="(selectedTrashItems.length > 0 && !confirmTrash) || (execStats.reviewCount > 0 && !confirmReview) || !selectedCount"
             class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-45 transition-colors"
             @click="execute(canaryMode)"
           >
-            确认执行
+            确认开始整理
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Unified External AI / Git Plan Modal (All Power Features Preserved, Zero Main-Canvas Clutter) -->
+    <div
+      v-if="externalPlanModalOpen"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ext-plan-title"
+      class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-0 sm:p-6"
+      @click.self="externalPlanModalOpen = false"
+    >
+      <div class="loom-overlay w-full sm:max-w-2xl max-h-[86vh] bg-surface rounded-t-xl sm:rounded-xl border border-subtle overflow-hidden flex flex-col">
+        <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between gap-3 shrink-0">
+          <div>
+            <h3 id="ext-plan-title" class="font-semibold text-base text-ink">外部 AI / Git 整理方案</h3>
+            <p class="text-xs text-ink-muted mt-0.5">导出脱敏文件清单交给 AI 分析，或导入整理方案与自动分类规则</p>
+          </div>
+          <button type="button" aria-label="关闭外部方案弹窗" class="w-7 h-7 rounded-md border border-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="externalPlanModalOpen = false">
+            <PluginIcon icon="x" class="w-4 h-4" />
+          </button>
+        </div>
+
+        <div class="p-5 space-y-5 overflow-y-auto loom-scroll flex-1 text-xs">
+          <!-- Export & Local Import Section -->
+          <div class="space-y-2.5">
+            <div class="font-semibold text-ink">本地导出与导入</div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <div class="inline-flex items-center gap-1.5 rounded-lg border border-subtle bg-subtle/50 px-2.5 h-8">
+                <span class="text-ink-muted">导出层级</span>
+                <select v-model="exportDepth" class="bg-transparent font-semibold text-ink focus:outline-none">
+                  <option :value="0">全部层级（云端）</option>
+                  <option :value="1">1 层</option>
+                  <option :value="2">2 层</option>
+                  <option :value="3">3 层</option>
+                  <option :value="4">4 层</option>
+                  <option :value="5">5 层</option>
+                </select>
+              </div>
+              <button
+                type="button"
+                :disabled="exportBusy"
+                class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium disabled:opacity-50"
+                @click="export115Tree"
+              >
+                {{ exportBusy ? '导出中...' : '导出文件清单' }}
+              </button>
+              <label class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium inline-flex items-center cursor-pointer">
+                转换外部 .txt 目录树
+                <input type="file" accept=".txt" class="hidden" @change="onUploadTxtEncode" />
+              </label>
+              <label class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium inline-flex items-center cursor-pointer">
+                导入整理方案
+                <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadPlanFile" />
+              </label>
+              <label class="h-8 px-3 rounded-lg border border-accent/30 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg font-medium inline-flex items-center cursor-pointer transition-colors">
+                导入分类/规则建议
+                <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadRulePatchFile" />
+              </label>
+            </div>
+          </div>
+
+          <!-- Git Repository Plans Section -->
+          <div class="space-y-3 pt-4 border-t border-subtle">
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-semibold text-ink">从 Git 仓库拉取方案</div>
+              <button
+                type="button"
+                class="text-accent hover:underline font-medium"
+                @click="gitConfigExpanded = !gitConfigExpanded"
+              >
+                {{ gitConfigExpanded ? '收起仓库配置' : (gitPlanCfg.repo ? `${gitPlanCfg.repo} (${gitPlanCfg.branch || 'main'}) · 修改配置` : '配置仓库') }}
+              </button>
+            </div>
+
+            <div v-if="gitConfigExpanded" class="rounded-lg border border-subtle bg-subtle/25 p-3 space-y-2">
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input v-model="gitPlanCfg.repo" placeholder="仓库名，如 zaiwuli/loom-plans" class="sm:col-span-6 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
+                <input v-model="gitPlanCfg.branch" placeholder="分支 (main)" class="sm:col-span-3 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
+                <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录 (plans)" class="sm:col-span-3 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
+              </div>
+              <div class="flex flex-col sm:flex-row gap-2">
+                <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空不变）' : '私有库只读 Token（公开库留空）'" class="flex-1 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
+                <button type="button" :disabled="gitLoading" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg font-semibold disabled:opacity-50" @click="saveGitPlanCfg">
+                  {{ gitLoading ? '刷新中...' : '保存并刷新' }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="gitLoading" class="py-8 text-center text-ink-muted">正在读取方案列表...</div>
+            <div v-else-if="!gitPlanFiles.length" class="py-8 text-center text-ink-muted rounded-lg border border-dashed border-subtle">
+              暂无可用的整理方案文件
+            </div>
+            <div v-else class="divide-y divide-[var(--border-subtle)] rounded-lg border border-subtle overflow-hidden">
+              <div v-for="f in gitPlanFiles" :key="f.path" class="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-surface hover:bg-subtle/40">
+                <span class="font-mono text-ink truncate">{{ f.name }}</span>
+                <button type="button" :disabled="gitPulling" class="shrink-0 h-7 px-3 rounded-md bg-accent hover:bg-accent-hover text-accent-fg font-semibold disabled:opacity-50" @click="pullGitPlan(f.path)">
+                  {{ gitPulling ? '拉取中...' : '拉取预览' }}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -1057,7 +1456,7 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
     >
       <div class="loom-overlay w-full sm:max-w-lg bg-surface rounded-t-xl sm:rounded-xl border border-subtle overflow-hidden">
         <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between gap-3">
-          <h3 id="pwd-modal-title" class="font-semibold text-lg text-ink">输入压缩包解压密码</h3>
+          <h3 id="pwd-modal-title" class="font-semibold text-base text-ink">输入压缩包解压密码</h3>
           <button type="button" aria-label="关闭密码输入框" class="w-7 h-7 rounded-md border border-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="pwdModalItem = null">
             <PluginIcon icon="x" class="w-4 h-4" />
           </button>
@@ -1072,7 +1471,7 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
               id="cloud-extract-pwd"
               v-model="pwdModalInput"
               type="text"
-              placeholder="请输入压缩包密码，按回车直接重试"
+              placeholder="请输入密码，按回车重试"
               class="w-full h-9 px-3 rounded-lg text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent text-ink"
               @keyup.enter="triggerCloudExtract(pwdModalItem, pwdModalInput)"
             />
@@ -1083,69 +1482,13 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
             取消
           </button>
           <button type="button" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold transition-colors" @click="triggerCloudExtract(pwdModalItem, pwdModalInput)">
-            重试云解压
+            重试解压
           </button>
         </div>
       </div>
     </div>
 
-    <!-- Git Plan Pull Modal -->
-    <div
-      v-if="gitModalOpen"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="git-modal-title"
-      class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-0 sm:p-6"
-      @click.self="gitModalOpen = false"
-    >
-      <div class="loom-overlay w-full sm:max-w-2xl max-h-[85vh] sm:max-h-[80vh] bg-surface rounded-t-xl sm:rounded-xl border border-subtle overflow-hidden flex flex-col">
-        <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between gap-3 shrink-0">
-          <div>
-            <h3 id="git-modal-title" class="font-semibold text-lg text-ink">从 Git 仓库拉取执行方案</h3>
-            <p class="text-xs text-ink-muted mt-0.5">支持公开或私有仓库的 .loom.plan 与 .json 归档方案</p>
-          </div>
-          <button type="button" aria-label="关闭 Git 方案弹窗" class="w-7 h-7 rounded-md border border-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="gitModalOpen = false">
-            <PluginIcon icon="x" class="w-4 h-4" />
-          </button>
-        </div>
-        <div class="p-5 space-y-4 overflow-y-auto loom-scroll flex-1">
-          <div class="rounded-lg bg-subtle/50 border border-subtle px-3.5 py-2 text-xs text-ink-secondary flex items-center justify-between gap-3">
-            <span class="truncate">匹配源目录: <strong class="text-ink">{{ displayCIDName(scanCid, scanName, '根目录（默认）') }}</strong></span>
-            <span v-if="gitPlanCfg.has_token" class="shrink-0 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium">Token 已保存</span>
-          </div>
-          <div class="rounded-lg border border-subtle bg-subtle/25 p-3.5 space-y-2.5">
-            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-              <input v-model="gitPlanCfg.repo" placeholder="仓库名，如 zaiwuli/loom-plans" class="sm:col-span-6 h-9 px-3 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
-              <input v-model="gitPlanCfg.branch" placeholder="分支 (main)" class="sm:col-span-3 h-9 px-3 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
-              <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录 (plans)" class="sm:col-span-3 h-9 px-3 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
-            </div>
-            <div class="flex flex-col sm:flex-row gap-2">
-              <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空不变）' : '私有库只读 Token（公开库留空）'" class="flex-1 h-9 px-3 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
-              <button type="button" :disabled="gitLoading" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-50" @click="saveGitPlanCfg">
-                {{ gitLoading ? '刷新中...' : '保存并刷新列表' }}
-              </button>
-            </div>
-          </div>
-          <div class="space-y-2 min-h-[180px]">
-            <div class="text-xs font-semibold text-ink-secondary">可用方案列表（{{ gitPlanFiles.length }}）</div>
-            <div v-if="gitLoading" class="py-10 text-center text-xs text-ink-muted">正在读取方案列表...</div>
-            <div v-else-if="!gitPlanFiles.length" class="py-10 text-center text-xs text-ink-muted rounded-lg border border-dashed border-subtle">
-              暂无 .loom.plan 或 .json 方案文件
-            </div>
-            <div v-else class="divide-y divide-[var(--border-subtle)] rounded-lg border border-subtle overflow-hidden">
-              <div v-for="f in gitPlanFiles" :key="f.path" class="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-surface hover:bg-subtle/40 transition-colors">
-                <span class="text-xs font-mono text-ink truncate">{{ f.name }}</span>
-                <button type="button" :disabled="gitPulling" class="shrink-0 h-7 px-3 rounded-md bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-50" @click="pullGitPlan(f.path)">
-                  {{ gitPulling ? '拉取中...' : '拉取预览' }}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Server-Side Undo History Modal -->
+    <!-- Undo History Modal -->
     <div
       v-if="undoModalOpen"
       role="dialog"
@@ -1157,16 +1500,26 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
       <div class="loom-overlay w-full sm:max-w-2xl max-h-[85vh] sm:max-h-[78vh] bg-surface rounded-t-xl sm:rounded-xl border border-subtle overflow-hidden flex flex-col">
         <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between gap-3 shrink-0">
           <div>
-            <h3 id="undo-modal-title" class="font-semibold text-lg text-ink">服务端一键撤回历史（近 10 次）</h3>
-            <p class="text-xs text-ink-muted mt-0.5">按执行批次记录改名与移动操作，可随时一键恢复至执行前位置</p>
+            <h3 id="undo-modal-title" class="font-semibold text-base text-ink">整理撤回记录（近 10 次）</h3>
+            <p class="text-xs text-ink-muted mt-0.5">每次整理的移动和改名都会记录在这里，点一下就能原样恢复</p>
           </div>
-          <button type="button" aria-label="关闭撤回历史弹窗" class="w-7 h-7 rounded-md border border-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="undoModalOpen = false">
-            <PluginIcon icon="x" class="w-4 h-4" />
-          </button>
+          <div class="flex items-center gap-2">
+            <button
+              v-if="rollbackPlan"
+              type="button"
+              class="h-7 px-2.5 rounded-md border border-subtle bg-surface text-xs text-ink-secondary hover:text-ink"
+              @click="downloadRollbackPlan"
+            >
+              导出备份文件
+            </button>
+            <button type="button" aria-label="关闭撤回记录弹窗" class="w-7 h-7 rounded-md border border-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="undoModalOpen = false">
+              <PluginIcon icon="x" class="w-4 h-4" />
+            </button>
+          </div>
         </div>
         <div class="p-5 overflow-y-auto loom-scroll flex-1 min-h-[220px]">
           <div v-if="!undoRuns.length" class="py-12 text-center text-xs text-ink-muted rounded-lg border border-dashed border-subtle">
-            暂无可撤回的执行记录
+            暂无可撤回的整理记录
           </div>
           <div v-else class="divide-y divide-[var(--border-subtle)] rounded-lg border border-subtle overflow-hidden">
             <div v-for="u in undoRuns" :key="u.id" class="flex items-center justify-between gap-4 p-3.5 bg-surface hover:bg-subtle/40 transition-colors">
@@ -1181,10 +1534,10 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
                 class="shrink-0 h-8 px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
                 @click="rollbackUndoRun(u.id)"
               >
-                {{ undoBusyId === u.id ? '撤回中...' : '一键撤回' }}
+                {{ undoBusyId === u.id ? '还原中...' : '一键还原' }}
               </button>
               <span v-else class="shrink-0 px-2.5 py-0.5 rounded-full text-xs bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium">
-                已撤回
+                已还原
               </span>
             </div>
           </div>
