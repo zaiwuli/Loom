@@ -5,6 +5,7 @@ import { displayCIDName } from '../api/cidNames'
 import SimplePlanList from './SimplePlanList.vue'
 import DualTreePreview from './DualTreePreview.vue'
 import PluginIcon from './PluginIcon.vue'
+import ToggleSwitch from './ToggleSwitch.vue'
 
 const props = defineProps({
   rules: { type: Object, default: null },
@@ -100,10 +101,15 @@ const exportDepth = ref(0)
 const gitLoading = ref(false)
 const gitPulling = ref(false)
 const gitPushing = ref(false)
+const gitDeletingPath = ref('')
+const gitClearingAll = ref(false)
+const confirmClearGit = ref(false)
 const gitPushResult = ref(null) // { path, count, html_url, ai_prompt }
 const gitPlanFiles = ref([])
+const gitTreeFiles = ref([])
+const activeGitPlanPath = ref('')
+const activeGitTreePath = ref('')
 
-const undoModalOpen = ref(false)
 const undoBusyId = ref('')
 
 const extractingPickcode = ref('')
@@ -211,6 +217,7 @@ async function scan(overrideCid = null) {
   errors.value = []
   failedIds.value = []
   planSummary.value = ''
+  activeGitPlanPath.value = ''
   truncateWarn.value = ''
   riskHaltedRemaining.value = 0
   lastCompletionReceipt.value = null
@@ -401,6 +408,7 @@ async function onUploadPlanFile(ev) {
       body: { payload, root_cid: scanCid.value || '' },
       timeoutMs: 60000
     })
+    activeGitPlanPath.value = ''
     applyImportedPlan(res, '已导入整理方案')
   } catch (e) {
     emit('toast', e.message)
@@ -451,6 +459,7 @@ async function onUploadRulePatchFile(ev) {
 
 async function openExternalPlanModal() {
   toolsMenuOpen.value = false
+  confirmClearGit.value = false
   externalPlanModalOpen.value = true
   gitConfigExpanded.value = !props.gitPlanCfg?.repo
   if (props.gitPlanCfg?.repo) {
@@ -458,29 +467,61 @@ async function openExternalPlanModal() {
   }
 }
 
-async function saveGitPlanCfg() {
+async function saveGitPlanCfg(silentToast = false) {
   try {
     const res = await api('/api/v1/settings/gitplan', { method: 'PUT', body: props.gitPlanCfg })
     if (res.config) emit('update:gitPlanCfg', { ...res.config, token: '' })
     else emit('update:gitPlanCfg', { ...props.gitPlanCfg, token: '' })
     gitConfigExpanded.value = false
-    emit('toast', 'Git 仓库配置已保存')
-    if (externalPlanModalOpen.value) await loadGitPlanList()
+    if (!silentToast) emit('toast', 'Git 仓库配置已保存')
+    if (externalPlanModalOpen.value && !silentToast) await loadGitPlanList()
   } catch (e) {
     emit('toast', e.message)
   }
 }
 
-async function loadGitPlanList() {
+async function onToggleAutoCleanGit(val) {
+  const next = { ...props.gitPlanCfg, auto_clean_after_exec: !!val }
+  emit('update:gitPlanCfg', next)
+  try {
+    const res = await api('/api/v1/settings/gitplan', { method: 'PUT', body: next })
+    if (res.config) emit('update:gitPlanCfg', { ...res.config, token: '' })
+    emit('toast', val ? '已开启：整理完成后自动清理本次 Git 方案与目录树' : '已关闭执行后自动清理')
+  } catch (e) {
+    emit('toast', e.message)
+  }
+}
+
+async function loadGitPlanList(silent = false) {
   gitLoading.value = true
   try {
     const res = await api('/api/v1/plans/git-list')
     gitPlanFiles.value = res.files || []
+    gitTreeFiles.value = res.trees || []
   } catch (e) {
     gitPlanFiles.value = []
-    emit('toast', e.message)
+    gitTreeFiles.value = []
+    if (!silent) emit('toast', e.message)
   } finally {
     gitLoading.value = false
+  }
+}
+
+async function quickPullGitPlan() {
+  if (gitLoading.value || gitPulling.value) return
+  if (!props.gitPlanCfg?.repo) {
+    openExternalPlanModal()
+    return
+  }
+  await loadGitPlanList()
+  if (gitPlanFiles.value.length === 1) {
+    await pullGitPlan(gitPlanFiles.value[0].path)
+    return
+  }
+  confirmClearGit.value = false
+  externalPlanModalOpen.value = true
+  if (gitPlanFiles.value.length === 0) {
+    emit('toast', '仓库 plans/ 下暂无待拉取方案，可先一键推送目录清单')
   }
 }
 
@@ -501,7 +542,9 @@ async function pushTreeToGit() {
       timeoutMs: isCloudFull ? 160000 : 100000
     })
     gitPushResult.value = res
+    if (res.path) activeGitTreePath.value = res.path
     emit('toast', `已一键推送至仓库 ${res.path}（共 ${res.count} 项）`)
+    loadGitPlanList(true)
   } catch (e) {
     emit('toast', e.message)
   } finally {
@@ -528,7 +571,9 @@ async function onUploadTxtPushGit(ev) {
       timeoutMs: 90000
     })
     gitPushResult.value = res
+    if (res.path) activeGitTreePath.value = res.path
     emit('toast', `外部目录树已转码并推送至 ${res.path}（共 ${res.count} 项）`)
+    loadGitPlanList(true)
   } catch (e) {
     emit('toast', e.message)
   } finally {
@@ -553,12 +598,108 @@ async function pullGitPlan(filePath) {
       body: { path: filePath, root_cid: scanCid.value || '' },
       timeoutMs: 60000
     })
+    activeGitPlanPath.value = filePath
     applyImportedPlan(res, '已从 Git 拉取方案')
   } catch (e) {
     emit('toast', e.message)
   } finally {
     gitPulling.value = false
   }
+}
+
+async function deleteGitFile(filePath) {
+  if (!filePath || gitDeletingPath.value || gitClearingAll.value) return
+  gitDeletingPath.value = filePath
+  try {
+    const res = await api('/api/v1/plans/git-delete', {
+      method: 'POST',
+      body: { paths: [filePath] },
+      timeoutMs: 35000
+    })
+    if (res.failed > 0 && res.errors?.length) {
+      emit('toast', `删除失败：${res.errors[0]}`)
+    } else {
+      gitPlanFiles.value = gitPlanFiles.value.filter((f) => f.path !== filePath)
+      gitTreeFiles.value = gitTreeFiles.value.filter((f) => f.path !== filePath)
+      if (activeGitPlanPath.value === filePath) activeGitPlanPath.value = ''
+      if (activeGitTreePath.value === filePath) activeGitTreePath.value = ''
+      if (gitPushResult.value?.path === filePath) gitPushResult.value = null
+      emit('toast', `已从仓库删除 ${filePath}`)
+    }
+  } catch (e) {
+    emit('toast', e.message)
+  } finally {
+    gitDeletingPath.value = ''
+  }
+}
+
+async function clearAllGitFiles() {
+  if (gitClearingAll.value) return
+  gitClearingAll.value = true
+  confirmClearGit.value = false
+  try {
+    const res = await api('/api/v1/plans/git-delete', {
+      method: 'POST',
+      body: { clear_all: true, scope: 'all' },
+      timeoutMs: 120000
+    })
+    activeGitPlanPath.value = ''
+    activeGitTreePath.value = ''
+    gitPushResult.value = null
+    await loadGitPlanList(true)
+    if (res.failed > 0) {
+      emit('toast', `已清理 ${res.deleted || 0} 个仓库文件，失败 ${res.failed} 个`)
+    } else if ((res.deleted || 0) === 0) {
+      emit('toast', '仓库 trees/ 与 plans/ 已经是空的')
+    } else {
+      emit('toast', `已清空仓库 ${res.deleted} 个清单与方案文件`)
+    }
+  } catch (e) {
+    emit('toast', e.message)
+  } finally {
+    gitClearingAll.value = false
+  }
+}
+
+async function cleanUsedGitFiles(pathsToClean = null) {
+  const list = Array.isArray(pathsToClean)
+    ? pathsToClean.filter(Boolean)
+    : [activeGitPlanPath.value, activeGitTreePath.value].filter(Boolean)
+  if (!list.length || gitClearingAll.value) return { deleted: 0, failed: 0 }
+  gitClearingAll.value = true
+  try {
+    const res = await api('/api/v1/plans/git-delete', {
+      method: 'POST',
+      body: { paths: list },
+      timeoutMs: 60000
+    })
+    for (const p of res.deleted_paths || []) {
+      if (activeGitPlanPath.value === p) activeGitPlanPath.value = ''
+      if (activeGitTreePath.value === p) activeGitTreePath.value = ''
+      if (gitPushResult.value?.path === p) gitPushResult.value = null
+    }
+    if (lastCompletionReceipt.value?.usedGitPaths?.length) {
+      const delSet = new Set(res.deleted_paths || [])
+      lastCompletionReceipt.value.usedGitPaths = lastCompletionReceipt.value.usedGitPaths.filter((p) => !delSet.has(p))
+      if (!lastCompletionReceipt.value.usedGitPaths.length) {
+        lastCompletionReceipt.value.gitCleaned = true
+      }
+    }
+    await loadGitPlanList(true)
+    return res
+  } catch (e) {
+    emit('toast', '清理仓库文件失败：' + e.message)
+    return { deleted: 0, failed: list.length }
+  } finally {
+    gitClearingAll.value = false
+  }
+}
+
+function formatFileSize(bytes) {
+  const n = Number(bytes) || 0
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
 }
 
 function applyMovedCidUpdates(updates) {
@@ -675,17 +816,28 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
     canaryPausedCount.value = 0
     canaryHadFailed.value = false
     if (!halted) {
+      const usedGitPaths = [activeGitPlanPath.value, activeGitTreePath.value].filter(Boolean)
+      let gitCleaned = false
+      if (totalFailed === 0 && totalSucceeded > 0 && usedGitPaths.length > 0 && props.gitPlanCfg?.auto_clean_after_exec) {
+        const cRes = await cleanUsedGitFiles(usedGitPaths)
+        if ((cRes?.deleted || 0) > 0 && (cRes?.failed || 0) === 0) {
+          gitCleaned = true
+        }
+      }
       lastCompletionReceipt.value = {
         succeeded: totalSucceeded,
         failed: totalFailed,
         undoRunId: lastUndoRunId.value,
-        targetLabel: outputDisplayLabel.value
+        targetLabel: outputDisplayLabel.value,
+        usedGitPaths: gitCleaned ? [] : [activeGitPlanPath.value, activeGitTreePath.value].filter(Boolean),
+        gitCleaned
       }
     }
     if (totalFailed > 0) {
       emit('toast', `整理部分完成：成功 ${totalSucceeded} 项，失败 ${totalFailed} 项`)
     } else if (!halted) {
-      emit('toast', `整理完成：共处理 ${totalSucceeded} 项，随时可一键还原`)
+      const suffix = lastCompletionReceipt.value?.gitCleaned ? '，并已自动清理 Git 仓库中的本次方案/清单' : '，随时可一键还原'
+      emit('toast', `整理完成：共处理 ${totalSucceeded} 项${suffix}`)
     }
   } catch (e) {
     errors.value = [...errors.value, e.message]
@@ -768,12 +920,6 @@ async function rollbackUndoRun(id) {
   }
 }
 
-function formatTimeShort(ts) {
-  if (!ts) return '--'
-  const d = new Date(ts * 1000)
-  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-}
-
 function openAiTools() {
   openExternalPlanModal()
 }
@@ -793,7 +939,6 @@ function onKeydown(e) {
   if (e.key === 'Escape') {
     if (pwdModalItem.value) { e.stopImmediatePropagation(); pwdModalItem.value = null; return }
     if (externalPlanModalOpen.value) { e.stopImmediatePropagation(); externalPlanModalOpen.value = false; return }
-    if (undoModalOpen.value) { e.stopImmediatePropagation(); undoModalOpen.value = false; return }
     if (confirmExecOpen.value) { e.stopImmediatePropagation(); confirmExecOpen.value = false; return }
     if (toolsMenuOpen.value) { toolsMenuOpen.value = false }
   }
@@ -809,6 +954,7 @@ function unbindWorkbenchListeners() {
 }
 onMounted(() => {
   loadSnapshotIfEmpty()
+  if (props.gitPlanCfg?.repo) loadGitPlanList(true)
   bindWorkbenchListeners()
 })
 onActivated(bindWorkbenchListeners)
@@ -918,15 +1064,27 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
             </button>
           </div>
 
-          <!-- Always-Visible Undo History Button -->
-          <button
-            type="button"
-            class="h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            @click="undoModalOpen = true"
-          >
-            <span>撤回记录</span>
-            <span v-if="undoRuns.length" class="px-1.5 py-0.5 rounded-full bg-subtle font-mono num-tabular text-[11px] text-ink-secondary">{{ undoRuns.length }}</span>
-          </button>
+          <!-- Always-Visible Git Plan Controls (replaces Undo History slot) -->
+          <div class="inline-flex items-center rounded-lg border border-subtle bg-surface overflow-hidden divide-x divide-[var(--border-subtle)]">
+            <button
+              type="button"
+              class="h-9 px-3 hover:bg-subtle/70 text-xs font-medium text-ink-secondary hover:text-ink inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              @click="openExternalPlanModal"
+            >
+              <PluginIcon icon="sparkles" class="w-3.5 h-3.5 text-accent" />
+              <span>Git 方案</span>
+              <span v-if="gitPlanFiles.length" class="px-1.5 py-0.5 rounded-full bg-accent/15 font-mono num-tabular text-[11px] text-accent font-semibold">{{ gitPlanFiles.length }}</span>
+            </button>
+            <button
+              type="button"
+              :disabled="gitLoading || gitPulling"
+              class="h-9 px-3 hover:bg-accent/10 text-xs font-semibold text-accent inline-flex items-center gap-1 whitespace-nowrap transition-colors disabled:opacity-50"
+              @click="quickPullGitPlan"
+            >
+              <PluginIcon icon="import" class="w-3.5 h-3.5" />
+              <span>{{ gitPulling ? '拉取中...' : gitLoading ? '刷新中...' : '拉取方案' }}</span>
+            </button>
+          </div>
 
           <!-- Advanced / Expert Tools Menu -->
           <div ref="toolsWrapRef" class="relative">
@@ -944,13 +1102,6 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
               class="loom-overlay absolute right-0 mt-1.5 w-48 rounded-lg bg-surface border border-subtle py-1 z-30 text-xs"
             >
               <button
-                type="button"
-                class="w-full px-3 py-2 text-left text-ink-secondary hover:bg-subtle hover:text-ink"
-                @click="openExternalPlanModal"
-              >
-                外部 AI / Git 方案…
-              </button>
-              <button
                 v-if="items.length"
                 type="button"
                 :disabled="recomputing"
@@ -966,6 +1117,14 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
                 @click="toolsMenuOpen = false; resetPlan()"
               >
                 重置手工微调
+              </button>
+              <button
+                v-if="rollbackPlan"
+                type="button"
+                class="w-full px-3 py-2 text-left text-ink-secondary hover:bg-subtle hover:text-ink"
+                @click="toolsMenuOpen = false; downloadRollbackPlan()"
+              >
+                导出本次撤回备份文件
               </button>
               <button
                 type="button"
@@ -1158,6 +1317,15 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
       </div>
       <div class="flex items-center justify-center gap-2.5 flex-wrap pt-1">
         <button
+          v-if="lastCompletionReceipt.usedGitPaths?.length"
+          type="button"
+          :disabled="gitClearingAll"
+          class="h-9 px-4 rounded-lg border border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs font-semibold disabled:opacity-50"
+          @click="cleanUsedGitFiles(lastCompletionReceipt.usedGitPaths).then((r) => emit('toast', `已清理仓库中本次使用的 ${r.deleted || 0} 个文件`))"
+        >
+          {{ gitClearingAll ? '清理中...' : '清理仓库中的本次方案/清单' }}
+        </button>
+        <button
           v-if="lastCompletionReceipt.undoRunId"
           type="button"
           :disabled="!!undoBusyId"
@@ -1230,6 +1398,15 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
           @click="scanCid = defaultScanCid; scanName = defaultScanName || '解压输出'; rootScanWarn = false"
         >
           选中「{{ defaultScanName || '解压输出' }}」
+        </button>
+        <button
+          type="button"
+          :disabled="gitLoading || gitPulling"
+          class="h-10 px-4 rounded-lg border border-accent/30 bg-accent/10 hover:bg-accent hover:text-accent-fg text-accent text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+          @click="quickPullGitPlan"
+        >
+          <PluginIcon icon="import" class="w-3.5 h-3.5" />
+          <span>{{ gitPulling ? '拉取中...' : '从 Git 拉取 AI 方案' }}</span>
         </button>
       </div>
     </div>
@@ -1426,17 +1603,19 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
         </div>
 
         <div class="p-5 space-y-5 overflow-y-auto loom-scroll flex-1 text-xs">
-          <!-- Git Repository Config Header -->
+          <!-- Git Repository Config & Cleanup Header -->
           <div class="space-y-2.5">
-            <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
               <div class="font-semibold text-ink">Git 协作仓库</div>
-              <button
-                type="button"
-                class="text-accent hover:underline font-medium"
-                @click="gitConfigExpanded = !gitConfigExpanded"
-              >
-                {{ gitConfigExpanded ? '收起仓库配置' : (gitPlanCfg.repo ? `${gitPlanCfg.repo} (${gitPlanCfg.branch || 'main'}) · 修改配置` : '配置仓库') }}
-              </button>
+              <div class="flex items-center gap-3">
+                <button
+                  type="button"
+                  class="text-accent hover:underline font-medium"
+                  @click="gitConfigExpanded = !gitConfigExpanded"
+                >
+                  {{ gitConfigExpanded ? '收起仓库配置' : (gitPlanCfg.repo ? `${gitPlanCfg.repo} (${gitPlanCfg.branch || 'main'}) · 修改配置` : '配置仓库') }}
+                </button>
+              </div>
             </div>
             <div v-if="gitConfigExpanded" class="rounded-lg border border-subtle bg-subtle/25 p-3 space-y-2">
               <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
@@ -1446,9 +1625,46 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
                 <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录 (plans)" class="sm:col-span-3 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
               </div>
               <div class="flex flex-col sm:flex-row gap-2">
-                <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空不变；一键推送需读写权限）' : 'GitHub Token（一键推送需 Contents 读写权限）'" class="flex-1 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
-                <button type="button" :disabled="gitLoading" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg font-semibold disabled:opacity-50" @click="saveGitPlanCfg">
+                <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空不变；一键推送/清理需读写权限）' : 'GitHub Token（一键推送/清理需 Contents 读写权限）'" class="flex-1 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
+                <button type="button" :disabled="gitLoading" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg font-semibold disabled:opacity-50" @click="saveGitPlanCfg(false)">
                   {{ gitLoading ? '刷新中...' : '保存并刷新' }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Auto-clean Switch + One-Click Wipe Bar -->
+            <div class="rounded-lg border border-subtle bg-subtle/35 px-3 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+              <label class="inline-flex items-center gap-2 cursor-pointer text-ink-secondary">
+                <ToggleSwitch :model-value="!!gitPlanCfg.auto_clean_after_exec" @update:model-value="onToggleAutoCleanGit" />
+                <span>执行完成后自动清理本次使用的仓库方案与目录树</span>
+              </label>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <template v-if="confirmClearGit">
+                  <span class="text-rose-600 dark:text-rose-400 font-medium">确认清空？</span>
+                  <button
+                    type="button"
+                    :disabled="gitClearingAll"
+                    class="h-7 px-2.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-semibold disabled:opacity-50"
+                    @click="clearAllGitFiles"
+                  >
+                    {{ gitClearingAll ? '清空中...' : '确认清空' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="h-7 px-2 rounded-md border border-subtle bg-surface text-ink-secondary"
+                    @click="confirmClearGit = false"
+                  >
+                    取消
+                  </button>
+                </template>
+                <button
+                  v-else
+                  type="button"
+                  :disabled="gitClearingAll || (!gitPlanFiles.length && !gitTreeFiles.length)"
+                  class="h-7 px-2.5 rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-600 hover:text-white font-semibold transition-colors disabled:opacity-40"
+                  @click="confirmClearGit = true"
+                >
+                  一键清空 trees/ &amp; plans/ ({{ gitTreeFiles.length + gitPlanFiles.length }})
                 </button>
               </div>
             </div>
@@ -1522,15 +1738,36 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
                 {{ gitPushResult.ai_prompt }}
               </div>
             </div>
+
+            <!-- Uploaded Trees List in Repo -->
+            <div v-if="gitTreeFiles.length" class="space-y-1.5 pt-1">
+              <div class="text-[11px] font-medium text-ink-muted">仓库 {{ gitPlanCfg.trees_dir || 'trees' }}/ 已有目录清单（{{ gitTreeFiles.length }}）</div>
+              <div class="divide-y divide-[var(--border-subtle)] rounded-lg border border-subtle overflow-hidden">
+                <div v-for="t in gitTreeFiles" :key="t.path" class="flex items-center justify-between gap-2 px-3 py-2 bg-surface hover:bg-subtle/40">
+                  <div class="min-w-0 flex items-center gap-2">
+                    <span class="font-mono text-ink truncate">{{ t.name }}</span>
+                    <span class="text-[11px] text-ink-muted shrink-0">{{ formatFileSize(t.size) }}</span>
+                  </div>
+                  <button
+                    type="button"
+                    :disabled="gitDeletingPath === t.path || gitClearingAll"
+                    class="shrink-0 h-7 px-2.5 rounded-md border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 font-medium disabled:opacity-50"
+                    @click="deleteGitFile(t.path)"
+                  >
+                    {{ gitDeletingPath === t.path ? '删除中...' : '删除' }}
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- Step 2: Pull AI Plan from Repo (or Local Import) -->
           <div class="space-y-3 pt-4 border-t border-subtle">
             <div class="flex items-center justify-between gap-2 flex-wrap">
-              <div class="font-semibold text-ink">第 2 步：从仓库一键拉取 AI 生成的方案</div>
+              <div class="font-semibold text-ink">第 2 步：从仓库 {{ gitPlanCfg.plans_dir || 'plans' }}/ 一键拉取 AI 方案</div>
               <div class="flex items-center gap-2">
-                <button type="button" :disabled="gitLoading" class="h-7 px-2.5 rounded-md border border-subtle bg-surface hover:border-strong text-ink-secondary font-medium" @click="loadGitPlanList">
-                  {{ gitLoading ? '刷新中...' : '刷新列表' }}
+                <button type="button" :disabled="gitLoading" class="h-7 px-3 rounded-md bg-accent/10 border border-accent/30 text-accent hover:bg-accent hover:text-accent-fg font-semibold transition-colors disabled:opacity-50" @click="loadGitPlanList(false)">
+                  {{ gitLoading ? '刷新中...' : '刷新并检查方案' }}
                 </button>
                 <label class="h-7 px-2.5 rounded-md border border-subtle bg-surface hover:border-strong text-ink-secondary font-medium inline-flex items-center cursor-pointer">
                   导入本地文件
@@ -1544,15 +1781,34 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
             </div>
 
             <div v-if="gitLoading" class="py-8 text-center text-ink-muted">正在读取方案列表...</div>
-            <div v-else-if="!gitPlanFiles.length" class="py-8 text-center text-ink-muted rounded-lg border border-dashed border-subtle">
-              暂无可用的整理方案文件
+            <div v-else-if="!gitPlanFiles.length" class="py-7 px-4 text-center text-ink-muted rounded-lg border border-dashed border-subtle space-y-1">
+              <div class="font-medium text-ink-secondary">仓库 {{ gitPlanCfg.plans_dir || 'plans' }}/ 下暂无整理方案</div>
+              <div>先点上方「一键推送清单到仓库」并交给 AI 生成方案，写回仓库后点「刷新并检查方案」即可一键拉取预览。</div>
             </div>
             <div v-else class="divide-y divide-[var(--border-subtle)] rounded-lg border border-subtle overflow-hidden">
-              <div v-for="f in gitPlanFiles" :key="f.path" class="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-surface hover:bg-subtle/40">
-                <span class="font-mono text-ink truncate">{{ f.name }}</span>
-                <button type="button" :disabled="gitPulling" class="shrink-0 h-7 px-3 rounded-md bg-accent hover:bg-accent-hover text-accent-fg font-semibold disabled:opacity-50" @click="pullGitPlan(f.path)">
-                  {{ gitPulling ? '拉取中...' : '拉取预览' }}
-                </button>
+              <div v-for="f in gitPlanFiles" :key="f.path" class="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-surface hover:bg-subtle/40">
+                <div class="min-w-0 flex items-center gap-2">
+                  <span class="font-mono text-ink truncate">{{ f.name }}</span>
+                  <span class="text-[11px] text-ink-muted shrink-0">{{ formatFileSize(f.size) }}</span>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    :disabled="gitPulling || gitDeletingPath === f.path"
+                    class="h-7 px-3 rounded-md bg-accent hover:bg-accent-hover text-accent-fg font-semibold disabled:opacity-50"
+                    @click="pullGitPlan(f.path)"
+                  >
+                    {{ gitPulling ? '拉取中...' : '拉取预览' }}
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="gitDeletingPath === f.path || gitClearingAll"
+                    class="h-7 px-2.5 rounded-md border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 font-medium disabled:opacity-50"
+                    @click="deleteGitFile(f.path)"
+                  >
+                    {{ gitDeletingPath === f.path ? '删...' : '删除' }}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1599,63 +1855,6 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
           <button type="button" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold transition-colors" @click="triggerCloudExtract(pwdModalItem, pwdModalInput)">
             重试解压
           </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Undo History Modal -->
-    <div
-      v-if="undoModalOpen"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="undo-modal-title"
-      class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-0 sm:p-6"
-      @click.self="undoModalOpen = false"
-    >
-      <div class="loom-overlay w-full sm:max-w-2xl max-h-[85vh] sm:max-h-[78vh] bg-surface rounded-t-xl sm:rounded-xl border border-subtle overflow-hidden flex flex-col">
-        <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between gap-3 shrink-0">
-          <div>
-            <h3 id="undo-modal-title" class="font-semibold text-base text-ink">整理撤回记录（近 10 次）</h3>
-            <p class="text-xs text-ink-muted mt-0.5">每次整理的移动和改名都会记录在这里，点一下就能原样恢复</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button
-              v-if="rollbackPlan"
-              type="button"
-              class="h-7 px-2.5 rounded-md border border-subtle bg-surface text-xs text-ink-secondary hover:text-ink"
-              @click="downloadRollbackPlan"
-            >
-              导出备份文件
-            </button>
-            <button type="button" aria-label="关闭撤回记录弹窗" class="w-7 h-7 rounded-md border border-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="undoModalOpen = false">
-              <PluginIcon icon="x" class="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-        <div class="p-5 overflow-y-auto loom-scroll flex-1 min-h-[220px]">
-          <div v-if="!undoRuns.length" class="py-12 text-center text-xs text-ink-muted rounded-lg border border-dashed border-subtle">
-            暂无可撤回的整理记录
-          </div>
-          <div v-else class="divide-y divide-[var(--border-subtle)] rounded-lg border border-subtle overflow-hidden">
-            <div v-for="u in undoRuns" :key="u.id" class="flex items-center justify-between gap-4 p-3.5 bg-surface hover:bg-subtle/40 transition-colors">
-              <div class="min-w-0 space-y-0.5">
-                <div class="text-sm font-medium text-ink truncate">{{ u.summary }}</div>
-                <div class="text-xs text-ink-muted font-mono num-tabular">{{ formatTimeShort(u.created_at) }} · 共 {{ u.count }} 项</div>
-              </div>
-              <button
-                v-if="!u.rolled_back"
-                type="button"
-                :disabled="!!undoBusyId"
-                class="shrink-0 h-8 px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
-                @click="rollbackUndoRun(u.id)"
-              >
-                {{ undoBusyId === u.id ? '还原中...' : '一键还原' }}
-              </button>
-              <span v-else class="shrink-0 px-2.5 py-0.5 rounded-full text-xs bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium">
-                已还原
-              </span>
-            </div>
-          </div>
         </div>
       </div>
     </div>

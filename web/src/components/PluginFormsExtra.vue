@@ -108,6 +108,11 @@ const tokens = ref([])
 const newTokenName = ref('')
 const createdPlainToken = ref('')
 
+// 11. Undo History
+const undoRuns = ref([])
+const undoLoading = ref(false)
+const undoBusyId = ref('')
+
 function syncFromRules() {
   const r = props.rules
   if (!r) return
@@ -166,6 +171,14 @@ async function loadPluginData(id) {
     } else if (id === 'api') {
       const res = await api('/api/v1/settings/tokens')
       if (seq === loadSeq) tokens.value = res.items || []
+    } else if (id === 'undo_history') {
+      undoLoading.value = true
+      try {
+        const res = await api('/api/v1/workbench/undo-runs')
+        if (seq === loadSeq) undoRuns.value = res.items || []
+      } finally {
+        if (seq === loadSeq) undoLoading.value = false
+      }
     }
   } catch (e) {
     emit('toast', e.message)
@@ -359,6 +372,27 @@ async function deleteToken(id) {
     emit('saved')
     emit('toast', '令牌已吊销')
   } catch (e) { emit('toast', e.message) }
+}
+
+function formatTimeShort(ts) {
+  if (!ts) return '--'
+  const d = new Date(ts * 1000)
+  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+async function rollbackUndoRun(id) {
+  if (!id || undoBusyId.value) return
+  undoBusyId.value = id
+  try {
+    const res = await api(`/api/v1/workbench/undo-runs/${id}/rollback`, { method: 'POST', timeoutMs: 120000 })
+    emit('toast', `已还原 ${res.restored || 0} 项${res.failed ? `，失败 ${res.failed} 项` : ''}`)
+    await loadPluginData('undo_history')
+    emit('saved')
+  } catch (e) {
+    emit('toast', e.message)
+  } finally {
+    undoBusyId.value = ''
+  }
 }
 
 async function copyVal(text, label = '已复制') {
@@ -653,11 +687,49 @@ defineExpose({ save, saving })
       </div>
     </div>
     <div>
-      <label class="block text-xs font-semibold text-ink-secondary mb-1">GitHub Token（一键上传目录树需开启 Contents: Read and write 权限）</label>
-      <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已加密保存 Token（留空不变；如需一键上传目录树请确保具备读写权限）' : '填写具备 Contents 读写权限的 GitHub Token（仅拉取公开库可留空）'" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      <label class="block text-xs font-semibold text-ink-secondary mb-1">GitHub Token（一键上传目录树与清理仓库需开启 Contents: Read and write 权限）</label>
+      <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已加密保存 Token（留空不变；如需一键上传/清理请确保具备读写权限）' : '填写具备 Contents 读写权限的 GitHub Token（私有库必填）'" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
+    <label class="flex items-center gap-2.5 text-sm text-ink-secondary cursor-pointer">
+      <ToggleSwitch v-model="gitPlanCfg.auto_clean_after_exec" />
+      <span>整理执行完成后自动清理仓库中本次用到的方案（<code>plans/</code>）与目录树（<code>trees/</code>）</span>
+    </label>
     <div class="flex items-center gap-2 flex-wrap">
-      <button class="h-10 px-4 rounded-xl border border-accent/30 text-accent hover:bg-accent/10 text-sm font-semibold" @click="emit('jump-workbench')">前往整理中心使用 AI / Git 方案</button>
+      <button class="h-10 px-4 rounded-xl border border-accent/30 text-accent hover:bg-accent/10 text-sm font-semibold" @click="emit('jump-workbench')">前往整理中心使用 Git 方案</button>
+    </div>
+  </div>
+
+  <!-- 7.5 Undo History -->
+  <div v-else-if="pluginId === 'undo_history'" class="space-y-4">
+    <div class="flex items-center justify-between gap-3 flex-wrap">
+      <p class="text-sm text-ink-secondary">每次整理工作台的移动与改名批次都会记录在这里（保留近 10 次），随时可一键原样还原。</p>
+      <button type="button" :disabled="undoLoading" class="shrink-0 h-9 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary hover:text-ink disabled:opacity-50" @click="loadPluginData('undo_history')">
+        {{ undoLoading ? '刷新中...' : '刷新记录' }}
+      </button>
+    </div>
+    <div v-if="undoLoading && !undoRuns.length" class="py-10 text-center text-xs text-ink-muted">正在加载撤回记录...</div>
+    <div v-else-if="!undoRuns.length" class="py-12 text-center text-xs text-ink-muted rounded-xl border border-dashed border-subtle">
+      暂无可撤回的整理记录
+    </div>
+    <div v-else class="divide-y divide-[var(--border-subtle)] rounded-xl border border-subtle overflow-hidden">
+      <div v-for="u in undoRuns" :key="u.id" class="flex items-center justify-between gap-4 p-4 bg-surface hover:bg-subtle/40 transition-colors">
+        <div class="min-w-0 space-y-1">
+          <div class="text-sm font-semibold text-ink truncate">{{ u.summary }}</div>
+          <div class="text-xs text-ink-muted font-mono num-tabular">{{ formatTimeShort(u.created_at) }} · 共 {{ u.count }} 项</div>
+        </div>
+        <button
+          v-if="!u.rolled_back"
+          type="button"
+          :disabled="!!undoBusyId"
+          class="shrink-0 h-9 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+          @click="rollbackUndoRun(u.id)"
+        >
+          {{ undoBusyId === u.id ? '还原中...' : '一键还原' }}
+        </button>
+        <span v-else class="shrink-0 px-3 py-1 rounded-full text-xs bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium">
+          已还原
+        </span>
+      </div>
     </div>
   </div>
 

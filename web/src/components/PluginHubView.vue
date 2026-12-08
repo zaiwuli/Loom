@@ -342,7 +342,7 @@ function handleSaveActive() {
   else if (id === 'storage') pathCenterRef.value?.save?.()
   else if (id === 'categories' || id === 'naming' || id === 'regex_rules') emit('save-rules', id)
   else if (getPluginComponent(id)) customPluginRef.value?.save?.()
-  else if (id !== 'api') extraFormRef.value?.save?.()
+  else if (id !== 'api' && id !== 'undo_history') extraFormRef.value?.save?.()
 }
 
 const activeSaving = computed(() => {
@@ -548,7 +548,7 @@ defineExpose({ refreshPathCenter })
           <span>返回插件中心</span>
         </button>
         <button
-          v-if="effectivePlugin.id !== 'api'"
+          v-if="effectivePlugin.id !== 'api' && effectivePlugin.id !== 'undo_history'"
           type="button"
           :disabled="activeSaving"
           class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold whitespace-nowrap transition disabled:opacity-50"

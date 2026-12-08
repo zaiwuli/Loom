@@ -28,6 +28,7 @@ func Catalog() []PluginMeta {
 		{ID: "schedules", Category: "archive", Name: "定时自动归档", Desc: "可视化定时计划扫描与自动安全执行", Icon: "clock", Color: "teal", Core: false, Ready: true},
 		{ID: "folding", Category: "archive", Name: "日期目录自动折叠", Desc: "定期将解压输出的旧日期壳折叠进历史归档", Icon: "archive", Color: "amber", Core: false, Ready: true},
 		{ID: "ai", Category: "archive", Name: "AI 辅助整理", Desc: "提示词采样与 JSON 方案批量导入", Icon: "sparkles", Color: "pink", Core: false, Ready: true},
+		{ID: "undo_history", Category: "archive", Name: "整理撤回记录", Desc: "查看近期整理与改名批次，支持一键原样还原", Icon: "undo", Color: "amber", Core: false, Ready: true},
 		{ID: "telegram", Category: "notify", Name: "Telegram 机器人通知", Desc: "任务完成与异常推送及机器人交互", Icon: "send", Color: "sky", Core: false, Ready: true},
 		{ID: "webhook", Category: "notify", Name: "Webhook 通用回调", Desc: "Bark / 企微 / 自定义 HTTP 通知", Icon: "webhook", Color: "slate", Core: false, Ready: true},
 		{ID: "api", Category: "notify", Name: "API 令牌与外部接入", Desc: "管理外部脚本与快捷指令访问令牌", Icon: "lock", Color: "steel", Core: false, Ready: true},

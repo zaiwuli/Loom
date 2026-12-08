@@ -294,6 +294,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/plans/git-list", s.handleGitPlanList)
 	s.mux.HandleFunc("POST /api/v1/plans/git-pull", s.handleGitPlanPull)
 	s.mux.HandleFunc("POST /api/v1/plans/git-push-tree", s.handleGitPushTree)
+	s.mux.HandleFunc("POST /api/v1/plans/git-delete", s.handleGitDelete)
 	s.mux.HandleFunc("POST /api/v1/tasks/torrent", s.handleParseTorrent)
 	s.mux.HandleFunc("POST /api/v1/tasks/retry-failed", s.handleRetryFailedTasks)
 	s.mux.HandleFunc("POST /api/v1/tasks/clear", s.handleClearTasks)
@@ -453,6 +454,22 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 		statuses["bark_trigger"] = map[string]string{"state": "active", "label": fmt.Sprintf("已启用 · %ds窗口", barkCfg.WindowSec)}
 	} else {
 		statuses["bark_trigger"] = map[string]string{"state": "off", "label": "未启用"}
+	}
+
+	var undoRuns []UndoRunRecord
+	_, _ = s.store.GetJSON(ctx, "workbench_undo_runs", &undoRuns)
+	availUndo := 0
+	for _, u := range undoRuns {
+		if !u.RolledBack {
+			availUndo++
+		}
+	}
+	if availUndo > 0 {
+		statuses["undo_history"] = map[string]string{"state": "active", "label": fmt.Sprintf("可还原 %d 次", availUndo)}
+	} else if len(undoRuns) > 0 {
+		statuses["undo_history"] = map[string]string{"state": "idle", "label": fmt.Sprintf("共 %d 条记录", len(undoRuns))}
+	} else {
+		statuses["undo_history"] = map[string]string{"state": "off", "label": "暂无记录"}
 	}
 
 	for k, v := range s.pluginMgr.Statuses(ctx, s) {

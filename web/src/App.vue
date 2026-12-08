@@ -72,6 +72,7 @@ const gitPlanCfg = ref({
   branch: 'main',
   plans_dir: 'plans',
   trees_dir: 'trees',
+  auto_clean_after_exec: false,
   token: '',
   has_token: false
 })

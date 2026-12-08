@@ -21,13 +21,14 @@ import (
 )
 
 type GitPlanConfig struct {
-	Repo        string `json:"repo"`      // e.g. zaiwuli/loom-plans
-	Branch      string `json:"branch"`    // default main
-	PlansDir    string `json:"plans_dir"` // default plans
-	TreesDir    string `json:"trees_dir"` // default trees
-	Token       string `json:"token,omitempty"`
-	TokenSealed string `json:"token_sealed,omitempty"`
-	HasToken    bool   `json:"has_token"`
+	Repo               string `json:"repo"`      // e.g. zaiwuli/loom-plans
+	Branch             string `json:"branch"`    // default main
+	PlansDir           string `json:"plans_dir"` // default plans
+	TreesDir           string `json:"trees_dir"` // default trees
+	AutoCleanAfterExec bool   `json:"auto_clean_after_exec"`
+	Token              string `json:"token,omitempty"`
+	TokenSealed        string `json:"token_sealed,omitempty"`
+	HasToken           bool   `json:"has_token"`
 }
 
 func (s *Server) loadGitPlanConfig(ctx context.Context) (GitPlanConfig, string) {
@@ -76,6 +77,7 @@ func (s *Server) handlePutGitPlan(w http.ResponseWriter, r *http.Request) {
 	if td := strings.Trim(strings.TrimSpace(req.TreesDir), "/"); td != "" {
 		cur.TreesDir = td
 	}
+	cur.AutoCleanAfterExec = req.AutoCleanAfterExec
 	tokenToSave := oldToken
 	if t := strings.TrimSpace(req.Token); t != "" {
 		tokenToSave = t
@@ -611,42 +613,142 @@ func (s *Server) githubAPIRequest(ctx context.Context, apiURL, token, accept str
 	return body, nil
 }
 
+type githubContentEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	Type string `json:"type"`
+	SHA  string `json:"sha"`
+}
+
+func (s *Server) listGitHubDirEntries(ctx context.Context, repo, branch, dir, token string) ([]githubContentEntry, bool, error) {
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/contents/%s?ref=%s", repo, escapeGitHubPath(dir), url.QueryEscape(branch))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "Loom-NAS-Client/1.0")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	hc := &http.Client{Timeout: 25 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
+	if err != nil {
+		return nil, false, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, true, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, false, fmt.Errorf("GitHub API HTTP %d", resp.StatusCode)
+	}
+	var entries []githubContentEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, false, fmt.Errorf("解析 Git 仓库目录失败")
+	}
+	return entries, false, nil
+}
+
+func isPlanFileName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasSuffix(lower, ".loom.plan") || strings.HasSuffix(lower, ".json")
+}
+
+func isTreeFileName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasSuffix(lower, ".loom.tree") || strings.HasSuffix(lower, ".json") || strings.HasSuffix(lower, ".txt")
+}
+
+func isDeletableGitPlanFile(relPath, plansDir, treesDir string) bool {
+	clean, err := plan.SanitizeRelPath(relPath)
+	if err != nil || clean == "" {
+		return false
+	}
+	pDir := strings.Trim(strings.TrimSpace(plansDir), "/")
+	tDir := strings.Trim(strings.TrimSpace(treesDir), "/")
+	base := path.Base(clean)
+	if base == "" || strings.HasPrefix(base, ".") {
+		return false
+	}
+	if pDir != "" && strings.HasPrefix(clean, pDir+"/") {
+		return isPlanFileName(base)
+	}
+	if tDir != "" && strings.HasPrefix(clean, tDir+"/") {
+		return isTreeFileName(base)
+	}
+	return false
+}
+
 func (s *Server) handleGitPlanList(w http.ResponseWriter, r *http.Request) {
 	cfg, token := s.loadGitPlanConfig(r.Context())
 	if cfg.Repo == "" || !strings.Contains(cfg.Repo, "/") {
 		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 Git 方案仓库（如 zaiwuli/loom-plans）"})
 		return
 	}
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/contents/%s?ref=%s", cfg.Repo, escapeGitHubPath(cfg.PlansDir), url.QueryEscape(cfg.Branch))
-	raw, err := s.githubAPIRequest(r.Context(), apiURL, token, "application/vnd.github+json")
+	planEntries, plansMissing, err := s.listGitHubDirEntries(r.Context(), cfg.Repo, cfg.Branch, cfg.PlansDir, token)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "读取 Git 仓库方案列表失败：" + err.Error()})
 		return
 	}
-	var entries []struct {
-		Name string `json:"name"`
-		Path string `json:"path"`
-		Size int64  `json:"size"`
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(raw, &entries); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "解析 Git 仓库目录失败"})
+	treeEntries, treesMissing, treeErr := s.listGitHubDirEntries(r.Context(), cfg.Repo, cfg.Branch, cfg.TreesDir, token)
+	if treeErr != nil && !plansMissing {
+		// Non-fatal for plans list, but log warning.
+		s.store.AppendLog(r.Context(), "workbench", "warn", fmt.Sprintf("读取 Git 仓库目录树列表失败（%s）：%v", cfg.TreesDir, treeErr))
+	} else if treeErr != nil && plansMissing {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "读取 Git 仓库目录失败：" + treeErr.Error()})
 		return
 	}
-	files := make([]map[string]any, 0, len(entries))
-	for _, e := range entries {
-		if e.Type != "file" {
+	if plansMissing && treesMissing {
+		// Repo or branch may be inaccessible (e.g. private repo without token)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"repo":      cfg.Repo,
+			"branch":    cfg.Branch,
+			"plans_dir": cfg.PlansDir,
+			"trees_dir": cfg.TreesDir,
+			"files":     []map[string]any{},
+			"trees":     []map[string]any{},
+		})
+		return
+	}
+
+	files := make([]map[string]any, 0, len(planEntries))
+	for _, e := range planEntries {
+		if e.Type != "file" || !isPlanFileName(e.Name) {
 			continue
 		}
-		lower := strings.ToLower(e.Name)
-		if strings.HasSuffix(lower, ".loom.plan") || strings.HasSuffix(lower, ".json") {
-			files = append(files, map[string]any{"name": e.Name, "path": e.Path, "size": e.Size})
-		}
+		files = append(files, map[string]any{"name": e.Name, "path": e.Path, "size": e.Size})
 	}
 	sort.Slice(files, func(i, j int) bool {
 		return files[i]["name"].(string) > files[j]["name"].(string)
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "repo": cfg.Repo, "branch": cfg.Branch, "files": files})
+
+	trees := make([]map[string]any, 0, len(treeEntries))
+	for _, e := range treeEntries {
+		if e.Type != "file" || !isTreeFileName(e.Name) {
+			continue
+		}
+		trees = append(trees, map[string]any{"name": e.Name, "path": e.Path, "size": e.Size})
+	}
+	sort.Slice(trees, func(i, j int) bool {
+		return trees[i]["name"].(string) > trees[j]["name"].(string)
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"repo":      cfg.Repo,
+		"branch":    cfg.Branch,
+		"plans_dir": cfg.PlansDir,
+		"trees_dir": cfg.TreesDir,
+		"files":     files,
+		"trees":     trees,
+	})
 }
 
 func (s *Server) handleGitPlanPull(w http.ResponseWriter, r *http.Request) {
@@ -1012,5 +1114,176 @@ func (s *Server) handleGitPushTree(w http.ResponseWriter, r *http.Request) {
 		"truncate_reason": truncReason,
 		"html_url":        htmlURL,
 		"ai_prompt":       aiPrompt,
+	})
+}
+
+func (s *Server) githubAPIDeleteFile(ctx context.Context, repo, branch, relPath, sha, token, message string) (bool, error) {
+	if strings.TrimSpace(token) == "" {
+		return false, fmt.Errorf("删除 Git 仓库文件需要配置具备写入权限（Contents: Read and write）的 GitHub Token")
+	}
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/contents/%s", repo, escapeGitHubPath(relPath))
+	if strings.TrimSpace(sha) == "" {
+		getReq, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL+"?ref="+url.QueryEscape(branch), nil)
+		if err != nil {
+			return false, err
+		}
+		getReq.Header.Set("Accept", "application/vnd.github+json")
+		getReq.Header.Set("User-Agent", "Loom-NAS-Client/1.0")
+		getReq.Header.Set("Authorization", "Bearer "+token)
+		hc := &http.Client{Timeout: 25 * time.Second}
+		getResp, err := hc.Do(getReq)
+		if err != nil {
+			return false, err
+		}
+		getRaw, _ := io.ReadAll(io.LimitReader(getResp.Body, 2*1024*1024))
+		getResp.Body.Close()
+		if getResp.StatusCode == http.StatusNotFound {
+			return false, nil
+		}
+		if getResp.StatusCode != http.StatusOK {
+			if getResp.StatusCode == http.StatusUnauthorized || getResp.StatusCode == http.StatusForbidden {
+				return false, fmt.Errorf("GitHub 拒绝访问（HTTP %d），请确认 Token 具备该仓库 Contents 读写权限", getResp.StatusCode)
+			}
+			return false, fmt.Errorf("查询文件 SHA 失败（HTTP %d）", getResp.StatusCode)
+		}
+		var meta struct {
+			SHA string `json:"sha"`
+		}
+		if err := json.Unmarshal(getRaw, &meta); err != nil || meta.SHA == "" {
+			return false, fmt.Errorf("解析文件 SHA 失败")
+		}
+		sha = meta.SHA
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"message": message,
+		"sha":     sha,
+		"branch":  branch,
+	})
+	if err != nil {
+		return false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, apiURL, bytes.NewReader(payload))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Loom-NAS-Client/1.0")
+	req.Header.Set("Authorization", "Bearer "+token)
+	hc := &http.Client{Timeout: 30 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	if resp.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return false, fmt.Errorf("GitHub 拒绝删除（HTTP %d），请确认 Token 已开启该仓库的 Contents 读写权限", resp.StatusCode)
+		}
+		return false, fmt.Errorf("删除 Git 文件失败（HTTP %d）", resp.StatusCode)
+	}
+	return true, nil
+}
+
+func (s *Server) handleGitDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paths    []string `json:"paths"`
+		ClearAll bool     `json:"clear_all"`
+		Scope    string   `json:"scope"` // all | plans | trees
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	cfg, token := s.loadGitPlanConfig(r.Context())
+	if cfg.Repo == "" || !strings.Contains(cfg.Repo, "/") {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 Git 方案仓库（如 zaiwuli/loom-plans）"})
+		return
+	}
+	if token == "" {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "清理 Git 仓库文件需要配置具备写入权限（Contents: Read and write）的 GitHub Token"})
+		return
+	}
+
+	type targetFile struct {
+		path string
+		sha  string
+	}
+	seen := map[string]bool{}
+	targets := make([]targetFile, 0, len(req.Paths))
+
+	if req.ClearAll {
+		scope := strings.ToLower(strings.TrimSpace(req.Scope))
+		if scope == "" {
+			scope = "all"
+		}
+		if scope == "all" || scope == "plans" {
+			entries, _, err := s.listGitHubDirEntries(r.Context(), cfg.Repo, cfg.Branch, cfg.PlansDir, token)
+			if err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"error": "读取 plans 目录失败：" + err.Error()})
+				return
+			}
+			for _, e := range entries {
+				if e.Type == "file" && isDeletableGitPlanFile(e.Path, cfg.PlansDir, cfg.TreesDir) && !seen[e.Path] {
+					seen[e.Path] = true
+					targets = append(targets, targetFile{path: e.Path, sha: e.SHA})
+				}
+			}
+		}
+		if scope == "all" || scope == "trees" {
+			entries, _, err := s.listGitHubDirEntries(r.Context(), cfg.Repo, cfg.Branch, cfg.TreesDir, token)
+			if err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"error": "读取 trees 目录失败：" + err.Error()})
+				return
+			}
+			for _, e := range entries {
+				if e.Type == "file" && isDeletableGitPlanFile(e.Path, cfg.PlansDir, cfg.TreesDir) && !seen[e.Path] {
+					seen[e.Path] = true
+					targets = append(targets, targetFile{path: e.Path, sha: e.SHA})
+				}
+			}
+		}
+	} else {
+		for _, p := range req.Paths {
+			clean, err := plan.SanitizeRelPath(p)
+			if err != nil || !isDeletableGitPlanFile(clean, cfg.PlansDir, cfg.TreesDir) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("不允许删除该路径（仅支持清理 %s/ 和 %s/ 下的清单与方案文件）：%s", cfg.PlansDir, cfg.TreesDir, p)})
+				return
+			}
+			if !seen[clean] {
+				seen[clean] = true
+				targets = append(targets, targetFile{path: clean})
+			}
+		}
+	}
+
+	deletedPaths := make([]string, 0, len(targets))
+	errs := make([]string, 0)
+	for _, tf := range targets {
+		msg := fmt.Sprintf("chore(clean): remove %s", path.Base(tf.path))
+		removed, err := s.githubAPIDeleteFile(r.Context(), cfg.Repo, cfg.Branch, tf.path, tf.sha, token, msg)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", tf.path, err))
+			continue
+		}
+		if removed {
+			deletedPaths = append(deletedPaths, tf.path)
+		}
+	}
+
+	if len(deletedPaths) > 0 {
+		s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已清理 Git 仓库文件 %d 个（失败 %d 个）：%s", len(deletedPaths), len(errs), strings.Join(deletedPaths, ", ")))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            len(errs) == 0,
+		"deleted":       len(deletedPaths),
+		"failed":        len(errs),
+		"deleted_paths": deletedPaths,
+		"errors":        errs,
 	})
 }
