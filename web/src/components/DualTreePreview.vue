@@ -153,7 +153,8 @@ watch(trashCount, (n) => { if (quickFilter.value === 'trash' && n === 0) quickFi
 
 defineExpose({
   collisionCount: computed(() => collisionKeys.value.size),
-  unmatchedCount
+  unmatchedCount,
+  resolveConflictsAuto
 })
 
 const filteredEntries = computed(() => {
@@ -424,7 +425,41 @@ function cancelRename() {
   editingDraft.value = ''
 }
 
-const selectedItems = computed(() => props.items.filter((it) => it.selected && it.fid && !it.locked))
+const selectableFiltered = computed(() => filteredEntries.value.filter((e) => e.item.fid && !e.item.locked))
+const allFilteredSelected = computed(() => selectableFiltered.value.length > 0 && selectableFiltered.value.every((e) => e.item.selected))
+const selectedItems = computed(() => selectableFiltered.value.filter((e) => e.item.selected).map((e) => e.item))
+
+function toggleSelectFiltered(e) {
+  const checked = !!e.target.checked
+  for (const ent of selectableFiltered.value) {
+    ent.item.selected = checked
+  }
+}
+
+function resolveConflictsAuto() {
+  if (collisionKeys.value.size === 0) return
+  pushUndoSnapshot()
+  const used = new Set()
+  for (const it of props.items) {
+    if (!it.selected || it.action_type === 'trash') continue
+    const dir = targetDirOf(it).toLowerCase()
+    const baseName = (it.proposed_name || it.original_name || '').trim()
+    let candidate = baseName
+    let key = `${dir}::${candidate.toLowerCase()}`
+    if (used.has(key)) {
+      const dot = !it.is_dir ? baseName.lastIndexOf('.') : -1
+      const stem = dot > 0 ? baseName.slice(0, dot) : baseName
+      const ext = dot > 0 ? baseName.slice(dot) : ''
+      let seq = 2
+      while (used.has(`${dir}::${`${stem}_${seq}${ext}`.toLowerCase()}`)) seq++
+      candidate = `${stem}_${seq}${ext}`
+      it.proposed_name = candidate
+      it._manual = true
+      key = `${dir}::${candidate.toLowerCase()}`
+    }
+    used.add(key)
+  }
+}
 
 function applyBatchDir() {
   const dir = batchDirInput.value.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').trim()
@@ -527,7 +562,7 @@ function confirmReset() {
             :class="quickFilter === 'review' ? 'bg-amber-600 border-amber-600 text-white' : 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'"
             @click="quickFilter = 'review'"
           >
-            待复核 ({{ reviewCount }})
+            需确认 ({{ reviewCount }})
           </button>
           <button
             v-if="trashCount"
@@ -536,7 +571,7 @@ function confirmReset() {
             :class="quickFilter === 'trash' ? 'bg-red-600 border-red-600 text-white' : 'bg-red-500/10 border-red-500/25 text-red-700 dark:text-red-300'"
             @click="quickFilter = 'trash'"
           >
-            直删 ({{ trashCount }})
+            移入回收站 ({{ trashCount }})
           </button>
           <button
             v-if="manualCount"
@@ -575,20 +610,16 @@ function confirmReset() {
         >
           撤销 ({{ undoStack.length }})
         </button>
-        <button
-          type="button"
-          class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-accent whitespace-nowrap"
-          @click="emit('select-all', true)"
-        >
-          全选有效
-        </button>
-        <button
-          type="button"
-          class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-ink-secondary whitespace-nowrap"
-          @click="emit('select-all', false)"
-        >
-          清空勾选
-        </button>
+        <label class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-subtle bg-surface text-ink-secondary cursor-pointer select-none whitespace-nowrap">
+          <input
+            type="checkbox"
+            :checked="allFilteredSelected"
+            :disabled="!selectableFiltered.length"
+            class="w-3.5 h-3.5"
+            @change="toggleSelectFiltered"
+          />
+          <span>全选当前</span>
+        </label>
         <button
           type="button"
           class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-ink-secondary whitespace-nowrap"
@@ -615,20 +646,20 @@ function confirmReset() {
       <div class="flex items-center gap-1.5">
         <input
           v-model="batchYMInput"
-          placeholder="补年月 YYYY-MM"
+          placeholder="按年月归类 YYYY-MM"
           class="w-32 h-8 px-2.5 rounded-md font-mono border border-subtle bg-surface focus:outline-none focus:border-accent"
           @keyup.enter="applyBatchYM"
         />
         <button type="button" class="h-8 px-2.5 rounded-md border border-accent/35 bg-accent/10 text-accent font-semibold whitespace-nowrap" @click="applyBatchYM">
-          补年月
+          按年月
         </button>
       </div>
       <div class="flex items-center gap-1.5 ml-auto">
         <button type="button" class="h-8 px-2.5 rounded-md border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400 font-semibold whitespace-nowrap" @click="applyBatchAction('trash')">
-          批量标直删
+          标为清理
         </button>
         <button type="button" class="h-8 px-2.5 rounded-md border border-subtle bg-surface text-ink-secondary font-medium whitespace-nowrap" @click="applyBatchAction('move')">
-          恢复移动
+          保留不删
         </button>
       </div>
     </div>
@@ -655,9 +686,14 @@ function confirmReset() {
         <PluginIcon icon="alertTriangle" class="w-4 h-4 shrink-0" />
         <span>检测到 {{ collisionKeys.size }} 项目标路径重名冲突，请改名或移动目录后再执行。</span>
       </span>
-      <button type="button" class="shrink-0 h-7 px-2.5 rounded-md bg-red-600 text-white font-semibold whitespace-nowrap" @click="focusConflicts">
-        定位冲突项
-      </button>
+      <div class="flex items-center gap-2 shrink-0">
+        <button type="button" class="h-7 px-2.5 rounded-md border border-red-500/40 bg-surface text-red-700 dark:text-red-300 font-semibold whitespace-nowrap" @click="focusConflicts">
+          查看冲突
+        </button>
+        <button type="button" class="h-7 px-2.5 rounded-md bg-red-600 text-white font-semibold whitespace-nowrap" @click="resolveConflictsAuto">
+          一键加序号解决
+        </button>
+      </div>
     </div>
 
     <!-- Mobile Sticky Pane Switcher -->
@@ -694,7 +730,7 @@ function confirmReset() {
     </div>
 
     <!-- 50/50 OpenList Dual-Pane Browser -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:h-[calc(100dvh-15rem)] md:min-h-[440px]">
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:h-[64vh] md:min-h-[420px] md:max-h-[760px]">
       <!-- LEFT PANE: Read-Only Source Browser -->
       <div
         :class="mobilePane === 'source' ? 'flex' : 'hidden md:flex'"
@@ -732,30 +768,7 @@ function confirmReset() {
               </button>
             </template>
           </div>
-          <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle shrink-0">
-            <button
-              type="button"
-              title="列表视图"
-              aria-label="原目录列表视图"
-              class="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors"
-              :class="srcView === 'list' ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-muted hover:text-ink'"
-              @click="srcView = 'list'"
-            >
-              <PluginIcon icon="list" class="w-3.5 h-3.5" />
-              <span class="hidden sm:inline">列表</span>
-            </button>
-            <button
-              type="button"
-              title="图标视图"
-              aria-label="原目录图标视图"
-              class="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors"
-              :class="srcView === 'grid' ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-muted hover:text-ink'"
-              @click="srcView = 'grid'"
-            >
-              <PluginIcon icon="grid" class="w-3.5 h-3.5" />
-              <span class="hidden sm:inline">图标</span>
-            </button>
-          </div>
+
         </div>
 
         <!-- Left List View -->
@@ -821,9 +834,7 @@ function confirmReset() {
           >
             <div class="relative" :class="fileIconColor(e.item)">
               <PluginIcon :icon="fileIconName(e.item)" class="w-9 h-9" />
-              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-[10px] font-mono text-ink-muted">
-                {{ extOf(e.item.original_name, e.item.is_dir) }}
-              </span>
+
             </div>
             <span class="text-xs text-ink text-center line-clamp-2 break-all leading-snug" :title="e.item.original_name">
               {{ e.item.original_name }}
@@ -893,30 +904,7 @@ function confirmReset() {
             >
               粘贴到此 ({{ clipboardKeys.length }})
             </button>
-            <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle">
-              <button
-                type="button"
-                title="列表视图"
-                aria-label="目标预览列表视图"
-                class="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors"
-                :class="dstView === 'list' ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-muted hover:text-ink'"
-                @click="setDstView('list')"
-              >
-                <PluginIcon icon="list" class="w-3.5 h-3.5" />
-                <span class="hidden sm:inline">列表</span>
-              </button>
-              <button
-                type="button"
-                title="图标视图"
-                aria-label="目标预览图标视图"
-                class="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors"
-                :class="dstView === 'grid' ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-muted hover:text-ink'"
-                @click="setDstView('grid')"
-              >
-                <PluginIcon icon="grid" class="w-3.5 h-3.5" />
-                <span class="hidden sm:inline">图标</span>
-              </button>
-            </div>
+
           </div>
         </div>
 
@@ -1001,13 +989,13 @@ function confirmReset() {
                 </span>
                 <span v-if="e.item._manual" class="w-1.5 h-1.5 rounded-full bg-accent shrink-0" title="已微调" />
                 <span v-if="e.item.action_type === 'trash'" class="px-1.5 py-0.5 rounded bg-red-500/10 text-red-700 dark:text-red-300 text-[11px] font-semibold shrink-0">
-                  直删
+                  回收站
                 </span>
                 <span v-if="e.item.locked" class="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px] font-semibold shrink-0">
-                  活跃锁定
+                  使用中
                 </span>
                 <span v-if="e.item.atomic" class="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px] font-medium shrink-0">
-                  整目录
+                  整包保留
                 </span>
                 <button
                   v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode"
@@ -1016,7 +1004,7 @@ function confirmReset() {
                   class="shrink-0 px-1.5 py-0.5 rounded bg-accent/10 text-accent text-[11px] font-semibold whitespace-nowrap"
                   @click="emit('extract', e.item)"
                 >
-                  {{ extractingPickcode === e.item.pickcode ? '解压中' : '云解压' }}
+                  {{ extractingPickcode === e.item.pickcode ? '解压中' : '解压' }}
                 </button>
                 <button
                   v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode"
@@ -1025,7 +1013,7 @@ function confirmReset() {
                   class="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-semibold whitespace-nowrap"
                   @click="emit('local-extract', e.item)"
                 >
-                  本地 7z
+                  解压
                 </button>
               </div>
               <div
@@ -1052,7 +1040,7 @@ function confirmReset() {
                 </button>
                 <button
                   type="button"
-                  title="剪贴移动"
+                  title="移动到…"
                   aria-label="剪贴移动文件"
                   class="w-7 h-7 rounded-md flex items-center justify-center"
                   :class="clipboardSet.has(e.key) ? 'bg-accent text-accent-fg' : 'hover:bg-subtle text-ink-secondary hover:text-ink'"
@@ -1143,9 +1131,7 @@ function confirmReset() {
             </div>
             <div class="relative mt-2" :class="fileIconColor(e.item)">
               <PluginIcon :icon="fileIconName(e.item)" class="w-9 h-9" />
-              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-[10px] font-mono text-ink-muted">
-                {{ extOf(e.item.proposed_name, e.item.is_dir) }}
-              </span>
+
             </div>
             <input
               v-if="editingKey === e.key"
@@ -1167,7 +1153,7 @@ function confirmReset() {
               {{ e.item.proposed_name }}
             </span>
             <div class="flex items-center gap-1 flex-wrap justify-center">
-              <span v-if="e.item.atomic" class="text-[11px] text-amber-600 dark:text-amber-400">整目录</span>
+              <span v-if="e.item.atomic" class="text-[11px] text-amber-600 dark:text-amber-400">整包保留</span>
               <button
                 v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode"
                 type="button"
@@ -1175,7 +1161,7 @@ function confirmReset() {
                 class="px-1.5 py-0.5 rounded bg-accent/10 text-accent text-[11px] font-semibold"
                 @click.stop="emit('extract', e.item)"
               >
-                {{ extractingPickcode === e.item.pickcode ? '解压中' : '云解压' }}
+                {{ extractingPickcode === e.item.pickcode ? '解压中' : '解压' }}
               </button>
               <button
                 v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode"
@@ -1184,7 +1170,7 @@ function confirmReset() {
                 class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-semibold"
                 @click.stop="emit('local-extract', e.item)"
               >
-                本地 7z
+                解压
               </button>
               <span v-if="!e.item.fid" class="text-[11px] text-red-600 dark:text-red-400 font-medium">未匹配</span>
             </div>
