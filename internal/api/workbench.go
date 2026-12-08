@@ -370,34 +370,186 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 		return out, nil
 	}
 
-	topFiles, err := listDir(scanCID)
-	if err != nil {
-		return nil, err
+	s.mu.RLock()
+	offlineCID := strings.TrimSpace(s.p115.OfflineCID)
+	scanDepthCfg := s.p115.ScanDepth
+	s.mu.RUnlock()
+	maxDepth := scanDepthCfg
+	if maxDepth < 2 {
+		maxDepth = 4
+	}
+	if maxDepth > 6 {
+		maxDepth = 6
 	}
 
-	// Auto-drill into YYYY-MM-DD date folders (e.g. under 解压输出) so date shells themselves are never moved as media.
-	type scannedEntry struct {
-		file      p115.CloudFile
-		parentCID string
-		relPrefix string
+	outputRootCID := strings.TrimSpace(rulesCfg.DefaultOutputRootCID)
+	sysDrillCIDs := map[string]bool{}
+	for _, c := range []string{
+		strings.TrimSpace(unpackCfg.ExtractOutputCID),
+		offlineCID,
+		strings.TrimSpace(unpackCfg.OriginalArchiveCID),
+	} {
+		if c != "" && c != "0" {
+			sysDrillCIDs[c] = true
+		}
 	}
-	entries := make([]scannedEntry, 0, len(topFiles))
-	dateDrills := 0
-	for _, f := range topFiles {
-		if f.IsDir && f.FID != "" && reStrictDateDir.MatchString(f.Name) && dateDrills < 30 {
-			dateDrills++
-			if subFiles, serr := listDir(f.FID); serr == nil {
-				for _, sf := range subFiles {
-					entries = append(entries, scannedEntry{
-						file:      sf,
-						parentCID: f.FID,
-						relPrefix: f.Name,
-					})
+	sysDrillNames := map[string]bool{
+		"解压输出": true,
+		"离线下载": true,
+		"原压缩包归档": true,
+	}
+	archiveRootNames := map[string]bool{
+		"归档区": true,
+	}
+
+	// Smart recursive expansion:
+	// - Never emit system work-dir shells (归档区 / 解压输出 / 离线下载) as movable media items.
+	// - Auto-penetrate date shells (YYYY-MM-DD) and multi-level category/container folders until reaching leaf files or media bundles.
+	type scannedEntry struct {
+		file       p115.CloudFile
+		parentCID  string
+		relPrefix  string
+		subEntries []archive.BundleEntry
+	}
+	type dirTask struct {
+		cid       string
+		relPrefix string
+		depth     int
+	}
+
+	isOpticalDiscSub := func(files []p115.CloudFile) bool {
+		for _, sf := range files {
+			if !sf.IsDir {
+				continue
+			}
+			up := strings.ToUpper(strings.TrimSpace(sf.Name))
+			if up == "BDMV" || up == "VIDEO_TS" || up == "CERTIFICATE" {
+				return true
+			}
+		}
+		return false
+	}
+	isContainerFolder := func(files []p115.CloudFile) bool {
+		if len(files) == 0 || isOpticalDiscSub(files) {
+			return false
+		}
+		dirCnt, fileCnt := 0, 0
+		for _, sf := range files {
+			if sf.IsDir {
+				dirCnt++
+			} else {
+				fileCnt++
+			}
+		}
+		if dirCnt > 0 && fileCnt == 0 {
+			return true
+		}
+		return dirCnt >= 2 && fileCnt <= 2
+	}
+
+	const maxExpandedDirs = 80
+	const maxScannedItems = 1500
+	expandedDirs := 0
+	entries := make([]scannedEntry, 0, 64)
+	queue := []dirTask{{cid: scanCID, relPrefix: "", depth: 0}}
+
+	for len(queue) > 0 && len(entries) < maxScannedItems {
+		if ctx.Err() != nil {
+			break
+		}
+		cur := queue[0]
+		queue = queue[1:]
+
+		files, err := listDir(cur.cid)
+		if err != nil {
+			if cur.depth == 0 {
+				return nil, err
+			}
+			continue
+		}
+
+		for _, f := range files {
+			if len(entries) >= maxScannedItems || ctx.Err() != nil {
+				break
+			}
+			if !f.IsDir {
+				entries = append(entries, scannedEntry{
+					file:      f,
+					parentCID: cur.cid,
+					relPrefix: cur.relPrefix,
+				})
+				continue
+			}
+
+			nextPrefix := f.Name
+			if cur.relPrefix != "" {
+				nextPrefix = cur.relPrefix + "/" + f.Name
+			}
+			trimmedName := strings.TrimSpace(f.Name)
+
+			// Skip archive output root when scanning an ancestor folder to prevent self-nesting;
+			// if the user explicitly scans inside the archive root itself, its children are processed normally.
+			if (outputRootCID != "" && f.FID == outputRootCID) || (cur.depth == 0 && archiveRootNames[trimmedName]) {
+				continue
+			}
+
+			isForceDrill := reStrictDateDir.MatchString(trimmedName) || sysDrillCIDs[f.FID] || (cur.depth == 0 && sysDrillNames[trimmedName])
+			if isForceDrill {
+				if f.FID != "" && cur.depth+1 <= maxDepth && expandedDirs < maxExpandedDirs {
+					expandedDirs++
+					queue = append(queue, dirTask{cid: f.FID, relPrefix: nextPrefix, depth: cur.depth + 1})
 				}
 				continue
 			}
+
+			// Peek folder children once to decide: penetrate container/category folders OR keep as leaf media bundle.
+			var subEntries []archive.BundleEntry
+			if f.FID != "" && cur.depth+1 <= maxDepth && expandedDirs < maxExpandedDirs {
+				expandedDirs++
+				if subFiles, serr := listDir(f.FID); serr == nil {
+					if isContainerFolder(subFiles) {
+						for _, sf := range subFiles {
+							if len(entries) >= maxScannedItems {
+								break
+							}
+							if !sf.IsDir {
+								entries = append(entries, scannedEntry{
+									file:      sf,
+									parentCID: f.FID,
+									relPrefix: nextPrefix,
+								})
+							} else if sf.FID != "" {
+								subPfx := nextPrefix + "/" + sf.Name
+								if cur.depth+2 <= maxDepth && expandedDirs < maxExpandedDirs {
+									queue = append(queue, dirTask{cid: sf.FID, relPrefix: subPfx, depth: cur.depth + 2})
+								} else {
+									entries = append(entries, scannedEntry{
+										file:      sf,
+										parentCID: f.FID,
+										relPrefix: nextPrefix,
+									})
+								}
+							}
+						}
+						continue
+					}
+					for _, sf := range subFiles {
+						subEntries = append(subEntries, archive.BundleEntry{
+							RelPath: sf.Name,
+							Size:    sf.Size,
+							IsDir:   sf.IsDir,
+						})
+					}
+				}
+			}
+
+			entries = append(entries, scannedEntry{
+				file:       f,
+				parentCID:  cur.cid,
+				relPrefix:  cur.relPrefix,
+				subEntries: subEntries,
+			})
 		}
-		entries = append(entries, scannedEntry{file: f, parentCID: scanCID, relPrefix: ""})
 	}
 
 	siblingsByParent := map[string][]string{}
@@ -408,40 +560,24 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 	}
 
 	rawEntries := make([]SnapshotRawEntry, 0, len(entries))
-	peeks := 0
 	for _, ent := range entries {
-		if ctx.Err() != nil {
-			break
-		}
 		f := ent.file
 		origPath := f.Name
 		if ent.relPrefix != "" {
 			origPath = ent.relPrefix + "/" + f.Name
 		}
 		rec := SnapshotRawEntry{
-			FID:       f.FID,
-			ParentCID: ent.parentCID,
-			IsDir:     f.IsDir,
-			Name:      f.Name,
-			OrigPath:  origPath,
-			Size:      f.Size,
-			SHA1:      f.SHA1,
-			Pickcode:  f.Pickcode,
+			FID:        f.FID,
+			ParentCID:  ent.parentCID,
+			IsDir:      f.IsDir,
+			Name:       f.Name,
+			OrigPath:   origPath,
+			Size:       f.Size,
+			SHA1:       f.SHA1,
+			Pickcode:   f.Pickcode,
+			SubEntries: ent.subEntries,
 		}
-		if f.IsDir && f.FID != "" && peeks < maxFolderPeeks {
-			peeks++
-			if err := s.gateway.Acquire(ctx, prio); err == nil {
-				if subPage, err := client.Files(ctx, f.FID, 0); err == nil {
-					for _, sf := range subPage.Files {
-						rec.SubEntries = append(rec.SubEntries, archive.BundleEntry{
-							RelPath: sf.Name,
-							Size:    sf.Size,
-							IsDir:   sf.IsDir,
-						})
-					}
-				}
-			}
-		} else if !f.IsDir && extract.IsArchiveExt(f.Name) {
+		if !f.IsDir && extract.IsArchiveExt(f.Name) {
 			rec.SiblingNames = siblingsByParent[ent.parentCID]
 		}
 		rawEntries = append(rawEntries, rec)
