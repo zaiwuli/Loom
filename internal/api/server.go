@@ -392,12 +392,13 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 
 	var foldCfg FoldingConfig
 	_, _ = s.store.GetJSON(ctx, "folding_config", &foldCfg)
+	foldCfg = normalizeFoldingConfig(foldCfg)
 	if foldCfg.Enabled {
-		days := foldCfg.KeepDays
-		if days <= 0 {
-			days = 7
+		label := fmt.Sprintf("保留近 %d 天", foldCfg.KeepDays)
+		if len(foldCfg.Targets) > 0 {
+			label = fmt.Sprintf("保留近 %d 天 · %d 个目录", foldCfg.KeepDays, len(foldCfg.Targets))
 		}
-		statuses["folding"] = map[string]string{"state": "active", "label": fmt.Sprintf("保留近 %d 天", days)}
+		statuses["folding"] = map[string]string{"state": "active", "label": label}
 	} else {
 		statuses["folding"] = map[string]string{"state": "off", "label": "未启用"}
 	}
@@ -786,15 +787,10 @@ func (s *Server) handleInitCloudDirs(w http.ResponseWriter, r *http.Request) {
 	}
 	var foldCfg FoldingConfig
 	_, _ = s.store.GetJSON(r.Context(), "folding_config", &foldCfg)
-	if strings.TrimSpace(foldCfg.ParentCID) == "" {
-		if foldCfg.KeepDays <= 0 {
-			foldCfg.KeepDays = 7
-		}
-		if strings.TrimSpace(foldCfg.ArchiveTitle) == "" {
-			foldCfg.ArchiveTitle = "历史归档"
-		}
-		foldCfg.ParentCID = extractCID
-		foldCfg.ParentName = "解压输出"
+	foldCfg = normalizeFoldingConfig(foldCfg)
+	if len(foldCfg.Targets) == 0 {
+		foldCfg.Targets = []FoldingTarget{{CID: extractCID, Name: "解压输出"}}
+		foldCfg = normalizeFoldingConfig(foldCfg)
 		_ = s.store.SetJSON(r.Context(), "folding_config", foldCfg)
 	}
 

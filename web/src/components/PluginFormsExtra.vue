@@ -67,7 +67,7 @@ const mediaForm = ref({ video: '', image: '', audio: '', archive: '', subtitle: 
 const schedules = ref([])
 
 // 6. Folding
-const folding = ref({ enabled: false, keep_days: 7, parent_cid: '', parent_name: '', clean_empty: true, archive_title: '历史归档' })
+const folding = ref({ enabled: false, keep_days: 7, parent_cid: '', parent_name: '', targets: [], clean_empty: true, archive_title: '历史归档' })
 
 // 7. Telegram
 const tg = ref({ enabled: false, bot_token: '', has_token: false, chat_id: '', api_base: '', proxy_url: '', bot_menu: true, notify_done: true, notify_failed: true, notify_archive: true })
@@ -140,10 +140,13 @@ async function loadPluginData(id) {
       if (seq === loadSeq) schedules.value = res.items || []
     } else if (id === 'folding') {
       const res = await api('/api/v1/settings/folding')
-      if (seq === loadSeq) folding.value = { ...folding.value, ...res }
+      if (seq === loadSeq) {
+        const targets = Array.isArray(res.targets) ? res.targets : (res.parent_cid ? [{ cid: res.parent_cid, name: res.parent_name || '' }] : [])
+        folding.value = { ...folding.value, ...res, targets }
+      }
     } else if (id === 'telegram') {
       const res = await api('/api/v1/settings/telegram')
-      if (seq === loadSeq) { tg.value = { ...tg.value, ...res, bot_token: '' }; syncTgScope() }
+      if (seq === loadSeq) { tg.value = { ...tg.value, ...res, bot_token: res.bot_token || '' }; syncTgScope() }
     } else if (id === 'webhook') {
       const res = await api('/api/v1/settings/webhook')
       if (seq === loadSeq) { wh.value = { ...wh.value, ...res, secret: '' }; syncWhScope() }
@@ -247,11 +250,21 @@ async function saveSchedules() {
   finally { saving.value = false }
 }
 
-function pickFoldingParent() {
+function addFoldingTarget() {
   emit('open-picker', (f) => {
-    folding.value.parent_cid = f.cid
-    folding.value.parent_name = f.name
+    if (!f?.cid) return
+    const list = Array.isArray(folding.value.targets) ? [...folding.value.targets] : []
+    if (list.some((t) => t.cid === f.cid)) {
+      emit('toast', `目录「${f.name || f.cid}」已在折叠列表中`)
+      return
+    }
+    list.push({ cid: f.cid, name: f.name || '' })
+    folding.value.targets = list
   })
+}
+
+function removeFoldingTarget(idx) {
+  folding.value.targets = (folding.value.targets || []).filter((_, i) => i !== idx)
 }
 
 async function saveFolding() {
@@ -276,9 +289,9 @@ async function saveTelegram() {
   saving.value = true
   try {
     const res = await api('/api/v1/settings/telegram', { method: 'PUT', body: tg.value })
-    if (res.config) { tg.value = { ...tg.value, ...res.config, bot_token: '' }; syncTgScope() }
+    if (res.config) { tg.value = { ...tg.value, ...res.config, bot_token: res.config.bot_token || '' }; syncTgScope() }
     emit('saved')
-    emit('toast', 'Telegram 通知配置已加密保存')
+    emit('toast', 'Telegram 通知配置已保存')
   } catch (e) { emit('toast', e.message) }
   finally { saving.value = false }
 }
@@ -553,7 +566,7 @@ defineExpose({ save, saving })
       <ToggleSwitch v-model="folding.enabled" />
       <span>启用日期目录自动折叠（将过期 `YYYY-MM-DD` 目录收纳进历史归档）</span>
     </label>
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
       <div>
         <label class="block text-sm font-semibold text-ink-secondary mb-1.5">保留最近几天不折叠</label>
         <input v-model.number="folding.keep_days" type="number" min="1" max="365" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
@@ -562,13 +575,18 @@ defineExpose({ save, saving })
         <label class="block text-sm font-semibold text-ink-secondary mb-1.5">归档收纳目录名</label>
         <input v-model="folding.archive_title" placeholder="历史归档" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
-      <div>
-        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">作用父目录</label>
-        <div class="flex gap-2">
-          <button type="button" :title="folding.parent_cid ? `CID: ${folding.parent_cid}` : ''" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm text-left border border-subtle bg-subtle/60 hover:border-strong truncate" :class="folding.parent_cid ? 'text-ink font-medium' : 'text-ink-muted'" @click="pickFoldingParent">{{ displayCIDName(folding.parent_cid, folding.parent_name, '选择作用父目录') }}</button>
-          <button class="shrink-0 h-10 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pickFoldingParent">选目录</button>
-        </div>
-        <div v-if="folding.parent_name" class="text-xs text-ink-muted mt-1">当前目录：{{ folding.parent_name }}</div>
+    </div>
+    <div>
+      <div class="flex items-center justify-between gap-2 mb-1.5">
+        <label class="block text-sm font-semibold text-ink-secondary">作用父目录（支持多目录，各自在目录下收纳）</label>
+        <button type="button" class="shrink-0 h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="addFoldingTarget">+ 添加目录</button>
+      </div>
+      <div v-if="!folding.targets?.length" class="py-4 px-3 text-center text-xs text-ink-muted border border-dashed border-subtle rounded-xl">暂未选择目录，点击右上角「+ 添加目录」可添加多个 115 父目录</div>
+      <div v-else class="flex flex-wrap gap-2">
+        <span v-for="(t, idx) in folding.targets" :key="t.cid" :title="`CID: ${t.cid}`" class="inline-flex items-center gap-1.5 h-9 pl-3 pr-2 rounded-xl border border-subtle bg-subtle/60 text-sm text-ink font-medium">
+          <span class="truncate max-w-[220px]">{{ displayCIDName(t.cid, t.name) }}</span>
+          <button type="button" class="w-5 h-5 rounded-md text-ink-muted hover:text-rose-500 hover:bg-rose-500/10 flex items-center justify-center text-xs" @click="removeFoldingTarget(idx)" aria-label="移除目录">×</button>
+        </span>
       </div>
     </div>
     <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
@@ -604,8 +622,8 @@ defineExpose({ save, saving })
     </label>
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
       <div>
-        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">Bot Token（服务端加密保存）</label>
-        <input v-model="tg.bot_token" type="password" :placeholder="tg.has_token ? '已加密保存（留空保持不变，输入则更新）' : '123456:ABC-DEF...'" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">Bot Token</label>
+        <input v-model="tg.bot_token" placeholder="123456:ABC-DEF..." class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
       <div>
         <label class="block text-sm font-semibold text-ink-secondary mb-1.5">Chat ID</label>
