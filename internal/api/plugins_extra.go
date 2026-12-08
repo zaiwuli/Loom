@@ -297,6 +297,9 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	if save.Enabled && save.BotMenu && tokenToSave != "" {
+		go s.syncTelegramBotMenu(save, tokenToSave)
+	}
 	s.store.AppendLog(r.Context(), "notify", "info", "已保存 Telegram 机器人通知配置")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": save})
 }
@@ -594,12 +597,186 @@ func scrubTelegramToken(msg, token string) string {
 	return msg
 }
 
-func telegramSendEndpoint(apiBase, token string) string {
+func telegramAPIEndpoint(apiBase, token, method string) string {
 	base := strings.TrimRight(strings.TrimSpace(apiBase), "/")
 	if base == "" {
 		base = "https://api.telegram.org"
 	}
-	return fmt.Sprintf("%s/bot%s/sendMessage", base, url.PathEscape(token))
+	return fmt.Sprintf("%s/bot%s/%s", base, url.PathEscape(token), method)
+}
+
+func telegramSendEndpoint(apiBase, token string) string {
+	return telegramAPIEndpoint(apiBase, token, "sendMessage")
+}
+
+func (s *Server) syncTelegramBotMenu(cfg TelegramConfig, token string) {
+	defer func() { _ = recover() }()
+	if token == "" {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"commands": []map[string]string{
+			{"command": "status", "description": "查看 115 连接与服务运行状态"},
+			{"command": "tasks", "description": "查看最近任务列表"},
+			{"command": "logs", "description": "查看最近运行日志"},
+			{"command": "help", "description": "查看可用快捷指令"},
+		},
+	})
+	hc := buildProxyHTTPClient(cfg.ProxyURL, 12*time.Second)
+	resp, err := hc.Post(telegramAPIEndpoint(cfg.APIBase, token, "setMyCommands"), "application/json", bytes.NewReader(payload))
+	if err != nil {
+		s.store.AppendLog(context.Background(), "notify", "warn", "同步 Telegram 快捷指令菜单失败："+scrubTelegramToken(err.Error(), token))
+		return
+	}
+	resp.Body.Close()
+}
+
+func (s *Server) startTelegramBotPoller(ctx context.Context) {
+	go func() {
+		var offset int64
+		var syncedToken string
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			cfg, token := s.loadTelegramConfig(ctx)
+			if !cfg.Enabled || !cfg.BotMenu || token == "" || strings.TrimSpace(cfg.ChatID) == "" {
+				syncedToken = ""
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(15 * time.Second):
+				}
+				continue
+			}
+			if syncedToken != token {
+				s.syncTelegramBotMenu(cfg, token)
+				syncedToken = token
+			}
+			nextOffset, err := s.pollTelegramCommandsOnce(ctx, cfg, token, offset)
+			if err != nil {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(10 * time.Second):
+				}
+				continue
+			}
+			offset = nextOffset
+		}
+	}()
+}
+
+func (s *Server) pollTelegramCommandsOnce(ctx context.Context, cfg TelegramConfig, token string, offset int64) (int64, error) {
+	u := fmt.Sprintf("%s?timeout=25&allowed_updates=%%5B%%22message%%22%%5D", telegramAPIEndpoint(cfg.APIBase, token, "getUpdates"))
+	if offset > 0 {
+		u += fmt.Sprintf("&offset=%d", offset)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return offset, err
+	}
+	hc := buildProxyHTTPClient(cfg.ProxyURL, 35*time.Second)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return offset, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return offset, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var res struct {
+		OK     bool `json:"ok"`
+		Result []struct {
+			UpdateID int64 `json:"update_id"`
+			Message  *struct {
+				Chat struct {
+					ID json.Number `json:"id"`
+				} `json:"chat"`
+				Text string `json:"text"`
+			} `json:"message"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&res); err != nil {
+		return offset, err
+	}
+	allowedChat := strings.TrimSpace(cfg.ChatID)
+	nextOffset := offset
+	for _, upd := range res.Result {
+		if upd.UpdateID >= nextOffset {
+			nextOffset = upd.UpdateID + 1
+		}
+		if upd.Message == nil {
+			continue
+		}
+		if strings.TrimSpace(upd.Message.Chat.ID.String()) != allowedChat {
+			continue
+		}
+		reply := s.handleTelegramBotCommand(ctx, upd.Message.Text)
+		if reply == "" {
+			continue
+		}
+		payload, _ := json.Marshal(map[string]any{"chat_id": allowedChat, "text": reply})
+		if sendResp, serr := buildProxyHTTPClient(cfg.ProxyURL, 12*time.Second).Post(telegramSendEndpoint(cfg.APIBase, token), "application/json", bytes.NewReader(payload)); serr == nil {
+			sendResp.Body.Close()
+		}
+	}
+	return nextOffset, nil
+}
+
+func (s *Server) handleTelegramBotCommand(ctx context.Context, rawText string) string {
+	text := strings.TrimSpace(rawText)
+	if !strings.HasPrefix(text, "/") {
+		return ""
+	}
+	cmd := strings.Fields(text)[0]
+	if idx := strings.Index(cmd, "@"); idx > 0 {
+		cmd = cmd[:idx]
+	}
+	switch strings.ToLower(cmd) {
+	case "/status":
+		s.mu.RLock()
+		connected := s.client != nil
+		s.mu.RUnlock()
+		barkCfg := s.loadBarkTriggerConfig(ctx)
+		active, _ := s.store.ListActiveOfflineTasks(ctx)
+		connText := "未连接"
+		if connected {
+			connText = "已连接"
+		}
+		barkText := "未启用"
+		if barkCfg.Enabled {
+			barkText = fmt.Sprintf("已启用（%ds 窗口）", barkCfg.WindowSec)
+		}
+		return fmt.Sprintf("织机运行状态\n• 115 网盘：%s\n• 运行时长：%d 分钟\n• 进行中任务：%d\n• Bark 联动：%s",
+			connText, int(time.Since(s.startedAt).Minutes()), len(active), barkText)
+	case "/tasks":
+		items, err := s.store.ListTasks(ctx, 8)
+		if err != nil || len(items) == 0 {
+			return "暂无任务记录。"
+		}
+		var b strings.Builder
+		b.WriteString("最近任务（最多 8 条）：")
+		for _, it := range items {
+			b.WriteString(fmt.Sprintf("\n• #%d [%s] %s", it.ID, it.Status, it.Title))
+		}
+		return b.String()
+	case "/logs":
+		items, err := s.store.ListLogs(ctx, 8)
+		if err != nil || len(items) == 0 {
+			return "暂无运行日志。"
+		}
+		var b strings.Builder
+		b.WriteString("最近运行日志（最多 8 条）：")
+		for _, it := range items {
+			b.WriteString(fmt.Sprintf("\n• [%s/%s] %s", it.Topic, it.Level, it.Message))
+		}
+		return b.String()
+	case "/help", "/start":
+		return "织机机器人可用指令：\n/status - 查看服务与 115 连接状态\n/tasks - 查看最近任务\n/logs - 查看最近运行日志\n/help - 查看指令帮助"
+	default:
+		return ""
+	}
 }
 
 func buildProxyHTTPClient(proxyRaw string, timeout time.Duration) *http.Client {

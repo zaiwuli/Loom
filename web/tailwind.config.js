@@ -4,16 +4,16 @@ export default {
   theme: {
     extend: {
       fontSize: {
-        xs: ['12.5px', { lineHeight: '1.45' }],
-        sm: ['14px', { lineHeight: '1.5' }],
-        base: ['15px', { lineHeight: '1.55' }],
-        lg: ['17px', { lineHeight: '1.45' }],
-        xl: ['19px', { lineHeight: '1.35' }],
-        '2xl': ['24px', { lineHeight: '1.25' }]
+        xs: ['12px', { lineHeight: '1.4' }],
+        sm: ['13px', { lineHeight: '1.5' }],
+        base: ['14px', { lineHeight: '1.5' }],
+        lg: ['15px', { lineHeight: '1.45' }],
+        xl: ['18px', { lineHeight: '1.35' }],
+        '2xl': ['22px', { lineHeight: '1.25' }]
       },
       fontFamily: {
-        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"SF Pro Text"', '"PingFang SC"', '"Hiragino Sans GB"', '"Microsoft YaHei"', 'sans-serif'],
-        mono: ['"JetBrains Mono"', '"SF Mono"', 'ui-monospace', 'Menlo', 'monospace']
+        sans: ['"IBM Plex Sans"', '-apple-system', 'BlinkMacSystemFont', '"SF Pro Text"', '"PingFang SC"', '"Hiragino Sans GB"', '"Microsoft YaHei"', 'sans-serif'],
+        mono: ['"JetBrains Mono"', '"SF Mono"', 'ui-monospace', 'Menlo', 'Consolas', 'monospace']
       },
       colors: {
         canvas: 'rgb(var(--bg-canvas) / <alpha-value>)',

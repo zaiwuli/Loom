@@ -500,34 +500,42 @@ func callWithBusyRetry(ctx context.Context, fn func() error) error {
 	return err
 }
 
+type workbenchExecuteRequest struct {
+	SourceCID    string              `json:"source_cid"`
+	OutputCID    string              `json:"output_cid"`
+	Canary       bool                `json:"canary"`
+	CanaryLimit  int                 `json:"canary_limit"`
+	ConfirmTrash bool                `json:"confirm_trash"`
+	Items        []WorkbenchPlanItem `json:"items"`
+}
+
 func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		SourceCID    string              `json:"source_cid"`
-		OutputCID    string              `json:"output_cid"`
-		Canary       bool                `json:"canary"`
-		CanaryLimit  int                 `json:"canary_limit"`
-		ConfirmTrash bool                `json:"confirm_trash"`
-		Items        []WorkbenchPlanItem `json:"items"`
-	}
+	var req workbenchExecuteRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
+	res, statusCode, err := s.executeWorkbenchPlan(r.Context(), req)
+	if err != nil {
+		writeJSON(w, statusCode, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, statusCode, res)
+}
 
+func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteRequest) (map[string]any, int, error) {
 	s.mu.RLock()
 	client := s.client
 	s.mu.RUnlock()
 	if client == nil {
-		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
-		return
+		return nil, http.StatusPreconditionFailed, fmt.Errorf("请先配置 115 Cookie")
 	}
 	if !s.workbenchExecMu.TryLock() {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "当前已有归档任务在执行中，请等待完成后再提交"})
-		return
+		return nil, http.StatusConflict, fmt.Errorf("当前已有归档任务在执行中，请等待完成后再提交")
 	}
 	defer s.workbenchExecMu.Unlock()
 
-	rulesCfg, _ := s.store.LoadRules(r.Context())
+	rulesCfg, _ := s.store.LoadRules(ctx)
 	outputRoot := strings.TrimSpace(req.OutputCID)
 	if outputRoot == "" {
 		outputRoot = strings.TrimSpace(rulesCfg.DefaultOutputRootCID)
@@ -541,8 +549,7 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 		}
 		cleanSub, err := plan.SanitizeRelPath(it.TargetSubdir)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": it.OriginalName + ": " + err.Error()})
-			return
+			return nil, http.StatusBadRequest, fmt.Errorf("%s: %w", it.OriginalName, err)
 		}
 		it.TargetSubdir = cleanSub
 		newName := archive.SafeTruncateFilename(strings.TrimSpace(it.ProposedName), archive.DefaultMaxFilenameBytes)
@@ -550,8 +557,7 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 			newName = it.OriginalName
 		}
 		if err := plan.ValidateBasename(newName); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": it.OriginalName + ": " + err.Error()})
-			return
+			return nil, http.StatusBadRequest, fmt.Errorf("%s: %w", it.OriginalName, err)
 		}
 		it.ProposedName = newName
 		baseKey := outputRoot
@@ -563,16 +569,14 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 		}
 		key := strings.ToLower(baseKey + "/" + cleanSub + "::" + newName)
 		if seenTarget[key] {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("目标目录存在重名冲突：%s/%s", cleanSub, newName)})
-			return
+			return nil, http.StatusBadRequest, fmt.Errorf("目标目录存在重名冲突：%s/%s", cleanSub, newName)
 		}
 		seenTarget[key] = true
 		selected = append(selected, it)
 	}
 
 	if len(selected) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "succeeded": 0, "failed": 0})
-		return
+		return map[string]any{"ok": true, "succeeded": 0, "failed": 0}, http.StatusOK, nil
 	}
 
 	const batchLimit = 50
@@ -651,12 +655,11 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if len(trashBySrc) > 0 && !req.ConfirmTrash {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "包含直删 115 回收站的垃圾文件，请先勾选二次确认后再执行"})
-		return
+		return nil, http.StatusUnprocessableEntity, fmt.Errorf("包含直删 115 回收站的垃圾文件，请先勾选二次确认后再执行")
 	}
 	if len(trashBySrc) > 0 {
 		junkSHA1 := map[string]string{}
-		_, _ = s.store.GetJSON(r.Context(), "junk_sha1_blacklist", &junkSHA1)
+		_, _ = s.store.GetJSON(ctx, "junk_sha1_blacklist", &junkSHA1)
 		shaChanged := false
 		for src, list := range trashBySrc {
 			for start := 0; start < len(list); start += batchLimit {
@@ -674,13 +677,13 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 				if len(fids) == 0 {
 					continue
 				}
-				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+				if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
 					failed += len(fids)
 					failedIDs = append(failedIDs, fids...)
 					errs = append(errs, "直删垃圾被限流："+err.Error())
 					continue
 				}
-				if err := client.BatchDelete(r.Context(), src, fids); err != nil {
+				if err := client.BatchDelete(ctx, src, fids); err != nil {
 					failed += len(fids)
 					failedIDs = append(failedIDs, fids...)
 					errs = append(errs, fmt.Sprintf("直删 %d 个垃圾文件失败：%v", len(fids), err))
@@ -699,7 +702,7 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		if shaChanged {
-			_ = s.store.SetJSON(r.Context(), "junk_sha1_blacklist", junkSHA1)
+			_ = s.store.SetJSON(ctx, "junk_sha1_blacklist", junkSHA1)
 		}
 	}
 
@@ -726,7 +729,7 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 				touchedDateShells[strings.TrimSpace(it.SourceCID)] = prefix
 			}
 		}
-		if r.Context().Err() != nil {
+		if ctx.Err() != nil {
 			break
 		}
 		itemID := strings.TrimSpace(it.FID)
@@ -759,12 +762,12 @@ func (s *Server) handleWorkbenchExecute(w http.ResponseWriter, r *http.Request) 
 					continue
 				}
 				var nextCID string
-				err := callWithBusyRetry(r.Context(), func() error {
-					if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+				err := callWithBusyRetry(ctx, func() error {
+					if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
 						return err
 					}
 					var e error
-					nextCID, e = client.EnsureFolder(r.Context(), destCID, seg)
+					nextCID, e = client.EnsureFolder(ctx, destCID, seg)
 					return e
 				})
 				if err != nil {
@@ -807,7 +810,7 @@ moveLoop:
 			chunk := group[start:end]
 			if batchIdx > 0 {
 				select {
-				case <-r.Context().Done():
+				case <-ctx.Done():
 					errs = append(errs, "执行已取消")
 					break moveLoop
 				case <-time.After(1500 * time.Millisecond):
@@ -822,25 +825,25 @@ moveLoop:
 					renames[it.FID] = it.ProposedName
 				}
 			}
-			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
 				failed += len(chunk)
 				failedIDs = append(failedIDs, fids...)
 				errs = append(errs, fmt.Sprintf("批量移动 %d 项（%s）被限流暂停：%v", len(chunk), sampleNames(chunk), err))
 				continue
 			}
-			if err := client.BatchMove(r.Context(), key.srcCID, fids, key.destCID); err != nil {
+			if err := client.BatchMove(ctx, key.srcCID, fids, key.destCID); err != nil {
 				failed += len(chunk)
 				failedIDs = append(failedIDs, fids...)
 				errs = append(errs, fmt.Sprintf("批量移动 %d 项（%s）失败：%v", len(chunk), sampleNames(chunk), err))
 				continue
 			}
-			wave.AfterBatch(r.Context(), len(chunk), func(total int) {
-				s.store.AppendLog(r.Context(), "archive", "info", fmt.Sprintf("防风控波次休眠：已连续处理 %d 项，休眠 30 秒", total))
+			wave.AfterBatch(ctx, len(chunk), func(total int) {
+				s.store.AppendLog(ctx, "archive", "info", fmt.Sprintf("防风控波次休眠：已连续处理 %d 项，休眠 30 秒", total))
 			})
 			if len(renames) > 0 {
-				renameErr := s.gateway.Acquire(r.Context(), p115.P1ActiveTask)
+				renameErr := s.gateway.Acquire(ctx, p115.P1ActiveTask)
 				if renameErr == nil {
-					renameErr = client.BatchRename(r.Context(), key.destCID, renames)
+					renameErr = client.BatchRename(ctx, key.destCID, renames)
 				}
 				if renameErr != nil {
 					failed += len(renames)
@@ -868,7 +871,7 @@ moveLoop:
 	}
 
 	// Step 3: In-place renames grouped by srcCID in <= 50/batch chunks.
-	if r.Context().Err() == nil && len(renameOnly) > 0 {
+	if ctx.Err() == nil && len(renameOnly) > 0 {
 		bySrc := make(map[string][]WorkbenchPlanItem)
 		for _, it := range renameOnly {
 			if it.ProposedName == "" || it.ProposedName == it.OriginalName {
@@ -892,7 +895,7 @@ moveLoop:
 				chunk := list[start:end]
 				if batchIdx > 0 {
 					select {
-					case <-r.Context().Done():
+					case <-ctx.Done():
 						errs = append(errs, "执行已取消")
 						break renameLoop
 					case <-time.After(1500 * time.Millisecond):
@@ -903,7 +906,7 @@ moveLoop:
 				for _, it := range chunk {
 					rmap[it.FID] = it.ProposedName
 				}
-				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+				if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
 					failed += len(chunk)
 					for _, it := range chunk {
 						failedIDs = append(failedIDs, it.FID)
@@ -911,7 +914,7 @@ moveLoop:
 					errs = append(errs, fmt.Sprintf("原地批量重命名 %d 项（%s）被限流：%v", len(chunk), sampleNames(chunk), err))
 					continue
 				}
-				if err := client.BatchRename(r.Context(), src, rmap); err != nil {
+				if err := client.BatchRename(ctx, src, rmap); err != nil {
 					failed += len(chunk)
 					for _, it := range chunk {
 						failedIDs = append(failedIDs, it.FID)
@@ -931,14 +934,14 @@ moveLoop:
 	// Phase 4: Safely delete emptied old YYYY-MM-DD date shells (< today) if auto_clean_empty_date_shells is enabled.
 	if rulesCfg.ShouldAutoCleanEmptyDateShells() && len(touchedDateShells) > 0 && strings.TrimSpace(req.SourceCID) != "" && failed == 0 {
 		for dateCID, dateName := range touchedDateShells {
-			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
 				break
 			}
-			page, err := client.Files(r.Context(), dateCID, 0)
+			page, err := client.Files(ctx, dateCID, 0)
 			if err == nil && len(page.Files) == 0 {
-				if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err == nil {
-					if derr := client.BatchDelete(r.Context(), strings.TrimSpace(req.SourceCID), []string{dateCID}); derr == nil {
-						s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("Phase 4 已自动清理搬空的旧日期壳：%s", dateName))
+				if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err == nil {
+					if derr := client.BatchDelete(ctx, strings.TrimSpace(req.SourceCID), []string{dateCID}); derr == nil {
+						s.store.AppendLog(ctx, "workbench", "info", fmt.Sprintf("Phase 4 已自动清理搬空的旧日期壳：%s", dateName))
 					}
 				}
 			}
@@ -946,7 +949,7 @@ moveLoop:
 	}
 
 	for _, e := range errs {
-		s.store.AppendLog(r.Context(), "workbench", "error", e)
+		s.store.AppendLog(ctx, "workbench", "error", e)
 	}
 	rollbackEncoded := ""
 	if len(rollbackItems) > 0 {
@@ -955,7 +958,7 @@ moveLoop:
 			baseRoot = outputRoot
 		}
 		rbSummary := fmt.Sprintf("归档撤回（共 %d 项，%s）", len(rollbackItems), time.Now().Format("01-02 15:04"))
-		s.appendUndoRun(r.Context(), baseRoot, rbSummary, rollbackItems)
+		s.appendUndoRun(ctx, baseRoot, rbSummary, rollbackItems)
 		if enc, err := plan.Encode(plan.PlanDocument{
 			Version: 1,
 			RootCID: baseRoot,
@@ -981,19 +984,19 @@ moveLoop:
 				newSHA1[it.SHA1] = rel
 			}
 		}
-		s.upsertOutputSHA1Index(r.Context(), outputRoot, newSHA1)
+		s.upsertOutputSHA1Index(ctx, outputRoot, newSHA1)
 	}
 
 	msg := fmt.Sprintf("分批归档完成：成功 %d 项，失败 %d 项", succeeded, failed)
 	if canaryPaused {
 		msg = fmt.Sprintf("分批试跑第 1 批完成（成功 %d / 失败 %d），余下 %d 项等待确认继续", succeeded, failed, remainingCount)
 	}
-	s.store.AppendLog(r.Context(), "workbench", "info", msg)
+	s.store.AppendLog(ctx, "workbench", "info", msg)
 	s.bus.Publish(events.Event{Type: "workbench_done", Topic: "workbench", Message: msg})
 	if !canaryPaused {
-		s.notifyEvent(r.Context(), "archive", "Loom 归档完成", msg)
+		s.notifyEvent(ctx, "archive", "Loom 归档完成", msg)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"ok":                failed == 0,
 		"succeeded":         succeeded,
 		"failed":            failed,
@@ -1004,7 +1007,7 @@ moveLoop:
 		"moved_cid_updates": movedCIDUpdates,
 		"rollback_plan":     rollbackEncoded,
 		"errors":            errs,
-	})
+	}, http.StatusOK, nil
 }
 
 type cloudExtractParams struct {

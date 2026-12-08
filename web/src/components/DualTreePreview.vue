@@ -6,13 +6,14 @@ const props = defineProps({
   items: { type: Array, required: true },
   bundleLabels: { type: Object, required: true },
   extractingPickcode: { type: String, default: '' },
-  failedIds: { type: Array, default: () => [] }
+  failedIds: { type: Array, default: () => [] },
+  viewMode: { type: String, default: '' }
 })
-const emit = defineEmits(['reset', 'extract', 'local-extract', 'select-all'])
+const emit = defineEmits(['reset', 'extract', 'local-extract', 'select-all', 'update:viewMode'])
 
 const mobilePane = ref('target') // target | source
 const searchQuery = ref('')
-const quickFilter = ref('all') // all | conflict | unmatched | manual
+const quickFilter = ref('all') // all | conflict | unmatched | manual | review | trash
 const srcView = ref('list') // list | grid
 const dstView = ref('list') // list | grid
 const srcDir = ref('')
@@ -31,6 +32,10 @@ const newFolderInput = ref('')
 const showNewFolderBox = ref(false)
 const undoStack = ref([])
 const confirmResetOpen = ref(false)
+const showBatchBar = ref(false)
+const batchDirInput = ref('')
+const batchYMInput = ref('')
+
 function onResetKeydown(e) {
   if (e.key === 'Escape' && confirmResetOpen.value) {
     e.stopImmediatePropagation()
@@ -41,21 +46,31 @@ watch(confirmResetOpen, (v) => {
   if (v) window.addEventListener('keydown', onResetKeydown, true)
   else window.removeEventListener('keydown', onResetKeydown, true)
 })
-const showBatchBar = ref(false)
-const batchDirInput = ref('')
-const batchYMInput = ref('')
 
 try {
-  const sv = localStorage.getItem('loom_wb_dst_view')
+  const sv = props.viewMode || localStorage.getItem('loom_wb_dst_view')
   if (sv === 'list' || sv === 'grid') {
     dstView.value = sv
     srcView.value = sv
   }
 } catch {}
 
+watch(
+  () => props.viewMode,
+  (v) => {
+    if (v === 'list' || v === 'grid') {
+      srcView.value = v
+      dstView.value = v
+    }
+  }
+)
+
 function setDstView(v) {
   dstView.value = v
-  try { localStorage.setItem('loom_wb_dst_view', v) } catch {}
+  emit('update:viewMode', v)
+  try {
+    localStorage.setItem('loom_wb_dst_view', v)
+  } catch {}
 }
 
 function itemKey(it, idx) {
@@ -96,11 +111,11 @@ function fileIconName(it) {
 }
 
 function fileIconColor(it) {
-  if (it.is_dir) return 'text-amber-500'
+  if (it.is_dir) return 'text-amber-600 dark:text-amber-400'
   const k = it.bundle_kind || ''
-  if (k === 'single_video' || k === 'multi_video' || k === 'optical_disc') return 'text-blue-500'
-  if (k === 'gallery' || k === 'photo_set') return 'text-teal-500'
-  if (k === 'archive') return 'text-violet-500'
+  if (k === 'single_video' || k === 'multi_video' || k === 'optical_disc') return 'text-accent'
+  if (k === 'gallery' || k === 'photo_set') return 'text-emerald-600 dark:text-emerald-400'
+  if (k === 'archive') return 'text-sky-600 dark:text-sky-400'
   return 'text-ink-muted'
 }
 
@@ -257,7 +272,10 @@ function onKeyDown(e) {
 }
 
 onMounted(() => window.addEventListener('keydown', onKeyDown))
-onUnmounted(() => window.removeEventListener('keydown', onKeyDown))
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('keydown', onResetKeydown, true)
+})
 
 function focusConflicts() {
   quickFilter.value = 'conflict'
@@ -396,7 +414,6 @@ function cancelRename() {
   editingDraft.value = ''
 }
 
-
 const selectedItems = computed(() => props.items.filter((it) => it.selected && it.fid && !it.locked))
 
 function applyBatchDir() {
@@ -417,7 +434,10 @@ function applyBatchYM() {
   const yr = ym.slice(0, 4)
   pushUndoSnapshot()
   for (const it of selectedItems.value) {
-    const base = (it.category && it.category !== '默认归档' && it.category !== '待清理' && it.category !== '待删除') ? it.category : '默认归档'
+    const base =
+      it.category && it.category !== '默认归档' && it.category !== '待清理' && it.category !== '待删除'
+        ? it.category
+        : '默认归档'
     it.target_subdir = `${base}/${yr}年/${ym}`
     it.action_type = 'move'
     it.review_required = false
@@ -451,190 +471,440 @@ function confirmReset() {
 
 <template>
   <div class="space-y-3 pb-2">
-    <!-- Compact Toolbar -->
+    <!-- Tier 2 Unified Filter & Batch Toolbar -->
     <div class="flex items-center justify-between gap-2 flex-wrap">
-      <div class="flex items-center gap-2 flex-1 min-w-[200px]">
-        <div class="relative flex-1 max-w-xs">
+      <div class="flex items-center gap-1.5 flex-1 min-w-[200px] flex-wrap">
+        <div class="relative w-full sm:w-56">
           <PluginIcon icon="search" class="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input v-model="searchQuery" placeholder="搜索文件名或目录..." class="w-full h-8 pl-8 pr-3 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/15" />
+          <input
+            v-model="searchQuery"
+            placeholder="搜索文件名或目标路径..."
+            class="w-full h-8 pl-8 pr-3 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent"
+          />
         </div>
-        <button class="shrink-0 h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink transition" @click="showNewFolderBox = !showNewFolderBox">+ 新建目录</button>
-        <button v-if="selectedItems.length" class="shrink-0 h-8 px-2.5 rounded-lg border text-xs font-medium transition" :class="showBatchBar ? 'bg-accent text-white border-accent' : 'border-accent/30 bg-accent/10 text-accent'" @click="showBatchBar = !showBatchBar">批量调整 ({{ selectedItems.length }})</button>
+
+        <template v-if="collisionKeys.size || unmatchedCount || manualCount || reviewCount || trashCount">
+          <button
+            type="button"
+            class="h-7 px-2.5 rounded-md text-xs font-medium border whitespace-nowrap transition-colors"
+            :class="quickFilter === 'all' ? 'bg-accent/10 border-accent/35 text-accent font-semibold' : 'border-subtle bg-surface text-ink-secondary hover:border-strong'"
+            @click="quickFilter = 'all'"
+          >
+            全部 ({{ items.length }})
+          </button>
+          <button
+            v-if="collisionKeys.size"
+            type="button"
+            class="h-7 px-2.5 rounded-md text-xs font-medium border whitespace-nowrap transition-colors"
+            :class="quickFilter === 'conflict' ? 'bg-red-600 border-red-600 text-white' : 'bg-red-500/10 border-red-500/25 text-red-700 dark:text-red-300'"
+            @click="quickFilter = 'conflict'"
+          >
+            重名冲突 ({{ collisionKeys.size }})
+          </button>
+          <button
+            v-if="unmatchedCount"
+            type="button"
+            class="h-7 px-2.5 rounded-md text-xs font-medium border whitespace-nowrap transition-colors"
+            :class="quickFilter === 'unmatched' ? 'bg-amber-600 border-amber-600 text-white' : 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'"
+            @click="quickFilter = 'unmatched'"
+          >
+            未匹配 ({{ unmatchedCount }})
+          </button>
+          <button
+            v-if="reviewCount"
+            type="button"
+            class="h-7 px-2.5 rounded-md text-xs font-medium border whitespace-nowrap transition-colors"
+            :class="quickFilter === 'review' ? 'bg-amber-600 border-amber-600 text-white' : 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'"
+            @click="quickFilter = 'review'"
+          >
+            待复核 ({{ reviewCount }})
+          </button>
+          <button
+            v-if="trashCount"
+            type="button"
+            class="h-7 px-2.5 rounded-md text-xs font-medium border whitespace-nowrap transition-colors"
+            :class="quickFilter === 'trash' ? 'bg-red-600 border-red-600 text-white' : 'bg-red-500/10 border-red-500/25 text-red-700 dark:text-red-300'"
+            @click="quickFilter = 'trash'"
+          >
+            直删 ({{ trashCount }})
+          </button>
+          <button
+            v-if="manualCount"
+            type="button"
+            class="h-7 px-2.5 rounded-md text-xs font-medium border whitespace-nowrap transition-colors"
+            :class="quickFilter === 'manual' ? 'bg-accent border-accent text-accent-fg' : 'bg-accent/10 border-accent/25 text-accent'"
+            @click="quickFilter = 'manual'"
+          >
+            已微调 ({{ manualCount }})
+          </button>
+        </template>
       </div>
+
       <div class="flex items-center gap-1.5 flex-wrap text-xs">
-        <button v-if="undoStack.length" class="h-8 px-2.5 rounded-lg border border-amber-400/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold" @click="undoLast">撤销 ({{ undoStack.length }})</button>
-        <button class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-accent" @click="emit('select-all', true)">全选有效</button>
-        <button class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-ink-secondary" @click="emit('select-all', false)">清空勾选</button>
-        <button class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-ink-secondary" @click="confirmResetOpen = true">重置</button>
+        <button
+          type="button"
+          class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-ink-secondary hover:text-ink whitespace-nowrap transition-colors"
+          @click="showNewFolderBox = !showNewFolderBox"
+        >
+          + 新建目录
+        </button>
+        <button
+          v-if="selectedItems.length"
+          type="button"
+          class="h-8 px-2.5 rounded-lg border font-medium whitespace-nowrap transition-colors"
+          :class="showBatchBar ? 'bg-accent text-accent-fg border-accent' : 'border-accent/30 bg-accent/10 text-accent'"
+          @click="showBatchBar = !showBatchBar"
+        >
+          批量调整 ({{ selectedItems.length }})
+        </button>
+        <button
+          v-if="undoStack.length"
+          type="button"
+          class="h-8 px-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold whitespace-nowrap"
+          @click="undoLast"
+        >
+          撤销 ({{ undoStack.length }})
+        </button>
+        <button
+          type="button"
+          class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-accent whitespace-nowrap"
+          @click="emit('select-all', true)"
+        >
+          全选有效
+        </button>
+        <button
+          type="button"
+          class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-ink-secondary whitespace-nowrap"
+          @click="emit('select-all', false)"
+        >
+          清空勾选
+        </button>
+        <button
+          type="button"
+          class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong font-medium text-ink-secondary whitespace-nowrap"
+          @click="confirmResetOpen = true"
+        >
+          重置
+        </button>
       </div>
     </div>
 
-    <!-- Quick Filter Pills -->
-    <div v-if="collisionKeys.size || unmatchedCount || manualCount || reviewCount || trashCount" class="flex items-center gap-1.5 flex-wrap text-xs">
-      <button class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'all' ? 'bg-accent/10 border-accent/35 text-accent font-semibold' : 'border-transparent text-ink-secondary hover:bg-subtle'" @click="quickFilter = 'all'">
-        全部 ({{ items.length }})
-      </button>
-      <button v-if="collisionKeys.size" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'conflict' ? 'bg-rose-600 border-rose-600 text-white' : 'bg-rose-500/10 border-rose-500/25 text-rose-600 dark:text-rose-400'" @click="quickFilter = 'conflict'">
-        重名冲突 ({{ collisionKeys.size }})
-      </button>
-      <button v-if="unmatchedCount" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'unmatched' ? 'bg-amber-600 border-amber-600 text-white' : 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'" @click="quickFilter = 'unmatched'">
-        未匹配 ({{ unmatchedCount }})
-      </button>
-      <button v-if="reviewCount" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'review' ? 'bg-amber-600 border-amber-600 text-white' : 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'" @click="quickFilter = 'review'">
-        待复核 ({{ reviewCount }})
-      </button>
-      <button v-if="trashCount" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'trash' ? 'bg-rose-600 border-rose-600 text-white' : 'bg-rose-500/10 border-rose-500/25 text-rose-600 dark:text-rose-400'" @click="quickFilter = 'trash'">
-        直删回收站 ({{ trashCount }})
-      </button>
-      <button v-if="manualCount" class="h-7 px-2.5 rounded-lg font-medium border transition" :class="quickFilter === 'manual' ? 'bg-accent border-accent text-white' : 'bg-accent/10 border-accent/25 text-accent'" @click="quickFilter = 'manual'">
-        已微调 ({{ manualCount }})
-      </button>
-    </div>
-
-    <!-- Batch Review Action Bar (B6) -->
-    <div v-if="showBatchBar && selectedItems.length" class="p-3 rounded-xl bg-subtle/70 border border-subtle flex items-center gap-2 flex-wrap text-xs">
+    <!-- Contextual Batch Adjustment Bar -->
+    <div v-if="showBatchBar && selectedItems.length" class="p-3 rounded-lg bg-subtle/60 border border-subtle flex items-center gap-2 flex-wrap text-xs">
       <div class="flex items-center gap-1.5">
-        <input v-model="batchDirInput" placeholder="批量改目标目录，如 电影/2026" class="w-44 h-8 px-2.5 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" @keyup.enter="applyBatchDir" />
-        <button class="h-8 px-2.5 rounded-lg bg-accent text-white font-semibold" @click="applyBatchDir">改目录</button>
+        <input
+          v-model="batchDirInput"
+          placeholder="批量改目标目录，如 电影/2026"
+          class="w-44 h-8 px-2.5 rounded-md border border-subtle bg-surface focus:outline-none focus:border-accent"
+          @keyup.enter="applyBatchDir"
+        />
+        <button type="button" class="h-8 px-2.5 rounded-md bg-accent text-accent-fg font-semibold whitespace-nowrap" @click="applyBatchDir">
+          改目录
+        </button>
       </div>
       <div class="flex items-center gap-1.5">
-        <input v-model="batchYMInput" placeholder="补年月 YYYY-MM" class="w-32 h-8 px-2.5 rounded-lg font-mono border border-subtle bg-surface focus:outline-none focus:border-accent" @keyup.enter="applyBatchYM" />
-        <button class="h-8 px-2.5 rounded-lg border border-accent/35 bg-accent/10 text-accent font-semibold" @click="applyBatchYM">补年月</button>
+        <input
+          v-model="batchYMInput"
+          placeholder="补年月 YYYY-MM"
+          class="w-32 h-8 px-2.5 rounded-md font-mono border border-subtle bg-surface focus:outline-none focus:border-accent"
+          @keyup.enter="applyBatchYM"
+        />
+        <button type="button" class="h-8 px-2.5 rounded-md border border-accent/35 bg-accent/10 text-accent font-semibold whitespace-nowrap" @click="applyBatchYM">
+          补年月
+        </button>
       </div>
       <div class="flex items-center gap-1.5 ml-auto">
-        <button class="h-8 px-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 font-semibold" @click="applyBatchAction('trash')">批量标直删</button>
-        <button class="h-8 px-2.5 rounded-lg border border-subtle bg-surface text-ink-secondary font-medium" @click="applyBatchAction('move')">恢复移动</button>
+        <button type="button" class="h-8 px-2.5 rounded-md border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400 font-semibold whitespace-nowrap" @click="applyBatchAction('trash')">
+          批量标直删
+        </button>
+        <button type="button" class="h-8 px-2.5 rounded-md border border-subtle bg-surface text-ink-secondary font-medium whitespace-nowrap" @click="applyBatchAction('move')">
+          恢复移动
+        </button>
       </div>
     </div>
 
     <!-- New Folder Inline Box -->
-    <div v-if="showNewFolderBox" class="flex items-center gap-2 p-2.5 rounded-xl bg-subtle/70 border border-subtle">
-      <input v-model="newFolderInput" placeholder="在当前路径下新建子目录，例如 电影/2026" class="flex-1 min-w-0 h-8 px-3 rounded-lg text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" @keyup.enter="addNewFolder" />
-      <button class="shrink-0 h-8 px-3.5 rounded-lg bg-accent text-white text-xs font-semibold" @click="addNewFolder">创建</button>
+    <div v-if="showNewFolderBox" class="flex items-center gap-2 p-2.5 rounded-lg bg-subtle/60 border border-subtle">
+      <input
+        v-model="newFolderInput"
+        placeholder="在当前路径下新建子目录，例如 电影/2026"
+        class="flex-1 min-w-0 h-8 px-3 rounded-md text-xs border border-subtle bg-surface focus:outline-none focus:border-accent"
+        @keyup.enter="addNewFolder"
+      />
+      <button type="button" class="shrink-0 h-8 px-3.5 rounded-md bg-accent text-accent-fg text-xs font-semibold" @click="addNewFolder">
+        创建
+      </button>
     </div>
 
-    <!-- Collision Warning -->
-    <div v-if="collisionKeys.size" class="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap text-xs text-rose-600 dark:text-rose-300 font-medium">
-      <span>检测到 {{ collisionKeys.size }} 项目标路径重名冲突，请改名或移动目录后再执行。</span>
-      <button class="shrink-0 h-7 px-2.5 rounded-lg bg-rose-600 text-white font-semibold" @click="focusConflicts">定位冲突项</button>
+    <!-- Collision Warning Strip -->
+    <div
+      v-if="collisionKeys.size"
+      class="rounded-lg bg-red-500/10 border border-red-500/25 px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap text-xs text-red-700 dark:text-red-300 font-medium"
+    >
+      <span class="flex items-center gap-2">
+        <PluginIcon icon="alertTriangle" class="w-4 h-4 shrink-0" />
+        <span>检测到 {{ collisionKeys.size }} 项目标路径重名冲突，请改名或移动目录后再执行。</span>
+      </span>
+      <button type="button" class="shrink-0 h-7 px-2.5 rounded-md bg-red-600 text-white font-semibold whitespace-nowrap" @click="focusConflicts">
+        定位冲突项
+      </button>
     </div>
 
     <!-- Mobile Sticky Pane Switcher -->
     <div class="md:hidden sticky top-12 z-20 -mx-1 px-1 py-1.5 bg-canvas/95 backdrop-blur">
       <div class="flex items-center gap-1.5">
-        <div class="flex-1 grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-subtle border border-subtle">
-          <button class="h-8 rounded-lg text-xs font-semibold transition" :class="mobilePane === 'target' ? 'bg-accent text-white shadow-sm' : 'text-ink-secondary'" @click="returnToTargetPane">目标预览</button>
-          <button class="h-8 rounded-lg text-xs font-semibold transition" :class="mobilePane === 'source' ? 'bg-accent text-white shadow-sm' : 'text-ink-secondary'" @click="mobilePane = 'source'">原目录</button>
+        <div class="flex-1 grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-subtle border border-subtle">
+          <button
+            type="button"
+            class="h-8 rounded-md text-xs font-semibold transition-colors"
+            :class="mobilePane === 'target' ? 'bg-accent text-accent-fg' : 'text-ink-secondary'"
+            @click="returnToTargetPane"
+          >
+            目标预览
+          </button>
+          <button
+            type="button"
+            class="h-8 rounded-md text-xs font-semibold transition-colors"
+            :class="mobilePane === 'source' ? 'bg-accent text-accent-fg' : 'text-ink-secondary'"
+            @click="mobilePane = 'source'"
+          >
+            原目录
+          </button>
         </div>
-        <button v-if="showReturnBtn && mobilePane === 'source'" class="shrink-0 h-9 px-3 rounded-xl bg-accent text-white text-xs font-semibold shadow" @click="returnToTargetPane">← 返回</button>
+        <button
+          v-if="showReturnBtn && mobilePane === 'source'"
+          type="button"
+          class="shrink-0 h-8 px-3 rounded-lg bg-accent text-accent-fg text-xs font-semibold inline-flex items-center gap-1"
+          @click="returnToTargetPane"
+        >
+          <PluginIcon icon="arrowLeft" class="w-3.5 h-3.5" />
+          <span>返回</span>
+        </button>
       </div>
     </div>
 
-    <!-- Symmetric OpenList Dual-Pane Browser -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:h-[calc(100vh-14rem)] md:min-h-[440px]">
-      <!-- LEFT PANE: Read-Only OpenList Source Browser -->
-      <div :class="mobilePane === 'source' ? 'flex' : 'hidden md:flex'"
-           class="loom-card rounded-xl overflow-hidden flex-col min-h-[340px] md:min-h-0 md:h-full">
-        <div class="h-10 px-3 border-b border-subtle flex items-center justify-between gap-2 text-xs shrink-0">
+    <!-- 50/50 OpenList Dual-Pane Browser -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:h-[calc(100dvh-15rem)] md:min-h-[440px]">
+      <!-- LEFT PANE: Read-Only Source Browser -->
+      <div
+        :class="mobilePane === 'source' ? 'flex' : 'hidden md:flex'"
+        class="loom-panel rounded-xl overflow-hidden flex-col min-h-[340px] md:min-h-0 md:h-full"
+      >
+        <div class="h-10 px-3 border-b border-subtle bg-subtle/40 flex items-center justify-between gap-2 text-xs shrink-0">
           <div class="flex items-center gap-1.5 min-w-0 overflow-x-auto whitespace-nowrap">
-            <button v-if="srcDir && !isFlatFilter" title="返回上级" class="w-6 h-7 rounded-md bg-subtle hover:bg-accent/15 hover:text-accent flex items-center justify-center shrink-0 transition" @click="srcDir = parentOf(srcDir)">
+            <button
+              v-if="srcDir && !isFlatFilter"
+              type="button"
+              title="返回上级"
+              aria-label="原目录返回上级"
+              class="w-6 h-6 rounded-md bg-surface border border-subtle hover:border-strong flex items-center justify-center shrink-0 transition-colors"
+              @click="srcDir = parentOf(srcDir)"
+            >
               <PluginIcon icon="arrowLeft" class="w-3.5 h-3.5" />
             </button>
-            <button class="font-semibold transition" :class="srcDir ? 'text-ink-muted hover:text-accent' : 'text-ink'" @click="srcDir = ''">原目录</button>
+            <button
+              type="button"
+              class="font-semibold transition-colors"
+              :class="srcDir ? 'text-ink-muted hover:text-accent' : 'text-ink'"
+              @click="srcDir = ''"
+            >
+              原目录
+            </button>
             <template v-if="!isFlatFilter" v-for="(c, idx) in srcCrumbs" :key="'sc-' + idx">
               <span class="text-ink-muted">/</span>
-              <button class="transition" :class="idx === srcCrumbs.length - 1 ? 'font-semibold text-ink' : 'text-ink-muted hover:text-accent'" @click="srcDir = crumbPath(srcCrumbs, idx)">{{ c }}</button>
+              <button
+                type="button"
+                class="transition-colors"
+                :class="idx === srcCrumbs.length - 1 ? 'font-semibold text-ink' : 'text-ink-muted hover:text-accent'"
+                @click="srcDir = crumbPath(srcCrumbs, idx)"
+              >
+                {{ c }}
+              </button>
             </template>
           </div>
           <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle shrink-0">
-            <button title="列表视图" class="w-6 h-7 rounded-md flex items-center justify-center transition" :class="srcView === 'list' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="srcView = 'list'">
+            <button
+              type="button"
+              title="列表视图"
+              aria-label="原目录列表视图"
+              class="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors"
+              :class="srcView === 'list' ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-muted hover:text-ink'"
+              @click="srcView = 'list'"
+            >
               <PluginIcon icon="list" class="w-3.5 h-3.5" />
+              <span class="hidden sm:inline">列表</span>
             </button>
-            <button title="图标网格视图" class="w-6 h-7 rounded-md flex items-center justify-center transition" :class="srcView === 'grid' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="srcView = 'grid'">
+            <button
+              type="button"
+              title="图标视图"
+              aria-label="原目录图标视图"
+              class="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors"
+              :class="srcView === 'grid' ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-muted hover:text-ink'"
+              @click="srcView = 'grid'"
+            >
               <PluginIcon icon="grid" class="w-3.5 h-3.5" />
+              <span class="hidden sm:inline">图标</span>
             </button>
           </div>
         </div>
 
         <!-- Left List View -->
         <div v-if="srcView === 'list'" class="flex-1 overflow-y-auto loom-scroll divide-y divide-[var(--border-subtle)]">
-          <button v-for="f in srcViewData.folders" :key="'sf-' + f.path"
-                  class="w-full h-10 px-3.5 flex items-center justify-between gap-2 text-left hover:bg-subtle/60 transition"
-                  @click="srcDir = f.path">
+          <button
+            v-for="f in srcViewData.folders"
+            :key="'sf-' + f.path"
+            type="button"
+            class="w-full h-10 px-3.5 flex items-center justify-between gap-2 text-left hover:bg-subtle/50 transition-colors"
+            @click="srcDir = f.path"
+          >
             <div class="flex items-center gap-2.5 min-w-0">
-              <PluginIcon icon="folder" class="w-[18px] h-[18px] text-amber-500 shrink-0" />
+              <PluginIcon icon="folder" class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               <span class="text-xs font-medium text-ink truncate">{{ f.name }}</span>
             </div>
             <span class="text-xs font-mono num-tabular text-ink-muted shrink-0">{{ f.count }} 项</span>
           </button>
-          <button v-for="e in srcViewData.files" :key="'s-' + e.key" :data-src-key="e.key"
-                  class="w-full text-left px-3.5 h-10 flex items-center gap-2.5 transition"
-                  :class="highlightedKey === e.key ? 'bg-accent/12 ring-1 ring-inset ring-accent/40 font-medium' : 'hover:bg-subtle/60'"
-                  @click="locateTarget(e)">
-            <PluginIcon :icon="fileIconName(e.item)" class="w-[18px] h-[18px] shrink-0" :class="fileIconColor(e.item)" />
+          <button
+            v-for="e in srcViewData.files"
+            :key="'s-' + e.key"
+            type="button"
+            :data-src-key="e.key"
+            class="w-full text-left px-3.5 h-10 flex items-center gap-2.5 transition-colors"
+            :class="highlightedKey === e.key ? 'bg-accent/10 ring-1 ring-inset ring-accent/40 font-medium' : 'hover:bg-subtle/50'"
+            @click="locateTarget(e)"
+          >
+            <PluginIcon :icon="fileIconName(e.item)" class="w-4 h-4 shrink-0" :class="fileIconColor(e.item)" />
             <span class="text-xs text-ink truncate flex-1">{{ e.item.original_name }}</span>
-            <span class="text-xs text-ink-muted truncate max-w-[140px] hidden sm:inline">→ {{ targetDirOf(e.item) || '根目录' }}</span>
+            <span class="text-xs text-ink-muted truncate max-w-[140px] hidden sm:inline">
+              -> {{ targetDirOf(e.item) || '根目录' }}
+            </span>
           </button>
-          <div v-if="!srcViewData.folders.length && !srcViewData.files.length" class="py-12 text-center text-xs text-ink-muted">当前目录为空</div>
+          <div v-if="!srcViewData.folders.length && !srcViewData.files.length" class="py-12 text-center text-xs text-ink-muted">
+            当前目录为空
+          </div>
         </div>
 
         <!-- Left Grid View -->
         <div v-else class="flex-1 overflow-y-auto loom-scroll p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 content-start">
-          <button v-for="f in srcViewData.folders" :key="'sfg-' + f.path"
-                  class="p-3 rounded-xl hover:bg-subtle/70 flex flex-col items-center gap-2 transition"
-                  @click="srcDir = f.path">
-            <div class="relative text-amber-500">
-              <PluginIcon icon="folder" class="w-10 h-10" />
-              <span class="absolute -bottom-1 -right-1.5 px-1.5 rounded-full bg-surface border border-subtle text-xs font-mono num-tabular text-ink-secondary">{{ f.count }}</span>
+          <button
+            v-for="f in srcViewData.folders"
+            :key="'sfg-' + f.path"
+            type="button"
+            class="p-3 rounded-lg hover:bg-subtle/70 flex flex-col items-center gap-2 transition-colors"
+            @click="srcDir = f.path"
+          >
+            <div class="relative text-amber-600 dark:text-amber-400">
+              <PluginIcon icon="folder" class="w-9 h-9" />
+              <span class="absolute -bottom-1 -right-1.5 px-1.5 rounded-full bg-surface border border-subtle text-[11px] font-mono num-tabular text-ink-secondary">
+                {{ f.count }}
+              </span>
             </div>
             <span class="text-xs font-medium text-ink text-center line-clamp-2 break-all">{{ f.name }}</span>
           </button>
-          <button v-for="e in srcViewData.files" :key="'sg-' + e.key" :data-src-key="e.key"
-                  class="p-3 rounded-xl flex flex-col items-center gap-2 transition"
-                  :class="highlightedKey === e.key ? 'ring-2 ring-accent bg-accent/12' : 'hover:bg-subtle/70'"
-                  @click="locateTarget(e)">
+          <button
+            v-for="e in srcViewData.files"
+            :key="'sg-' + e.key"
+            type="button"
+            :data-src-key="e.key"
+            class="p-3 rounded-lg flex flex-col items-center gap-2 transition-colors"
+            :class="highlightedKey === e.key ? 'ring-1 ring-accent bg-accent/10' : 'hover:bg-subtle/70'"
+            @click="locateTarget(e)"
+          >
             <div class="relative" :class="fileIconColor(e.item)">
-              <PluginIcon :icon="fileIconName(e.item)" class="w-10 h-10" />
-              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-xs font-mono text-ink-muted">{{ extOf(e.item.original_name, e.item.is_dir) }}</span>
+              <PluginIcon :icon="fileIconName(e.item)" class="w-9 h-9" />
+              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-[10px] font-mono text-ink-muted">
+                {{ extOf(e.item.original_name, e.item.is_dir) }}
+              </span>
             </div>
-            <span class="text-xs text-ink text-center line-clamp-2 break-all leading-snug" :title="e.item.original_name">{{ e.item.original_name }}</span>
+            <span class="text-xs text-ink text-center line-clamp-2 break-all leading-snug" :title="e.item.original_name">
+              {{ e.item.original_name }}
+            </span>
           </button>
-          <div v-if="!srcViewData.folders.length && !srcViewData.files.length" class="col-span-full py-12 text-center text-xs text-ink-muted">当前目录为空</div>
+          <div v-if="!srcViewData.folders.length && !srcViewData.files.length" class="col-span-full py-12 text-center text-xs text-ink-muted">
+            当前目录为空
+          </div>
         </div>
       </div>
 
-      <!-- RIGHT PANE: Interactive OpenList Target Browser -->
-      <div :class="mobilePane === 'target' ? 'flex' : 'hidden md:flex'"
-           class="loom-card rounded-xl overflow-hidden flex-col min-h-[340px] md:min-h-0 md:h-full">
-        <div class="h-10 px-3 border-b border-subtle flex items-center justify-between gap-2 text-xs shrink-0">
+      <!-- RIGHT PANE: Interactive Target Preview Browser -->
+      <div
+        :class="mobilePane === 'target' ? 'flex' : 'hidden md:flex'"
+        class="loom-panel rounded-xl overflow-hidden flex-col min-h-[340px] md:min-h-0 md:h-full"
+      >
+        <div class="h-10 px-3 border-b border-subtle bg-subtle/40 flex items-center justify-between gap-2 text-xs shrink-0">
           <div class="flex items-center gap-1.5 min-w-0 overflow-x-auto whitespace-nowrap">
-            <button v-if="dstDir && !isFlatFilter" title="返回上级" class="w-6 h-7 rounded-md bg-subtle hover:bg-accent/15 hover:text-accent flex items-center justify-center shrink-0 transition" @click="dstDir = parentOf(dstDir)">
+            <button
+              v-if="dstDir && !isFlatFilter"
+              type="button"
+              title="返回上级"
+              aria-label="目标预览返回上级"
+              class="w-6 h-6 rounded-md bg-surface border border-subtle hover:border-strong flex items-center justify-center shrink-0 transition-colors"
+              @click="dstDir = parentOf(dstDir)"
+            >
               <PluginIcon icon="arrowLeft" class="w-3.5 h-3.5" />
             </button>
-            <button class="font-semibold transition"
-                    :class="[dstDir ? 'text-ink-muted hover:text-accent' : 'text-ink', dragOverDir === '' ? 'px-1.5 rounded bg-accent/15 text-accent ring-1 ring-accent' : '']"
-                    @dragover.prevent="dragOverDir = ''"
-                    @dragleave="onDragLeaveDir($event, '')"
-                    @drop.prevent="onDropDir('')"
-                    @click="dstDir = ''">目标预览</button>
+            <button
+              type="button"
+              class="font-semibold transition-colors"
+              :class="[
+                dstDir ? 'text-ink-muted hover:text-accent' : 'text-ink',
+                dragOverDir === '' ? 'px-1.5 rounded bg-accent/15 text-accent ring-1 ring-accent' : ''
+              ]"
+              @dragover.prevent="dragOverDir = ''"
+              @dragleave="onDragLeaveDir($event, '')"
+              @drop.prevent="onDropDir('')"
+              @click="dstDir = ''"
+            >
+              目标预览
+            </button>
             <template v-if="!isFlatFilter" v-for="(c, idx) in dstCrumbs" :key="'dc-' + idx">
               <span class="text-ink-muted">/</span>
-              <button class="transition"
-                      :class="[idx === dstCrumbs.length - 1 ? 'font-semibold text-ink' : 'text-ink-muted hover:text-accent', dragOverDir === crumbPath(dstCrumbs, idx) ? 'px-1.5 rounded bg-accent/15 text-accent ring-1 ring-accent' : '']"
-                      @dragover.prevent="dragOverDir = crumbPath(dstCrumbs, idx)"
-                      @dragleave="onDragLeaveDir($event, crumbPath(dstCrumbs, idx))"
-                      @drop.prevent="onDropDir(crumbPath(dstCrumbs, idx))"
-                      @click="dstDir = crumbPath(dstCrumbs, idx)">{{ c }}</button>
+              <button
+                type="button"
+                class="transition-colors"
+                :class="[
+                  idx === dstCrumbs.length - 1 ? 'font-semibold text-ink' : 'text-ink-muted hover:text-accent',
+                  dragOverDir === crumbPath(dstCrumbs, idx) ? 'px-1.5 rounded bg-accent/15 text-accent ring-1 ring-accent' : ''
+                ]"
+                @dragover.prevent="dragOverDir = crumbPath(dstCrumbs, idx)"
+                @dragleave="onDragLeaveDir($event, crumbPath(dstCrumbs, idx))"
+                @drop.prevent="onDropDir(crumbPath(dstCrumbs, idx))"
+                @click="dstDir = crumbPath(dstCrumbs, idx)"
+              >
+                {{ c }}
+              </button>
             </template>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
-            <button v-if="clipboardKeys.length" class="h-7 px-2.5 rounded-md bg-accent text-white text-xs font-semibold" @click="pasteInto(dstDir)">粘贴到此 ({{ clipboardKeys.length }})</button>
+            <button
+              v-if="clipboardKeys.length"
+              type="button"
+              class="h-6 px-2.5 rounded-md bg-accent text-accent-fg text-xs font-semibold whitespace-nowrap"
+              @click="pasteInto(dstDir)"
+            >
+              粘贴到此 ({{ clipboardKeys.length }})
+            </button>
             <div class="inline-flex p-0.5 rounded-lg bg-subtle border border-subtle">
-              <button title="列表视图" class="w-6 h-7 rounded-md flex items-center justify-center transition" :class="dstView === 'list' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="setDstView('list')">
+              <button
+                type="button"
+                title="列表视图"
+                aria-label="目标预览列表视图"
+                class="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors"
+                :class="dstView === 'list' ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-muted hover:text-ink'"
+                @click="setDstView('list')"
+              >
                 <PluginIcon icon="list" class="w-3.5 h-3.5" />
+                <span class="hidden sm:inline">列表</span>
               </button>
-              <button title="图标网格视图" class="w-6 h-7 rounded-md flex items-center justify-center transition" :class="dstView === 'grid' ? 'bg-accent text-white shadow-sm' : 'text-ink-muted hover:text-ink'" @click="setDstView('grid')">
+              <button
+                type="button"
+                title="图标视图"
+                aria-label="目标预览图标视图"
+                class="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors"
+                :class="dstView === 'grid' ? 'bg-accent text-accent-fg shadow-sm font-semibold' : 'text-ink-muted hover:text-ink'"
+                @click="setDstView('grid')"
+              >
                 <PluginIcon icon="grid" class="w-3.5 h-3.5" />
+                <span class="hidden sm:inline">图标</span>
               </button>
             </div>
           </div>
@@ -642,178 +912,319 @@ function confirmReset() {
 
         <!-- Right List View -->
         <div v-if="dstView === 'list'" class="flex-1 overflow-y-auto loom-scroll divide-y divide-[var(--border-subtle)]">
-          <div v-for="f in dstViewData.folders" :key="'df-' + f.path"
-               class="h-10 px-3.5 flex items-center justify-between gap-2 cursor-pointer transition"
-               :class="dragOverDir === f.path ? 'bg-accent/15 ring-1 ring-inset ring-accent' : 'hover:bg-subtle/60'"
-               @dragover.prevent="dragOverDir = f.path"
-               @dragleave="onDragLeaveDir($event, f.path)"
-               @drop.prevent="onDropDir(f.path)"
-               @click="dstDir = f.path">
+          <div
+            v-for="f in dstViewData.folders"
+            :key="'df-' + f.path"
+            class="h-10 px-3.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+            :class="dragOverDir === f.path ? 'bg-accent/15 ring-1 ring-inset ring-accent' : 'hover:bg-subtle/50'"
+            @dragover.prevent="dragOverDir = f.path"
+            @dragleave="onDragLeaveDir($event, f.path)"
+            @drop.prevent="onDropDir(f.path)"
+            @click="dstDir = f.path"
+          >
             <div class="flex items-center gap-2.5 min-w-0">
-              <PluginIcon icon="folder" class="w-[18px] h-[18px] text-amber-500 shrink-0" />
+              <PluginIcon icon="folder" class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               <span class="text-xs font-medium text-ink truncate">{{ f.name }}</span>
-              <span v-if="f.conflicts" class="w-2 h-2 rounded-full bg-rose-500 shrink-0" title="目录内含重名冲突"></span>
+              <span v-if="f.conflicts" class="w-2 h-2 rounded-full bg-red-500 shrink-0" title="目录内含重名冲突" />
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <button v-if="clipboardKeys.length" class="h-6 px-2 rounded bg-accent text-white text-xs font-semibold" @click.stop="pasteInto(f.path)">粘贴</button>
+              <button
+                v-if="clipboardKeys.length"
+                type="button"
+                class="h-6 px-2 rounded bg-accent text-accent-fg text-xs font-semibold"
+                @click.stop="pasteInto(f.path)"
+              >
+                粘贴
+              </button>
               <span class="text-xs font-mono num-tabular text-ink-muted">{{ f.count }} 项</span>
             </div>
           </div>
 
-          <div v-for="e in dstViewData.files" :key="'d-' + e.key" :data-dst-key="e.key"
-               :draggable="editingKey !== e.key"
-               @dragstart="onDragStart($event, e.key)"
-               @dragend="draggingKey = ''; dragOverDir = null"
-               class="group px-3.5 flex flex-col justify-center transition"
-               :class="[
-                 e.item.reason || isFlatFilter ? 'py-2' : 'h-10',
-                 collisionKeys.has(e.key) || (e.item.fid && failedSet.has(e.item.fid))
-                   ? 'border-l-[3px] border-l-rose-500 bg-rose-500/[0.06]'
-                   : clipboardSet.has(e.key)
-                     ? 'bg-accent/[0.08]'
-                     : highlightedTargetKey === e.key
-                       ? 'bg-amber-500/15 ring-1 ring-inset ring-amber-400'
-                       : 'hover:bg-subtle/50',
-                 !e.item.selected ? 'opacity-55' : ''
-               ]">
+          <div
+            v-for="e in dstViewData.files"
+            :key="'d-' + e.key"
+            :data-dst-key="e.key"
+            :draggable="editingKey !== e.key"
+            @dragstart="onDragStart($event, e.key)"
+            @dragend="draggingKey = ''; dragOverDir = null"
+            class="group px-3.5 flex flex-col justify-center transition-colors"
+            :class="[
+              e.item.reason || isFlatFilter ? 'py-2' : 'h-10',
+              collisionKeys.has(e.key) || (e.item.fid && failedSet.has(e.item.fid))
+                ? 'border-l-[3px] border-l-red-500 bg-red-500/[0.06]'
+                : clipboardSet.has(e.key)
+                  ? 'bg-accent/[0.08]'
+                  : highlightedTargetKey === e.key
+                    ? 'bg-amber-500/15 ring-1 ring-inset ring-amber-400'
+                    : 'hover:bg-subtle/50',
+              !e.item.selected ? 'opacity-55' : ''
+            ]"
+          >
             <div class="flex items-center gap-2.5 min-w-0">
-              <input type="checkbox" v-model="e.item.selected" :disabled="!e.item.fid || e.item.locked" class="w-3.5 h-3.5 accent-blue-600 shrink-0 disabled:opacity-40" />
-              <PluginIcon :icon="fileIconName(e.item)" class="w-[18px] h-[18px] shrink-0" :class="fileIconColor(e.item)" />
+              <input
+                type="checkbox"
+                v-model="e.item.selected"
+                :disabled="!e.item.fid || e.item.locked"
+                class="w-3.5 h-3.5 shrink-0 disabled:opacity-40"
+              />
+              <PluginIcon :icon="fileIconName(e.item)" class="w-4 h-4 shrink-0" :class="fileIconColor(e.item)" />
               <div class="flex-1 min-w-0 flex items-center gap-1.5">
-                <input v-if="editingKey === e.key"
-                       :data-rename-input="e.key"
-                       v-model="editingDraft"
-                       draggable="false"
-                       @dragstart.stop.prevent
-                       @blur="finishRename(e.item)"
-                       @keyup.enter="finishRename(e.item)"
-                       @keyup.esc="cancelRename"
-                       class="w-full h-7 px-2 rounded-md text-xs font-mono bg-surface border border-accent focus:outline-none" />
-                <span v-else class="text-xs text-ink truncate cursor-text" :title="e.item.original_path || e.item.original_name" @dblclick="startRename(e.key, e.item.proposed_name)">{{ e.item.proposed_name }}</span>
-                <span v-if="e.item._manual" class="w-1.5 h-1.5 rounded-full bg-accent shrink-0" title="已微调"></span>
-                <span v-if="e.item.action_type === 'trash'" class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-xs font-semibold shrink-0">直删</span>
-                <span v-if="e.item.locked" class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold shrink-0">活跃锁定</span>
-                <span v-if="e.item.atomic" class="text-xs text-amber-600 dark:text-amber-400 shrink-0">整目录</span>
-                <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-semibold" @click="emit('extract', e.item)">
+                <input
+                  v-if="editingKey === e.key"
+                  :data-rename-input="e.key"
+                  v-model="editingDraft"
+                  draggable="false"
+                  @dragstart.stop.prevent
+                  @blur="finishRename(e.item)"
+                  @keyup.enter="finishRename(e.item)"
+                  @keyup.esc="cancelRename"
+                  class="w-full h-7 px-2 rounded-md text-xs font-mono bg-surface border border-accent focus:outline-none"
+                />
+                <span
+                  v-else
+                  class="text-xs text-ink truncate cursor-text"
+                  :class="e.item.action_type === 'trash' ? 'line-through text-ink-muted' : ''"
+                  :title="e.item.original_path || e.item.original_name"
+                  @dblclick="startRename(e.key, e.item.proposed_name)"
+                >
+                  {{ e.item.proposed_name }}
+                </span>
+                <span v-if="e.item._manual" class="w-1.5 h-1.5 rounded-full bg-accent shrink-0" title="已微调" />
+                <span v-if="e.item.action_type === 'trash'" class="px-1.5 py-0.5 rounded bg-red-500/10 text-red-700 dark:text-red-300 text-[11px] font-semibold shrink-0">
+                  直删
+                </span>
+                <span v-if="e.item.locked" class="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px] font-semibold shrink-0">
+                  活跃锁定
+                </span>
+                <span v-if="e.item.atomic" class="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px] font-medium shrink-0">
+                  整目录
+                </span>
+                <button
+                  v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode"
+                  type="button"
+                  :disabled="!!extractingPickcode"
+                  class="shrink-0 px-1.5 py-0.5 rounded bg-accent/10 text-accent text-[11px] font-semibold whitespace-nowrap"
+                  @click="emit('extract', e.item)"
+                >
                   {{ extractingPickcode === e.item.pickcode ? '解压中' : '云解压' }}
                 </button>
-                <button v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode" :disabled="!!extractingPickcode" class="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold" @click="emit('local-extract', e.item)">
-                  本地7z
+                <button
+                  v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode"
+                  type="button"
+                  :disabled="!!extractingPickcode"
+                  class="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-semibold whitespace-nowrap"
+                  @click="emit('local-extract', e.item)"
+                >
+                  本地 7z
                 </button>
               </div>
-              <div class="flex items-center gap-0.5 shrink-0 transition-opacity"
-                   :class="clipboardSet.has(e.key) || collisionKeys.has(e.key) ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'">
-                <button title="重命名" class="w-7 h-7 rounded-md hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key, e.item.proposed_name)">
+              <div
+                class="flex items-center gap-0.5 shrink-0 transition-opacity"
+                :class="clipboardSet.has(e.key) || collisionKeys.has(e.key) ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'"
+              >
+                <button
+                  type="button"
+                  title="重命名"
+                  aria-label="重命名文件"
+                  class="w-7 h-7 rounded-md hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center"
+                  @click="startRename(e.key, e.item.proposed_name)"
+                >
                   <PluginIcon icon="edit" class="w-3.5 h-3.5" />
                 </button>
-                <button title="定位原文件" class="w-7 h-7 rounded-md hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center" @click="locateSource(e)">
+                <button
+                  type="button"
+                  title="定位原文件"
+                  aria-label="定位原文件"
+                  class="w-7 h-7 rounded-md hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center"
+                  @click="locateSource(e)"
+                >
                   <PluginIcon icon="crosshair" class="w-3.5 h-3.5" />
                 </button>
-                <button title="剪贴移动" class="w-7 h-7 rounded-md flex items-center justify-center" :class="clipboardSet.has(e.key) ? 'bg-accent text-white' : 'hover:bg-subtle text-ink-secondary hover:text-ink'" @click="toggleCutSingle(e.key)">
+                <button
+                  type="button"
+                  title="剪贴移动"
+                  aria-label="剪贴移动文件"
+                  class="w-7 h-7 rounded-md flex items-center justify-center"
+                  :class="clipboardSet.has(e.key) ? 'bg-accent text-accent-fg' : 'hover:bg-subtle text-ink-secondary hover:text-ink'"
+                  @click="toggleCutSingle(e.key)"
+                >
                   <PluginIcon icon="scissors" class="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
-            <div v-if="isFlatFilter && targetDirOf(e.item)" class="pl-11 pt-0.5 text-xs text-ink-muted truncate">目标目录：{{ targetDirOf(e.item) }}</div>
-            <div v-if="e.item.reason" class="pl-11 pt-0.5 text-xs" :class="!e.item.fid ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'">{{ e.item.reason }}</div>
+            <div v-if="isFlatFilter && targetDirOf(e.item)" class="pl-11 pt-0.5 text-xs text-ink-muted truncate">
+              目标目录: {{ targetDirOf(e.item) }}
+            </div>
+            <div v-if="e.item.reason" class="pl-11 pt-0.5 text-xs" :class="!e.item.fid ? 'text-red-600 dark:text-red-400' : 'text-amber-700 dark:text-amber-300'">
+              {{ e.item.reason }}
+            </div>
           </div>
-          <div v-if="!dstViewData.folders.length && !dstViewData.files.length" class="py-12 text-center text-xs text-ink-muted">当前目录为空</div>
+          <div v-if="!dstViewData.folders.length && !dstViewData.files.length" class="py-12 text-center text-xs text-ink-muted">
+            当前目录为空
+          </div>
         </div>
 
-        <!-- Right Icon Grid View -->
+        <!-- Right Grid View -->
         <div v-else class="flex-1 overflow-y-auto loom-scroll p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 content-start">
-          <div v-for="f in dstViewData.folders" :key="'dfg-' + f.path"
-               class="relative p-3 rounded-xl flex flex-col items-center gap-2 cursor-pointer transition"
-               :class="dragOverDir === f.path ? 'ring-2 ring-accent bg-accent/15 scale-[1.02]' : 'hover:bg-subtle/70'"
-               @dragover.prevent="dragOverDir = f.path"
-               @dragleave="onDragLeaveDir($event, f.path)"
-               @drop.prevent="onDropDir(f.path)"
-               @click="dstDir = f.path">
-            <div class="relative text-amber-500">
-              <PluginIcon icon="folder" class="w-10 h-10" />
-              <span v-if="f.conflicts" class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-surface" title="含重名冲突"></span>
-              <span class="absolute -bottom-1 -right-1.5 px-1.5 rounded-full bg-surface border border-subtle text-xs font-mono num-tabular text-ink-secondary">{{ f.count }}</span>
+          <div
+            v-for="f in dstViewData.folders"
+            :key="'dfg-' + f.path"
+            class="relative p-3 rounded-lg flex flex-col items-center gap-2 cursor-pointer transition-colors"
+            :class="dragOverDir === f.path ? 'ring-1 ring-accent bg-accent/15' : 'hover:bg-subtle/70'"
+            @dragover.prevent="dragOverDir = f.path"
+            @dragleave="onDragLeaveDir($event, f.path)"
+            @drop.prevent="onDropDir(f.path)"
+            @click="dstDir = f.path"
+          >
+            <div class="relative text-amber-600 dark:text-amber-400">
+              <PluginIcon icon="folder" class="w-9 h-9" />
+              <span v-if="f.conflicts" class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-surface" title="含重名冲突" />
+              <span class="absolute -bottom-1 -right-1.5 px-1.5 rounded-full bg-surface border border-subtle text-[11px] font-mono num-tabular text-ink-secondary">
+                {{ f.count }}
+              </span>
             </div>
             <span class="text-xs font-medium text-ink text-center line-clamp-2 break-all">{{ f.name }}</span>
-            <button v-if="clipboardKeys.length" class="px-2 py-0.5 rounded bg-accent text-white text-xs font-semibold" @click.stop="pasteInto(f.path)">粘贴到此</button>
+            <button
+              v-if="clipboardKeys.length"
+              type="button"
+              class="px-2 py-0.5 rounded bg-accent text-accent-fg text-xs font-semibold"
+              @click.stop="pasteInto(f.path)"
+            >
+              粘贴到此
+            </button>
           </div>
 
-          <div v-for="e in dstViewData.files" :key="'dg-' + e.key" :data-dst-key="e.key"
-               :draggable="editingKey !== e.key"
-               @dragstart="onDragStart($event, e.key)"
-               @dragend="draggingKey = ''; dragOverDir = null"
-               class="group relative p-3 rounded-xl flex flex-col items-center gap-2 transition"
-               :class="[
-                 collisionKeys.has(e.key) || (e.item.fid && failedSet.has(e.item.fid))
-                   ? 'ring-1 ring-rose-500 bg-rose-500/[0.06]'
-                   : clipboardSet.has(e.key)
-                     ? 'ring-1 ring-accent bg-accent/[0.08]'
-                     : highlightedTargetKey === e.key
-                       ? 'ring-2 ring-amber-400 bg-amber-500/15'
-                       : 'hover:bg-subtle/70',
-                 !e.item.selected ? 'opacity-55' : ''
-               ]">
-            <input type="checkbox" v-model="e.item.selected" :disabled="!e.item.fid || e.item.locked" class="absolute top-2 left-2 w-3.5 h-3.5 accent-blue-600 transition-opacity" :class="e.item.selected ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'" />
-            <div class="absolute top-1.5 right-1.5 flex items-center gap-0.5 bg-surface/95 border border-subtle rounded-lg p-0.5 shadow-sm transition-opacity opacity-100 md:opacity-0 md:group-hover:opacity-100">
-              <button title="重命名" class="w-6 h-7 rounded hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key, e.item.proposed_name)">
+          <div
+            v-for="e in dstViewData.files"
+            :key="'dg-' + e.key"
+            :data-dst-key="e.key"
+            :draggable="editingKey !== e.key"
+            @dragstart="onDragStart($event, e.key)"
+            @dragend="draggingKey = ''; dragOverDir = null"
+            class="group relative p-3 rounded-lg flex flex-col items-center gap-2 transition-colors"
+            :class="[
+              collisionKeys.has(e.key) || (e.item.fid && failedSet.has(e.item.fid))
+                ? 'ring-1 ring-red-500 bg-red-500/[0.06]'
+                : clipboardSet.has(e.key)
+                  ? 'ring-1 ring-accent bg-accent/[0.08]'
+                  : highlightedTargetKey === e.key
+                    ? 'ring-2 ring-amber-400 bg-amber-500/15'
+                    : 'hover:bg-subtle/70',
+              !e.item.selected ? 'opacity-55' : ''
+            ]"
+          >
+            <input
+              type="checkbox"
+              v-model="e.item.selected"
+              :disabled="!e.item.fid || e.item.locked"
+              class="absolute top-2 left-2 w-3.5 h-3.5 transition-opacity"
+              :class="e.item.selected ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'"
+            />
+            <div class="absolute top-1.5 right-1.5 flex items-center gap-0.5 bg-surface/95 border border-subtle rounded-md p-0.5 transition-opacity opacity-100 md:opacity-0 md:group-hover:opacity-100">
+              <button type="button" title="重命名" aria-label="重命名文件" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key, e.item.proposed_name)">
                 <PluginIcon icon="edit" class="w-3.5 h-3.5" />
               </button>
-              <button title="定位原文件" class="w-6 h-7 rounded hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center" @click="locateSource(e)">
+              <button type="button" title="定位原文件" aria-label="定位原文件" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center" @click="locateSource(e)">
                 <PluginIcon icon="crosshair" class="w-3.5 h-3.5" />
               </button>
-              <button title="剪贴" class="w-6 h-7 rounded flex items-center justify-center" :class="clipboardSet.has(e.key) ? 'bg-accent text-white' : 'hover:bg-subtle text-ink-secondary'" @click="toggleCutSingle(e.key)">
+              <button type="button" title="剪贴" aria-label="剪贴文件" class="w-6 h-6 rounded flex items-center justify-center" :class="clipboardSet.has(e.key) ? 'bg-accent text-accent-fg' : 'hover:bg-subtle text-ink-secondary'" @click="toggleCutSingle(e.key)">
                 <PluginIcon icon="scissors" class="w-3.5 h-3.5" />
               </button>
             </div>
             <div class="relative mt-2" :class="fileIconColor(e.item)">
-              <PluginIcon :icon="fileIconName(e.item)" class="w-10 h-10" />
-              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-xs font-mono text-ink-muted">{{ extOf(e.item.proposed_name, e.item.is_dir) }}</span>
+              <PluginIcon :icon="fileIconName(e.item)" class="w-9 h-9" />
+              <span class="absolute -bottom-1 -right-2 px-1 rounded bg-surface border border-subtle text-[10px] font-mono text-ink-muted">
+                {{ extOf(e.item.proposed_name, e.item.is_dir) }}
+              </span>
             </div>
-            <input v-if="editingKey === e.key"
-                   :data-rename-input="e.key"
-                   v-model="editingDraft"
-                   draggable="false"
-                   @dragstart.stop.prevent
-                   @blur="finishRename(e.item)"
-                   @keyup.enter="finishRename(e.item)"
-                   @keyup.esc="cancelRename"
-                   class="w-full h-7 px-2 rounded-md text-xs font-mono bg-surface border border-accent focus:outline-none text-center" />
-            <span v-else class="text-xs text-ink text-center line-clamp-2 break-all leading-snug" :title="e.item.proposed_name" @dblclick="startRename(e.key, e.item.proposed_name)">{{ e.item.proposed_name }}</span>
+            <input
+              v-if="editingKey === e.key"
+              :data-rename-input="e.key"
+              v-model="editingDraft"
+              draggable="false"
+              @dragstart.stop.prevent
+              @blur="finishRename(e.item)"
+              @keyup.enter="finishRename(e.item)"
+              @keyup.esc="cancelRename"
+              class="w-full h-7 px-2 rounded-md text-xs font-mono bg-surface border border-accent focus:outline-none text-center"
+            />
+            <span
+              v-else
+              class="text-xs text-ink text-center line-clamp-2 break-all leading-snug"
+              :title="e.item.proposed_name"
+              @dblclick="startRename(e.key, e.item.proposed_name)"
+            >
+              {{ e.item.proposed_name }}
+            </span>
             <div class="flex items-center gap-1 flex-wrap justify-center">
-              <span v-if="e.item.atomic" class="text-xs text-amber-600 dark:text-amber-400">整目录</span>
-              <button v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode" :disabled="!!extractingPickcode" class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-semibold" @click.stop="emit('extract', e.item)">
+              <span v-if="e.item.atomic" class="text-[11px] text-amber-600 dark:text-amber-400">整目录</span>
+              <button
+                v-if="e.item.extract_route === 'cloud_115' && e.item.pickcode"
+                type="button"
+                :disabled="!!extractingPickcode"
+                class="px-1.5 py-0.5 rounded bg-accent/10 text-accent text-[11px] font-semibold"
+                @click.stop="emit('extract', e.item)"
+              >
                 {{ extractingPickcode === e.item.pickcode ? '解压中' : '云解压' }}
               </button>
-              <button v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode" :disabled="!!extractingPickcode" class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold" @click.stop="emit('local-extract', e.item)">
-                本地7z
+              <button
+                v-else-if="e.item.extract_route === 'local_7zz' && e.item.pickcode"
+                type="button"
+                :disabled="!!extractingPickcode"
+                class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-semibold"
+                @click.stop="emit('local-extract', e.item)"
+              >
+                本地 7z
               </button>
-              <span v-if="!e.item.fid" class="text-xs text-rose-500 font-medium">未匹配</span>
+              <span v-if="!e.item.fid" class="text-[11px] text-red-600 dark:text-red-400 font-medium">未匹配</span>
             </div>
           </div>
-          <div v-if="!dstViewData.folders.length && !dstViewData.files.length" class="col-span-full py-12 text-center text-xs text-ink-muted">当前目录为空</div>
+          <div v-if="!dstViewData.folders.length && !dstViewData.files.length" class="col-span-full py-12 text-center text-xs text-ink-muted">
+            当前目录为空
+          </div>
         </div>
       </div>
     </div>
 
     <!-- Sticky Bottom Clipboard Bar -->
-    <div v-if="clipboardKeys.length" class="fixed bottom-[calc(4.4rem+env(safe-area-inset-bottom))] md:bottom-5 inset-x-4 md:left-1/2 md:-translate-x-1/2 md:inset-x-auto md:min-w-[400px] z-40 rounded-xl bg-accent text-white px-4 py-2.5 flex items-center justify-between gap-3 text-xs shadow-2xl">
-      <span>已剪贴 <strong>{{ clipboardKeys.length }}</strong> 项 — 进入目标目录点「粘贴到此」</span>
-      <button class="shrink-0 px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 font-semibold" @click="clipboardKeys = []">取消</button>
+    <div
+      v-if="clipboardKeys.length"
+      class="loom-overlay fixed bottom-[calc(4.4rem+env(safe-area-inset-bottom))] md:bottom-5 inset-x-4 md:left-1/2 md:-translate-x-1/2 md:inset-x-auto md:min-w-[380px] z-40 rounded-lg bg-accent text-accent-fg px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
+    >
+      <span>已剪贴 <strong>{{ clipboardKeys.length }}</strong> 项，进入目标目录后点击「粘贴到此」</span>
+      <button type="button" class="shrink-0 px-2.5 py-1 rounded-md bg-white/20 hover:bg-white/30 font-semibold" @click="clipboardKeys = []">
+        取消
+      </button>
     </div>
 
     <!-- Confirm Reset Modal -->
-    <div v-if="confirmResetOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4 sm:p-6" @click.self="confirmResetOpen = false">
-      <div class="w-full max-w-md loom-card rounded-2xl border border-subtle shadow-2xl overflow-hidden">
-        <div class="px-6 py-4 border-b border-subtle flex items-center justify-between">
-          <h3 class="font-bold text-base text-ink">确认重置当前方案？</h3>
-          <button class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmResetOpen = false">关闭</button>
+    <div
+      v-if="confirmResetOpen"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="reset-wb-title"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4"
+      @click.self="confirmResetOpen = false"
+    >
+      <div class="loom-overlay w-full max-w-md bg-surface rounded-xl border border-subtle overflow-hidden">
+        <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between">
+          <h3 id="reset-wb-title" class="font-semibold text-lg text-ink">确认重置当前方案</h3>
+          <button type="button" aria-label="关闭重置确认弹窗" class="w-7 h-7 rounded-md border border-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="confirmResetOpen = false">
+            <PluginIcon icon="x" class="w-4 h-4" />
+          </button>
         </div>
-        <div class="p-6">
-          <p class="text-sm text-ink-secondary leading-relaxed">将清空本次所有的手工改名、移动和新建目录调整，恢复到初始扫描状态。</p>
+        <div class="p-5">
+          <p class="text-sm text-ink-secondary leading-relaxed">
+            将清空本次所有的手工改名、移动和新建目录调整，恢复到初始扫描状态。
+          </p>
         </div>
-        <div class="px-6 py-3.5 border-t border-subtle bg-subtle/35 flex justify-end gap-2.5">
-          <button class="h-9 px-4 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary" @click="confirmResetOpen = false">取消</button>
-          <button class="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition" @click="confirmReset">确认重置</button>
+        <div class="px-5 py-3 border-t border-subtle bg-subtle/35 flex justify-end gap-2">
+          <button type="button" class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary" @click="confirmResetOpen = false">
+            取消
+          </button>
+          <button type="button" class="h-8 px-4 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors" @click="confirmReset">
+            确认重置
+          </button>
         </div>
       </div>
     </div>

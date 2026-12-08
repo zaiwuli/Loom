@@ -17,6 +17,7 @@ import (
 	"github.com/zaiwuli/Loom/internal/extract"
 	"github.com/zaiwuli/Loom/internal/p115"
 	"github.com/zaiwuli/Loom/internal/storage"
+	"github.com/zaiwuli/Loom/internal/worker"
 )
 
 var (
@@ -82,9 +83,11 @@ func (s *Server) handleClearCache(w http.ResponseWriter, r *http.Request) {
 // handleLocalExtract streams an archive from 115 via fixed 32KB buffer and runs single-threaded 7-Zip fallback, purging temp cache on exit.
 func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Pickcode string `json:"pickcode"`
-		FileName string `json:"file_name"`
-		Password string `json:"password"`
+		Pickcode  string `json:"pickcode"`
+		FID       string `json:"fid"`
+		SourceCID string `json:"source_cid"`
+		FileName  string `json:"file_name"`
+		Password  string `json:"password"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -222,11 +225,19 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		buf := make([]byte, 32*1024)
-		_, copyErr := io.CopyBuffer(outFile, io.LimitReader(resp.Body, extract.DefaultMaxBytes+1), buf)
+		written, copyErr := io.CopyBuffer(outFile, io.LimitReader(resp.Body, extract.DefaultMaxBytes+1), buf)
 		outFile.Close()
 		resp.Body.Close()
 		if copyErr != nil {
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", "写入临时缓存失败："+copyErr.Error())
+			return
+		}
+		if written > extract.DefaultMaxBytes {
+			msg := fmt.Sprintf("压缩包体积超过本地解压上限（%d GiB），已中止下载", extract.DefaultMaxBytes/(1024*1024*1024))
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
+			s.store.AppendLog(bgCtx, "extract", "error", msg+"："+fileName)
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
+			s.notifyEvent(bgCtx, "failed", "Loom 本地 7z 解压失败", fileName+"\n"+msg)
 			return
 		}
 
@@ -268,6 +279,14 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 
 		msg := fmt.Sprintf("本地 7z 解压完成（共 %d 个文件，已自动清理临时缓存），输出：%s", len(res.Files), res.OutputPath)
 		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
+		if origFID := strings.TrimSpace(req.FID); origFID != "" && strings.TrimSpace(req.SourceCID) != "" {
+			s.handlePostExtractOriginal(bgCtx, worker.TaskItem{
+				ID:        taskID,
+				Kind:      "extract",
+				Title:     "本地 7z 兜底：" + fileName,
+				SourceURI: pickcode + "|" + origFID + "|" + strings.TrimSpace(req.SourceCID),
+			})
+		}
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
 		s.notifyEvent(bgCtx, "done", "Loom 本地 7z 解压完成", msg)

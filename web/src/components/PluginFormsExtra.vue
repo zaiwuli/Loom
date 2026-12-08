@@ -100,7 +100,7 @@ function setWhScope(mode) {
 }
 
 // 9. Bark Trigger
-const bark = ref({ enabled: false, device_key: '', window_sec: 90, scan_cid: '', scan_name: '', bark_prefix: '', auto_extract: true, forward_url: '' })
+const bark = ref({ enabled: false, device_key: '', window_sec: 90, scan_cid: '', scan_name: '', strip_prefix: '', bark_prefix: '', auto_extract: true, forward_url: '' })
 const barkMeta = ref({ active_signals: 0, last_signal_at: 0, last_summary: '' })
 
 // 10. API Tokens
@@ -434,7 +434,7 @@ defineExpose({ save, saving })
 
   <div v-else-if="pluginId === 'junk'" class="space-y-5">
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      <div class="rounded-2xl border border-subtle bg-subtle/30 p-4 space-y-3">
+      <div class="rounded-xl border border-subtle bg-subtle/30 p-4 space-y-3">
         <div class="flex items-start justify-between gap-3">
           <div>
             <div class="text-[15px] font-bold text-ink">小视频过滤阈值</div>
@@ -451,7 +451,7 @@ defineExpose({ save, saving })
         </div>
       </div>
 
-      <div class="rounded-2xl border border-subtle bg-subtle/30 p-4 space-y-3">
+      <div class="rounded-xl border border-subtle bg-subtle/30 p-4 space-y-3">
         <div class="flex items-start justify-between gap-3">
           <div>
             <div class="text-[15px] font-bold text-ink">含广告词文件体积上限</div>
@@ -470,7 +470,7 @@ defineExpose({ save, saving })
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      <div class="lg:col-span-5 rounded-2xl border border-subtle p-4 space-y-3.5">
+      <div class="lg:col-span-5 rounded-xl border border-subtle p-4 space-y-3.5">
         <div class="flex items-center justify-between">
           <div>
             <div class="text-[15px] font-bold text-ink">广告 / 垃圾文件后缀</div>
@@ -490,7 +490,7 @@ defineExpose({ save, saving })
         </div>
       </div>
 
-      <div class="lg:col-span-7 rounded-2xl border border-subtle p-4 space-y-3.5">
+      <div class="lg:col-span-7 rounded-xl border border-subtle p-4 space-y-3.5">
         <div class="flex items-center justify-between">
           <div>
             <div class="text-[15px] font-bold text-ink">广告关键词胶囊墙</div>
@@ -655,7 +655,7 @@ defineExpose({ save, saving })
     </div>
     <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
       <input type="checkbox" v-model="tg.bot_menu" class="w-4 h-4 accent-[rgb(var(--accent))]" />
-      <span>启用机器人快捷指令菜单</span>
+      <span>启用机器人快捷指令菜单（支持 /status、/tasks、/logs、/help）</span>
     </label>
     <div class="flex items-center gap-2">
       <button :disabled="testing" class="h-10 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold disabled:opacity-50" @click="testTelegram">{{ testing ? '发送中...' : '发送测试消息' }}</button>
@@ -724,14 +724,18 @@ defineExpose({ save, saving })
         <button class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="resetBarkKey">随机重置 Key</button>
       </div>
     </div>
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
       <div>
         <label class="block text-sm font-semibold text-ink-secondary mb-1.5">合并防抖窗口（秒，默认 90 秒）</label>
         <input v-model.number="bark.window_sec" type="number" min="10" max="600" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
       <div>
-        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">Bark 路径前缀过滤（可选，留空直接按通知路径扫描）</label>
-        <input v-model="bark.bark_prefix" placeholder="例如 /离线下载（留空则匹配通知中的任意 115 路径）" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">剥离虚拟挂载前缀（可选）</label>
+        <input v-model="bark.strip_prefix" placeholder="如 /115open（去掉 OpenList/CD2 挂载根名）" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
+      <div>
+        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">路径前缀过滤（可选，留空按通知路径扫描）</label>
+        <input v-model="bark.bark_prefix" placeholder="如 /最近接收/AVDB（留空则匹配任意路径）" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </div>
     <div>

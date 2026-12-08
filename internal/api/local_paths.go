@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/zaiwuli/Loom/internal/events"
@@ -387,17 +386,11 @@ func inspectMountPath(key, label, target string, minFreeGB int) LocalMountStatus
 		}
 	}
 
-	// Use POSIX W_OK (0x2) instead of creating temp probe files to avoid waking NAS HDDs or writing to FUSE mounts.
-	if syscall.Access(target, 0x2) == nil {
-		st.Writable = true
-	}
-
-	var fsStat syscall.Statfs_t
-	if err := syscall.Statfs(target, &fsStat); err == nil && fsStat.Bsize > 0 {
-		bsize := uint64(fsStat.Bsize)
-		st.TotalBytes = fsStat.Blocks * bsize
-		st.FreeBytes = fsStat.Bfree * bsize
-		st.AvailBytes = fsStat.Bavail * bsize
+	st.Writable = checkDirWritable(target)
+	if total, free, avail, ok := statFilesystem(target); ok {
+		st.TotalBytes = total
+		st.FreeBytes = free
+		st.AvailBytes = avail
 		st.TotalGB = round1(float64(st.TotalBytes) / (1024 * 1024 * 1024))
 		st.FreeGB = round1(float64(st.AvailBytes) / (1024 * 1024 * 1024))
 		if minFreeGB > 0 && st.AvailBytes < uint64(minFreeGB)*1024*1024*1024 {

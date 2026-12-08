@@ -299,18 +299,33 @@ func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
 	moved := 0
 	var firstErr error
 	for _, target := range cfg.Targets {
-		if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-			return moved, err
+		var targetFiles []p115.CloudFile
+		offset := 0
+		var listErr error
+		for pageIdx := 0; pageIdx < 30; pageIdx++ {
+			if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+				return moved, err
+			}
+			page, err := client.Files(ctx, target.CID, offset)
+			if err != nil {
+				listErr = err
+				break
+			}
+			targetFiles = append(targetFiles, page.Files...)
+			if page.NextOffset == nil || *page.NextOffset <= offset {
+				break
+			}
+			offset = *page.NextOffset
 		}
-		page, err := client.Files(ctx, target.CID, 0)
-		if err != nil {
+		if listErr != nil {
+			s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠读取父目录 %s 失败：%v", target.CID, listErr))
 			if firstErr == nil {
-				firstErr = err
+				firstErr = listErr
 			}
 			continue
 		}
 		var histRootCID string
-		for _, f := range page.Files {
+		for _, f := range targetFiles {
 			if !f.IsDir || !reStrictDateDir.MatchString(f.Name) || f.Name >= cutoff {
 				continue
 			}
@@ -318,8 +333,10 @@ func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
 				if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
 					break
 				}
+				var err error
 				histRootCID, err = client.EnsureFolder(ctx, target.CID, archiveTitle)
 				if err != nil {
+					s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建「%s」失败（父目录 %s）：%v", archiveTitle, target.CID, err))
 					if firstErr == nil {
 						firstErr = err
 					}
@@ -333,6 +350,10 @@ func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
 			}
 			yCID, err := client.EnsureFolder(ctx, histRootCID, yearFolder)
 			if err != nil {
+				s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建年份目录「%s」失败：%v", yearFolder, err))
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
 			if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
@@ -340,12 +361,21 @@ func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
 			}
 			mCID, err := client.EnsureFolder(ctx, yCID, ymFolder)
 			if err != nil {
+				s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建月份目录「%s」失败：%v", ymFolder, err))
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
 			if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
 				break
 			}
-			if err := client.BatchMove(ctx, target.CID, []string{f.FID}, mCID); err == nil {
+			if err := client.BatchMove(ctx, target.CID, []string{f.FID}, mCID); err != nil {
+				s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠移动「%s」失败：%v", f.Name, err))
+				if firstErr == nil {
+					firstErr = err
+				}
+			} else {
 				moved++
 			}
 		}
@@ -397,16 +427,85 @@ func (s *Server) runDueSchedules(ctx context.Context, now time.Time) {
 		}
 		sc.LastRunAt = now.Unix()
 		sc.LastStatus = "done"
-		sc.LastSummary = fmt.Sprintf("扫描到 %d 项待整理资源（策略：%s）", len(items), sc.Policy)
+		sc.LastSummary = fmt.Sprintf("扫描到 %d 项待整理资源（仅预览）", len(items))
+
+		if sc.Policy == "auto_safe_only" && len(items) > 0 {
+			maxAuto := sc.MaxAutoItems
+			if maxAuto <= 0 || maxAuto > 50 {
+				maxAuto = 50
+			}
+			safeItems := filterSafeScheduleItems(items, maxAuto)
+			if len(safeItems) == 0 {
+				sc.LastSummary = fmt.Sprintf("扫描到 %d 项，其中 0 项满足安全自动执行条件（需人工复核）", len(items))
+			} else {
+				execRes, _, execErr := s.executeWorkbenchPlan(ctx, workbenchExecuteRequest{
+					SourceCID:    sc.TargetCID,
+					OutputCID:    sc.OutputRootCID,
+					ConfirmTrash: false,
+					Items:        safeItems,
+				})
+				if execErr != nil {
+					sc.LastStatus = "failed"
+					sc.LastSummary = fmt.Sprintf("扫描到 %d 项，自动安全执行失败：%v", len(items), execErr)
+					changed = true
+					s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("定时计划「%s」自动执行失败：%v", sc.Name, execErr))
+					s.notifyEvent(ctx, "failed", "Loom 定时归档失败", fmt.Sprintf("计划「%s」：%s", sc.Name, sc.LastSummary))
+					continue
+				}
+				succ, _ := execRes["succeeded"].(int)
+				fail, _ := execRes["failed"].(int)
+				skipped := len(items) - len(safeItems)
+				sc.LastSummary = fmt.Sprintf("自动安全执行：成功 %d 项，失败 %d 项，跳过待复核/超限 %d 项", succ, fail, skipped)
+			}
+		}
+
 		changed = true
 		s.store.AppendLog(ctx, "archive", "info", fmt.Sprintf("定时计划「%s」执行完成：%s", sc.Name, sc.LastSummary))
-		if len(items) > 0 {
+		if len(items) > 0 && sc.Policy != "auto_safe_only" {
 			s.notifyEvent(ctx, "archive", "Loom 定时扫描完成", fmt.Sprintf("计划「%s」：%s", sc.Name, sc.LastSummary))
 		}
 	}
 	if changed {
 		_ = s.store.SetJSON(ctx, "schedules_config", list)
 	}
+}
+
+func filterSafeScheduleItems(items []WorkbenchPlanItem, maxAuto int) []WorkbenchPlanItem {
+	if maxAuto <= 0 {
+		maxAuto = 50
+	}
+	out := make([]WorkbenchPlanItem, 0, min(len(items), maxAuto))
+	seenDest := make(map[string]bool, len(items))
+	for _, it := range items {
+		if len(out) >= maxAuto {
+			break
+		}
+		if it.Locked || it.ReviewRequired {
+			continue
+		}
+		if it.ActionType == "trash" || it.ActionType == "delete" {
+			continue
+		}
+		if it.BundleKind == archive.BundleArchive {
+			continue
+		}
+		sub := strings.TrimSpace(it.TargetSubdir)
+		if sub == "" {
+			continue
+		}
+		name := strings.TrimSpace(it.ProposedName)
+		if name == "" {
+			name = it.OriginalName
+		}
+		destKey := strings.ToLower(sub + "::" + name)
+		if seenDest[destKey] {
+			continue
+		}
+		seenDest[destKey] = true
+		it.Selected = true
+		out = append(out, it)
+	}
+	return out
 }
 
 // matchCron5 evaluates standard 5-field cron expressions: minute hour dom month dow.

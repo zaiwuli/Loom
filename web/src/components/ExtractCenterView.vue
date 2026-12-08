@@ -2,6 +2,7 @@
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { api } from '../api/client'
 import { displayCIDName } from '../api/cidNames'
+import PluginIcon from './PluginIcon.vue'
 
 const props = defineProps({
   defaultCloudCid: { type: String, default: '' },
@@ -27,7 +28,7 @@ const routeFilter = ref('all')
 const truncated = ref(false)
 const customPassword = ref('')
 
-// ZIP Peek large modal state
+// ZIP Peek modal state
 const peekOpen = ref(false)
 const peekLoading = ref(false)
 const peekSubmitting = ref(false)
@@ -41,17 +42,23 @@ let scanReqSeq = 0
 let peekReqSeq = 0
 let prevBodyOverflow = ''
 
-watch(() => props.defaultCloudCid, (v) => {
-  if (v && !cloudTarget.value) {
-    cloudTarget.value = v
-    cloudTargetName.value = props.defaultCloudName || ''
+watch(
+  () => props.defaultCloudCid,
+  (v) => {
+    if (v && !cloudTarget.value) {
+      cloudTarget.value = v
+      cloudTargetName.value = props.defaultCloudName || ''
+    }
   }
-})
-watch(() => props.defaultLocalRoot, (v) => {
-  if (v && (localTarget.value === '/media' || !localTarget.value)) {
-    localTarget.value = v
+)
+watch(
+  () => props.defaultLocalRoot,
+  (v) => {
+    if (v && (localTarget.value === '/media' || !localTarget.value)) {
+      localTarget.value = v
+    }
   }
-})
+)
 
 function onPeekKeydown(e) {
   if (e.key === 'Escape' && peekOpen.value) {
@@ -77,10 +84,10 @@ onUnmounted(() => {
 })
 
 const ROUTE_META = {
-  cloud_115: { label: '115 云解压', cls: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 ring-blue-500/20' },
-  zip_range_peek: { label: 'ZIP 远程预检', cls: 'bg-violet-500/10 text-violet-600 dark:text-violet-300 ring-violet-500/20' },
-  local_7zz: { label: '本地 7zz', cls: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 ring-emerald-500/20' },
-  skip_missing_volume: { label: '分卷缺失', cls: 'bg-rose-500/10 text-rose-600 dark:text-rose-400 ring-rose-500/20' }
+  cloud_115: { label: '115 云解压', cls: 'bg-sky-500/10 text-sky-700 dark:text-sky-300' },
+  zip_range_peek: { label: 'ZIP 远程预检', cls: 'bg-accent/10 text-accent' },
+  local_7zz: { label: '本地 7zz', cls: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' },
+  skip_missing_volume: { label: '分卷缺失', cls: 'bg-red-500/10 text-red-700 dark:text-red-300' }
 }
 
 const routeCounts = computed(() => {
@@ -110,6 +117,21 @@ const filteredPeekEntries = computed(() => {
   if (!q) return list
   return list.filter((e) => (e.name || '').toLowerCase().includes(q))
 })
+
+function peekEntryIcon(e) {
+  if (e.is_dir) return 'folder'
+  if (e.encrypted) return 'fileLock'
+  const lower = String(e.name || '').toLowerCase()
+  if (/\.(mp4|mkv|avi|mov|wmv|ts|m2ts|webm|flv)$/.test(lower)) return 'film'
+  if (/\.(jpg|jpeg|png|webp|gif|bmp)$/.test(lower)) return 'image'
+  return 'file'
+}
+
+function peekEntryIconColor(e) {
+  if (e.is_dir) return 'text-amber-600 dark:text-amber-400'
+  if (e.encrypted) return 'text-amber-600 dark:text-amber-400'
+  return 'text-ink-muted'
+}
 
 function fmtSize(bytes) {
   const n = Number(bytes || 0)
@@ -206,9 +228,10 @@ async function openZipPeek(it) {
   peekOpen.value = true
   peekLoading.value = true
   try {
-    const body = it.mode === 'local'
-      ? { mode: 'local', local_path: it.local_path, file_name: it.name }
-      : { mode: 'cloud_115', pickcode: it.pickcode, file_name: it.name }
+    const body =
+      it.mode === 'local'
+        ? { mode: 'local', local_path: it.local_path, file_name: it.name }
+        : { mode: 'cloud_115', pickcode: it.pickcode, file_name: it.name }
     const res = await api('/api/v1/extract/peek', { method: 'POST', body, timeoutMs: 30000 })
     if (seq !== peekReqSeq) return
     peekData.value = res
@@ -234,7 +257,6 @@ async function submitSingle(it, forceRoute = '', explicitPwd = '') {
     })
     return
   }
-  // Auto-peek zip_range_peek before deciding cloud vs local 7zz so non-UTF8 / large password book ZIPs aren't blindly forced to cloud
   if (!forceRoute && route === 'zip_range_peek' && it.can_peek_zip) {
     try {
       const peek = await api('/api/v1/extract/peek', {
@@ -285,7 +307,7 @@ async function handleRowExtract(it) {
     const nextSub = new Set(submittedIds.value)
     nextSub.add(it.id)
     submittedIds.value = nextSub
-    emit('toast', `已提交解压任务：${it.name}（可在「任务中心」查看实时进度）`)
+    emit('toast', `已提交解压任务: ${it.name}（可在「任务中心」查看进度）`)
   } catch (e) {
     emit('toast', e.message)
   } finally {
@@ -319,10 +341,10 @@ async function submitSelected() {
   selectedIds.value = nextSel
   submitting.value = false
   if (failCount === 0) {
-    emit('toast', `已批量提交 ${okCount} 个解压任务，可在任务中心查看实时进度`)
+    emit('toast', `已批量提交 ${okCount} 个解压任务，可在任务中心查看进度`)
     emit('jump-tasks')
   } else {
-    emit('toast', `提交完成：成功 ${okCount} 个（已移出勾选），失败 ${failCount} 个（${lastErr}）`)
+    emit('toast', `提交完成: 成功 ${okCount} 个，失败 ${failCount} 个（${lastErr}）`)
   }
 }
 
@@ -336,7 +358,7 @@ async function triggerFromPeek(route) {
     selectedIds.value = nextSel
     const name = peekItem.value.name
     peekOpen.value = false
-    emit('toast', `已提交解压任务：${name}`)
+    emit('toast', `已提交解压任务: ${name}`)
     emit('jump-tasks')
   } catch (e) {
     emit('toast', e.message)
@@ -347,56 +369,92 @@ async function triggerFromPeek(route) {
 </script>
 
 <template>
-  <div class="max-w-5xl mx-auto space-y-4">
-    <!-- Top Control Card -->
-    <section class="loom-card rounded-2xl p-4 sm:p-5 space-y-4">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 class="text-base font-bold text-ink">解压中心</h2>
-          <p class="text-xs text-ink-muted mt-0.5">支持 115 云端与 NAS 本地挂载目录递归扫描、分卷归组、ZIP 零流量预检与单并发 7zz 解压</p>
-        </div>
-        <div class="inline-flex rounded-xl bg-subtle/80 p-0.5 border border-subtle shrink-0 self-start">
-          <button class="px-3.5 py-1.5 rounded-xl text-xs font-semibold transition"
-                  :class="mode === 'cloud_115' ? 'bg-surface text-accent dark:text-blue-300 shadow-sm' : 'text-ink-secondary hover:text-ink'"
-                  @click="switchMode('cloud_115')">
+  <div class="space-y-4">
+    <!-- Compact Control Bar -->
+    <section class="loom-panel rounded-xl p-4 space-y-3">
+      <div class="flex flex-col lg:flex-row lg:items-center gap-2.5">
+        <div class="inline-flex rounded-lg bg-subtle p-0.5 border border-subtle shrink-0 self-start">
+          <button
+            type="button"
+            class="h-8 px-3 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
+            :class="mode === 'cloud_115' ? 'bg-surface text-accent font-semibold shadow-sm' : 'text-ink-secondary hover:text-ink'"
+            @click="switchMode('cloud_115')"
+          >
             115 云端目录
           </button>
-          <button class="px-3.5 py-1.5 rounded-xl text-xs font-semibold transition"
-                  :class="mode === 'local' ? 'bg-surface text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-ink-secondary hover:text-ink'"
-                  @click="switchMode('local')">
+          <button
+            type="button"
+            class="h-8 px-3 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
+            :class="mode === 'local' ? 'bg-surface text-accent font-semibold shadow-sm' : 'text-ink-secondary hover:text-ink'"
+            @click="switchMode('local')"
+          >
             NAS 本地挂载
           </button>
         </div>
-      </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-        <div class="sm:col-span-6 flex gap-2">
-          <button v-if="mode === 'cloud_115'"
-                  type="button"
-                  :title="cloudTarget ? `CID: ${cloudTarget}` : ''"
-                  class="flex-1 min-w-0 h-10 px-3.5 rounded-xl text-xs text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 transition"
-                  @click="pickFolder">
-            <span class="truncate" :class="cloudTarget ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(cloudTarget, cloudTargetName, '留空默认扫描离线/云根目录') }}</span>
-            <span v-if="cloudTarget" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="cloudTarget = ''; cloudTargetName = ''">×</span>
+        <div class="flex-1 flex items-center gap-2 min-w-0">
+          <button
+            v-if="mode === 'cloud_115'"
+            type="button"
+            :title="cloudTarget ? `CID: ${cloudTarget}` : ''"
+            class="flex-1 min-w-0 h-9 px-3 rounded-lg text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 transition-colors"
+            @click="pickFolder"
+          >
+            <span class="flex items-center gap-2 min-w-0">
+              <PluginIcon icon="folder" class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span class="truncate" :class="cloudTarget ? 'text-ink font-medium' : 'text-ink-muted'">
+                {{ displayCIDName(cloudTarget, cloudTargetName, '留空默认扫描离线/云根目录') }}
+              </span>
+            </span>
+            <span
+              v-if="cloudTarget"
+              role="button"
+              aria-label="清空所选目录"
+              class="text-ink-muted hover:text-red-600 p-0.5 shrink-0"
+              @click.stop="cloudTarget = ''; cloudTargetName = ''"
+            >
+              <PluginIcon icon="x" class="w-3.5 h-3.5" />
+            </span>
           </button>
-          <input v-else
-                 v-model="localTarget"
-                 placeholder="NAS 本地挂载路径（如 /media/Downloads）"
-                 class="flex-1 min-w-0 h-10 px-3.5 rounded-xl font-mono text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pickFolder">
+          <input
+            v-else
+            v-model="localTarget"
+            placeholder="NAS 本地挂载路径（如 /media/Downloads）"
+            class="flex-1 min-w-0 h-9 px-3 rounded-lg font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:border-accent focus:outline-none transition-colors"
+          />
+          <button
+            type="button"
+            class="shrink-0 h-9 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink whitespace-nowrap transition-colors"
+            @click="pickFolder"
+          >
             选目录
           </button>
         </div>
-        <div class="sm:col-span-2">
-          <select v-model.number="maxDepth" class="w-full h-10 px-3 rounded-xl text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
+
+        <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+          <select
+            v-model.number="maxDepth"
+            aria-label="扫描递归深度"
+            class="h-9 px-2.5 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:border-accent focus:outline-none shrink-0"
+          >
             <option :value="2">深度 2 层</option>
             <option :value="4">深度 4 层</option>
             <option :value="6">深度 6 层</option>
           </select>
-        </div>
-        <div class="sm:col-span-4 flex gap-2">
-          <input v-model="customPassword" type="password" placeholder="附加密码（选填，优先于密码本）" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          <button :disabled="scanning" class="shrink-0 h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm shadow-blue-500/20 disabled:opacity-50 transition" @click="scanArchives">
+
+          <input
+            v-model="customPassword"
+            type="password"
+            placeholder="附加密码（选填）"
+            class="flex-1 sm:w-44 h-9 px-3 rounded-lg text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:border-accent focus:outline-none transition-colors"
+          />
+
+          <button
+            type="button"
+            :disabled="scanning"
+            class="shrink-0 h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-50"
+            @click="scanArchives"
+          >
             {{ scanning ? '扫描中...' : '扫描压缩包' }}
           </button>
         </div>
@@ -405,25 +463,45 @@ async function triggerFromPeek(route) {
       <!-- Filter & Batch Bar -->
       <div v-if="items.length" class="pt-3 border-t border-subtle flex flex-wrap items-center justify-between gap-2.5">
         <div class="flex flex-wrap items-center gap-1.5">
-          <button v-for="tabItem in [
-            { k: 'all', l: '全部', n: routeCounts.all },
-            { k: 'cloud_115', l: '115 云解压', n: routeCounts.cloud_115 },
-            { k: 'zip_range_peek', l: 'ZIP 远程预检', n: routeCounts.zip_range_peek },
-            { k: 'local_7zz', l: '本地 7zz', n: routeCounts.local_7zz },
-            { k: 'skip_missing_volume', l: '分卷缺失', n: routeCounts.skip_missing_volume }
-          ]" :key="tabItem.k"
-            class="px-2.5 py-1 rounded-xl text-xs font-medium border transition"
-            :class="routeFilter === tabItem.k ? 'border-accent bg-accent/10 text-accent dark:text-blue-300 font-semibold' : 'border-subtle bg-surface text-ink-secondary hover:border-strong'"
-            @click="routeFilter = tabItem.k">
+          <button
+            v-for="tabItem in [
+              { k: 'all', l: '全部', n: routeCounts.all },
+              { k: 'cloud_115', l: '115 云解压', n: routeCounts.cloud_115 },
+              { k: 'zip_range_peek', l: 'ZIP 远程预检', n: routeCounts.zip_range_peek },
+              { k: 'local_7zz', l: '本地 7zz', n: routeCounts.local_7zz },
+              { k: 'skip_missing_volume', l: '分卷缺失', n: routeCounts.skip_missing_volume }
+            ]"
+            :key="tabItem.k"
+            type="button"
+            class="h-7 px-2.5 rounded-md text-xs font-medium border whitespace-nowrap transition-colors"
+            :class="routeFilter === tabItem.k ? 'border-accent bg-accent/10 text-accent font-semibold' : 'border-subtle bg-surface text-ink-secondary hover:border-strong'"
+            @click="routeFilter = tabItem.k"
+          >
             {{ tabItem.l }} <span class="font-mono num-tabular ml-0.5">{{ tabItem.n }}</span>
           </button>
         </div>
-        <div class="flex items-center gap-2">
-          <input v-model="query" placeholder="筛选文件名..." class="w-40 h-8 px-2.5 rounded-xl text-xs border border-subtle bg-subtle/50 focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="h-8 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="toggleSelectAll">
+        <div class="flex items-center gap-2 flex-wrap">
+          <div class="relative">
+            <PluginIcon icon="search" class="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              v-model="query"
+              placeholder="筛选文件名..."
+              class="w-40 h-8 pl-8 pr-2.5 rounded-lg text-xs border border-subtle bg-subtle/50 focus:bg-surface focus:border-accent focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            class="h-8 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary whitespace-nowrap transition-colors"
+            @click="toggleSelectAll"
+          >
             {{ selectedVisibleCount >= selectableItems.length && selectableItems.length > 0 ? '取消全选' : '全选当前' }}
           </button>
-          <button :disabled="submitting || selectedVisibleCount === 0" class="h-8 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-45 transition" @click="submitSelected">
+          <button
+            type="button"
+            :disabled="submitting || selectedVisibleCount === 0"
+            class="h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-45"
+            @click="submitSelected"
+          >
             {{ submitting ? '提交中...' : `批量提交 (${selectedVisibleCount})` }}
           </button>
         </div>
@@ -431,12 +509,27 @@ async function triggerFromPeek(route) {
     </section>
 
     <!-- Archive Results List -->
-    <section class="loom-card rounded-2xl overflow-hidden">
-      <div v-if="scanning" class="py-16 text-center text-sm text-ink-muted">正在递归扫描压缩包并分析分卷与推荐路由...</div>
-      <div v-else-if="!items.length" class="py-16 text-center space-y-2 px-4">
-        <div class="text-sm font-medium text-ink">尚未扫描压缩包</div>
-        <p class="text-xs text-ink-muted">选择 115 云端目录或 NAS 本地挂载目录后点击「扫描压缩包」，系统会自动归组分卷并标注最佳解压路由。</p>
+    <section class="loom-panel rounded-xl overflow-hidden">
+      <div v-if="scanning" class="divide-y divide-[var(--border-subtle)]">
+        <div v-for="i in 5" :key="i" class="px-4 py-3.5 flex items-center gap-3 animate-pulse">
+          <div class="w-4 h-4 rounded bg-subtle shrink-0" />
+          <div class="flex-1 space-y-2">
+            <div class="h-3.5 bg-subtle rounded w-1/3" />
+            <div class="h-3 bg-subtle rounded w-1/2" />
+          </div>
+        </div>
       </div>
+
+      <div v-else-if="!items.length" class="py-16 text-center space-y-2.5 px-4">
+        <div class="w-10 h-10 mx-auto rounded-lg bg-subtle border border-subtle flex items-center justify-center text-ink-muted">
+          <PluginIcon icon="box" class="w-5 h-5" />
+        </div>
+        <div class="text-sm font-semibold text-ink">尚未扫描压缩包</div>
+        <p class="text-xs text-ink-muted max-w-md mx-auto">
+          选择 115 云端目录或 NAS 本地挂载目录后点击「扫描压缩包」，系统会自动归组分卷并标注最佳解压路由。
+        </p>
+      </div>
+
       <div v-else class="divide-y divide-[var(--border-subtle)]">
         <div v-if="truncated" class="px-4 py-2 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
           结果数量较多，已截断展示前 {{ items.length }} 组压缩包，建议缩小扫描子目录范围。
@@ -444,113 +537,205 @@ async function triggerFromPeek(route) {
         <div v-if="!filteredItems.length" class="py-12 text-center text-xs text-ink-muted">
           当前筛选条件下没有匹配的压缩包。
         </div>
-        <div v-for="it in filteredItems" :key="it.id" class="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-subtle/25 transition">
+        <div
+          v-for="it in filteredItems"
+          :key="it.id"
+          class="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-subtle/40 transition-colors"
+        >
           <div class="flex items-start gap-3 min-w-0 flex-1">
-            <input type="checkbox"
-                   :disabled="it.route === 'skip_missing_volume'"
-                   :checked="selectedIds.has(it.id)"
-                   class="mt-1 w-4 h-4 accent-blue-600 shrink-0 disabled:opacity-35"
-                   @change="toggleSelect(it.id)" />
+            <input
+              type="checkbox"
+              :disabled="it.route === 'skip_missing_volume'"
+              :checked="selectedIds.has(it.id)"
+              class="mt-1 w-4 h-4 rounded shrink-0 disabled:opacity-35"
+              @change="toggleSelect(it.id)"
+            />
             <div class="min-w-0 flex-1 space-y-1">
               <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-sm font-semibold text-ink break-all">{{ it.name }}</span>
-                <span v-if="it.volume_count > 1" class="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-300 ring-1 ring-inset ring-amber-500/20">
+                <span class="text-sm font-medium text-ink break-all">{{ it.name }}</span>
+                <span
+                  v-if="it.volume_count > 1"
+                  class="px-2 py-0.5 rounded-md text-xs font-medium bg-amber-500/10 text-amber-700 dark:text-amber-300 whitespace-nowrap"
+                >
                   {{ it.volume_count }} 卷
                 </span>
-                <span class="px-2 py-0.5 rounded-full text-xs font-semibold ring-1 ring-inset" :class="ROUTE_META[it.route]?.cls || ''">
+                <span
+                  class="px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap"
+                  :class="ROUTE_META[it.route]?.cls || 'bg-subtle text-ink-secondary'"
+                >
                   {{ ROUTE_META[it.route]?.label || it.route }}
                 </span>
               </div>
               <div class="text-xs text-ink-muted flex items-center gap-3 flex-wrap">
-                <span class="font-mono truncate max-w-full sm:max-w-[360px]" :title="it.rel_path">{{ it.rel_path }}</span>
+                <span class="font-mono truncate max-w-full sm:max-w-[380px]" :title="it.rel_path">{{ it.rel_path }}</span>
                 <span class="font-mono num-tabular shrink-0">{{ fmtSize(it.size) }}</span>
               </div>
-              <div class="text-xs" :class="it.route === 'skip_missing_volume' ? 'text-rose-500 dark:text-rose-400' : 'text-ink-secondary'">
+              <div
+                class="text-xs"
+                :class="it.route === 'skip_missing_volume' ? 'text-red-600 dark:text-red-400' : 'text-ink-secondary'"
+              >
                 {{ it.route_reason }}
               </div>
             </div>
           </div>
+
           <div class="flex items-center gap-2 shrink-0 pl-7 sm:pl-0">
-            <button v-if="it.can_peek_zip" class="h-8 px-3 rounded-xl border border-violet-500/30 bg-violet-500/10 text-violet-600 dark:text-violet-300 hover:bg-violet-600 hover:text-white text-xs font-semibold transition" @click="openZipPeek(it)">
+            <button
+              v-if="it.can_peek_zip"
+              type="button"
+              class="h-8 px-3 rounded-lg border border-accent/30 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-medium whitespace-nowrap transition-colors"
+              @click="openZipPeek(it)"
+            >
               ZIP 预检
             </button>
-            <button v-if="it.route !== 'skip_missing_volume'"
-                    :disabled="busyItemIds.has(it.id) || submitting"
-                    class="h-8 px-3 rounded-xl border border-subtle bg-surface hover:border-accent hover:text-accent text-xs font-semibold transition disabled:opacity-45"
-                    @click="handleRowExtract(it)">
-              {{ busyItemIds.has(it.id) ? '提交中...' : (submittedIds.has(it.id) ? '已提交' : '立即解压') }}
+            <button
+              v-if="it.route !== 'skip_missing_volume'"
+              type="button"
+              :disabled="busyItemIds.has(it.id) || submitting"
+              class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink whitespace-nowrap transition-colors disabled:opacity-45"
+              @click="handleRowExtract(it)"
+            >
+              {{ busyItemIds.has(it.id) ? '提交中...' : submittedIds.has(it.id) ? '已提交' : '立即解压' }}
             </button>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Large ZIP Remote/Local Peek Modal -->
-    <div v-if="peekOpen" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/65 backdrop-blur-sm p-0 sm:p-6 overscroll-contain" @click.self="peekOpen = false">
-      <div class="w-full sm:max-w-3xl h-[85dvh] sm:h-[72vh] sm:max-h-[760px] sm:min-h-[460px] loom-card rounded-t-2xl sm:rounded-2xl border border-subtle shadow-2xl overflow-hidden flex flex-col">
-        <div class="px-6 py-4 border-b border-subtle flex items-center justify-between gap-3 shrink-0 bg-surface">
+    <!-- ZIP Remote/Local Peek Modal -->
+    <div
+      v-if="peekOpen"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="zip-peek-title"
+      class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-0 sm:p-6 overscroll-contain"
+      @click.self="peekOpen = false"
+    >
+      <div class="loom-overlay w-full sm:max-w-3xl h-[85dvh] sm:h-[72vh] sm:max-h-[720px] sm:min-h-[440px] bg-surface rounded-t-xl sm:rounded-xl border border-subtle overflow-hidden flex flex-col">
+        <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between gap-3 shrink-0 bg-surface">
           <div class="min-w-0">
-            <h3 class="font-bold text-base text-ink truncate">ZIP 内部结构零流量预检</h3>
+            <h3 id="zip-peek-title" class="font-semibold text-lg text-ink truncate">ZIP 内部结构零流量预检</h3>
             <p class="text-xs font-mono text-ink-muted truncate mt-0.5">{{ peekItem?.name }}</p>
           </div>
-          <button class="h-8 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold text-ink-secondary shrink-0" @click="peekOpen = false">关闭</button>
+          <button
+            type="button"
+            aria-label="关闭预检弹窗"
+            class="w-8 h-8 rounded-lg border border-subtle bg-surface hover:border-strong text-ink-secondary hover:text-ink flex items-center justify-center shrink-0 transition-colors"
+            @click="peekOpen = false"
+          >
+            <PluginIcon icon="x" class="w-4 h-4" />
+          </button>
         </div>
 
-        <div v-if="peekLoading" class="flex-1 flex items-center justify-center text-sm text-ink-muted">
-          正在通过 HTTP Range 零流量读取 ZIP 中央目录...
+        <div v-if="peekLoading" class="flex-1 p-5 space-y-2.5">
+          <div class="text-xs text-ink-muted mb-3">正在通过 HTTP Range 零流量读取 ZIP 中央目录...</div>
+          <div v-for="i in 6" :key="i" class="h-9 rounded-lg bg-subtle animate-pulse" />
         </div>
+
         <div v-else-if="peekErr" class="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
-          <p class="text-sm text-rose-500 dark:text-rose-400">{{ peekErr }}</p>
-          <button class="h-9 px-4 rounded-xl border border-subtle bg-surface text-xs font-semibold" @click="openZipPeek(peekItem)">重试预检</button>
+          <p class="text-sm text-red-600 dark:text-red-400">{{ peekErr }}</p>
+          <button
+            type="button"
+            class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold"
+            @click="openZipPeek(peekItem)"
+          >
+            重试预检
+          </button>
         </div>
+
         <template v-else-if="peekData">
-          <div class="px-6 py-3 bg-subtle/35 border-b border-subtle flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div class="flex flex-wrap items-center gap-2 text-xs">
-              <span class="px-2.5 py-1 rounded-full bg-surface border border-subtle font-mono num-tabular text-ink">
+          <div class="px-5 py-2.5 bg-subtle/40 border-b border-subtle flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div class="flex flex-wrap items-center gap-1.5 text-xs">
+              <span class="px-2.5 py-0.5 rounded-md bg-surface border border-subtle font-mono num-tabular text-ink">
                 共 {{ peekData.total_entries }} 项
               </span>
-              <span class="px-2.5 py-1 rounded-full font-semibold"
-                    :class="peekData.has_encrypted ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'">
+              <span
+                class="px-2.5 py-0.5 rounded-full font-medium"
+                :class="peekData.has_encrypted ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'"
+              >
                 {{ peekData.has_encrypted ? `含加密文件 (${peekData.encrypted_count})` : '无密码加密' }}
               </span>
-              <span v-if="peekData.has_non_utf8" class="px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 font-semibold">
+              <span
+                v-if="peekData.has_non_utf8"
+                class="px-2.5 py-0.5 rounded-full bg-red-500/10 text-red-700 dark:text-red-300 font-medium"
+              >
                 非 UTF-8 编码（建议本地 7zz 防乱码）
               </span>
             </div>
             <div class="relative">
-              <input v-model="peekQuery" placeholder="搜索压缩包内文件..." class="w-48 h-8 pl-3 pr-7 rounded-xl text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
-              <button v-if="peekQuery" class="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-ink-muted hover:text-ink" @click="peekQuery = ''">✕</button>
+              <PluginIcon icon="search" class="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                v-model="peekQuery"
+                placeholder="搜索包内文件..."
+                class="w-44 h-8 pl-8 pr-7 rounded-lg text-xs border border-subtle bg-surface focus:border-accent focus:outline-none"
+              />
+              <button
+                v-if="peekQuery"
+                type="button"
+                aria-label="清空包内搜索词"
+                class="absolute right-1.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
+                @click="peekQuery = ''"
+              >
+                <PluginIcon icon="x" class="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
-          <div v-if="peekData.has_encrypted" class="px-6 py-2.5 bg-amber-500/10 border-b border-subtle flex items-center gap-2.5 shrink-0">
-            <span class="text-xs font-medium text-amber-700 dark:text-amber-300 shrink-0">解压密码：</span>
-            <input v-model="peekPassword" type="password" placeholder="留空则自动尝试密码本，也可在此直接输入" class="flex-1 h-8 px-3 rounded-xl text-xs border border-subtle bg-surface focus:outline-none focus:border-accent" />
+          <div
+            v-if="peekData.has_encrypted"
+            class="px-5 py-2.5 bg-amber-500/10 border-b border-subtle flex items-center gap-2.5 shrink-0"
+          >
+            <PluginIcon icon="key" class="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
+            <label for="zip-peek-pwd" class="text-xs font-medium text-amber-800 dark:text-amber-200 shrink-0">解压密码</label>
+            <input
+              id="zip-peek-pwd"
+              v-model="peekPassword"
+              type="password"
+              placeholder="留空则自动尝试密码本，也可在此直接输入"
+              class="flex-1 h-8 px-3 rounded-lg text-xs border border-subtle bg-surface focus:border-accent focus:outline-none"
+            />
           </div>
 
-          <div class="flex-1 overflow-y-auto loom-scroll px-6 py-3 space-y-1.5">
-            <div v-if="peekData.truncated" class="mb-2 px-3 py-1.5 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
+          <div class="flex-1 overflow-y-auto loom-scroll divide-y divide-[var(--border-subtle)] px-5">
+            <div v-if="peekData.truncated" class="my-2 px-3 py-1.5 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
               条目过多，仅展示前 {{ peekData.entries.length }} 项。
             </div>
             <div v-if="!filteredPeekEntries.length" class="py-12 text-center text-xs text-ink-muted">
               没有匹配的文件条目，可清空搜索词查看全部。
             </div>
-            <div v-for="(e, idx) in filteredPeekEntries" :key="`${e.name}_${idx}`" class="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl border border-subtle bg-surface text-xs">
+            <div
+              v-for="(e, idx) in filteredPeekEntries"
+              :key="`${e.name}_${idx}`"
+              class="flex items-center justify-between gap-3 py-2 text-xs"
+            >
               <div class="min-w-0 flex items-center gap-2">
-                <span class="shrink-0">{{ e.is_dir ? '📁' : (e.encrypted ? '🔒' : '📄') }}</span>
+                <PluginIcon :icon="peekEntryIcon(e)" class="w-4 h-4 shrink-0" :class="peekEntryIconColor(e)" />
                 <span class="font-mono text-ink truncate" :title="e.name">{{ e.name }}</span>
               </div>
-              <span class="shrink-0 font-mono num-tabular text-ink-muted">{{ e.is_dir ? '-' : fmtSize(e.uncompressed_size) }}</span>
+              <span class="shrink-0 font-mono num-tabular text-ink-muted">
+                {{ e.is_dir ? '-' : fmtSize(e.uncompressed_size) }}
+              </span>
             </div>
           </div>
 
-          <div class="px-6 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+          <div class="px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pb-3 border-t border-subtle bg-subtle/35 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
             <span class="text-xs text-ink-secondary">{{ peekData.reason }}</span>
-            <div class="flex items-center gap-2">
-              <button v-if="peekItem?.mode === 'cloud_115'" :disabled="peekSubmitting" class="h-9 px-4 rounded-xl border border-subtle bg-surface hover:border-accent text-xs font-semibold text-ink transition disabled:opacity-45" @click="triggerFromPeek('cloud_115')">
+            <div class="flex items-center gap-2 shrink-0">
+              <button
+                v-if="peekItem?.mode === 'cloud_115'"
+                type="button"
+                :disabled="peekSubmitting"
+                class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink whitespace-nowrap transition-colors disabled:opacity-45"
+                @click="triggerFromPeek('cloud_115')"
+              >
                 {{ peekSubmitting ? '提交中...' : '115 云解压' }}
               </button>
-              <button :disabled="peekSubmitting" class="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition disabled:opacity-45" @click="triggerFromPeek('local_7zz')">
+              <button
+                type="button"
+                :disabled="peekSubmitting"
+                class="h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-45"
+                @click="triggerFromPeek('local_7zz')"
+              >
                 {{ peekSubmitting ? '提交中...' : '本地 7zz 解压' }}
               </button>
             </div>

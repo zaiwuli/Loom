@@ -7,8 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -91,6 +92,9 @@ func TestLocalFoldersSecurityAndBrowsing(t *testing.T) {
 	// Symlink escaping outside media root
 	escapeLink := filepath.Join(media, "escape_link")
 	if err := os.Symlink(outside, escapeLink); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink privilege unavailable on Windows: %v", err)
+		}
 		t.Fatalf("symlink escape: %v", err)
 	}
 	// Symlink staying inside media root

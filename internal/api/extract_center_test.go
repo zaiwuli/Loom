@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -250,7 +251,12 @@ func TestConfigSymlinkEscapeBlocked(t *testing.T) {
 	_ = os.MkdirAll(work, 0o755)
 	_ = os.MkdirAll(outside, 0o755)
 	link := filepath.Join(media, "escape_out")
-	_ = os.Symlink(outside, link)
+	if err := os.Symlink(outside, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink privilege unavailable on Windows: %v", err)
+		}
+		t.Fatalf("symlink: %v", err)
+	}
 
 	srv := newTestServer(t, media, work)
 	payload, _ := json.Marshal(map[string]any{

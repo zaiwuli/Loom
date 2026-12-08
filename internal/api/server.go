@@ -141,6 +141,7 @@ func (s *Server) StartBackground(ctx context.Context) {
 	poller.Start(ctx)
 	s.startAutomation(ctx)
 	s.startLocalMonitor(ctx)
+	s.startTelegramBotPoller(ctx)
 	s.pluginMgr.StartBackground(ctx, s)
 }
 
