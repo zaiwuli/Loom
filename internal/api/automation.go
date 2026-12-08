@@ -57,13 +57,6 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 
 func isSameHostHeader(r *http.Request) bool {
 	reqHosts := []string{strings.TrimSpace(r.Host)}
-	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
-		for _, h := range strings.Split(fwd, ",") {
-			if h = strings.TrimSpace(h); h != "" {
-				reqHosts = append(reqHosts, h)
-			}
-		}
-	}
 	for _, raw := range []string{r.Header.Get("Origin"), r.Header.Get("Referer")} {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
@@ -122,7 +115,7 @@ func (s *Server) handleOfflineAutoExtract(ctx context.Context, t worker.TaskItem
 	if targetCID == "" {
 		return
 	}
-	items, err := s.scanWorkbenchItems(ctx, targetCID)
+	items, err := s.scanWorkbenchItemsWithPriority(ctx, targetCID, p115.P1ActiveTask)
 	if err != nil || len(items) == 0 {
 		return
 	}
@@ -282,6 +275,11 @@ func (s *Server) startAutomation(ctx context.Context) {
 
 // executeDateFolding moves expired YYYY-MM-DD folders from each target directory into <ArchiveTitle>/YYYY年/YYYY-MM/.
 func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
+	if !s.foldingMu.TryLock() {
+		return 0, fmt.Errorf("日期目录折叠正在执行中，请稍后再试")
+	}
+	defer s.foldingMu.Unlock()
+
 	cfg := FoldingConfig{KeepDays: 7, CleanEmpty: true, ArchiveTitle: "历史归档"}
 	_, _ = s.store.GetJSON(ctx, "folding_config", &cfg)
 	cfg = normalizeFoldingConfig(cfg)
@@ -303,8 +301,27 @@ func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
 	var firstErr error
 	var unifiedRootCID string
 	multiTargets := len(cfg.Targets) > 1
+	folderCache := make(map[string]string)
+
+	ensureCachedFolder := func(parentCID, name string) (string, error) {
+		k := parentCID + "/" + name
+		if cid, ok := folderCache[k]; ok {
+			return cid, nil
+		}
+		if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+			return "", err
+		}
+		cid, err := client.EnsureFolder(ctx, parentCID, name)
+		if err != nil {
+			return "", err
+		}
+		folderCache[k] = cid
+		return cid, nil
+	}
+
 	for _, target := range cfg.Targets {
 		var targetFiles []p115.CloudFile
+		var targetBreadcrumbs []p115.PathSegment
 		offset := 0
 		var listErr error
 		for pageIdx := 0; pageIdx < 30; pageIdx++ {
@@ -315,6 +332,9 @@ func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
 			if err != nil {
 				listErr = err
 				break
+			}
+			if pageIdx == 0 && len(page.Breadcrumbs) > 0 {
+				targetBreadcrumbs = page.Breadcrumbs
 			}
 			targetFiles = append(targetFiles, page.Files...)
 			if page.NextOffset == nil || *page.NextOffset <= offset {
@@ -327,109 +347,143 @@ func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
 			if firstErr == nil {
 				firstErr = listErr
 			}
+			if p115.IsFatalRiskError(listErr) {
+				return moved, listErr
+			}
 			continue
 		}
-		var histRootCID string
+
+		// Group expired YYYY-MM-DD folders by YYYY-MM so each month uses a single BatchMove (<= 50/batch).
+		byMonth := make(map[string][]p115.CloudFile)
+		var monthOrder []string
 		for _, f := range targetFiles {
 			if !f.IsDir || !reStrictDateDir.MatchString(f.Name) || f.Name >= cutoff {
 				continue
 			}
-			if histRootCID == "" {
-				if cfg.DestMode == "unified" {
-					if unifiedRootCID == "" {
-						if strings.EqualFold(cfg.DestRootName, archiveTitle) && cfg.DestRootCID != target.CID {
-							unifiedRootCID = cfg.DestRootCID
-						} else {
-							if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-								break
-							}
-							var err error
-							unifiedRootCID, err = client.EnsureFolder(ctx, cfg.DestRootCID, archiveTitle)
-							if err != nil {
-								s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建统一目录「%s」失败：%v", archiveTitle, err))
-								if firstErr == nil {
-									firstErr = err
-								}
-								break
-							}
-						}
-					}
-					if multiTargets {
-						srcLabel := strings.TrimSpace(target.Name)
-						if srcLabel == "" {
-							if err := s.gateway.Acquire(ctx, p115.P2Background); err == nil {
-								if segs, perr := client.DirectoryPath(ctx, target.CID); perr == nil && len(segs) > 0 {
-									srcLabel = strings.TrimSpace(segs[len(segs)-1])
-								}
-							}
-						}
-						if srcLabel == "" {
-							srcLabel = target.CID
-						}
-						if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-							break
-						}
-						var err error
-						histRootCID, err = client.EnsureFolder(ctx, unifiedRootCID, srcLabel)
-						if err != nil {
-							s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建来源子目录「%s」失败：%v", srcLabel, err))
-							if firstErr == nil {
-								firstErr = err
-							}
-							break
-						}
-					} else {
-						histRootCID = unifiedRootCID
-					}
+			ym := f.Name[:7]
+			if _, exists := byMonth[ym]; !exists {
+				monthOrder = append(monthOrder, ym)
+			}
+			byMonth[ym] = append(byMonth[ym], f)
+		}
+		if len(monthOrder) == 0 {
+			continue
+		}
+
+		var histRootCID string
+		if cfg.DestMode == "unified" {
+			if unifiedRootCID == "" {
+				if strings.EqualFold(cfg.DestRootName, archiveTitle) && cfg.DestRootCID != target.CID {
+					unifiedRootCID = cfg.DestRootCID
 				} else {
-					if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-						break
-					}
 					var err error
-					histRootCID, err = client.EnsureFolder(ctx, target.CID, archiveTitle)
+					unifiedRootCID, err = ensureCachedFolder(cfg.DestRootCID, archiveTitle)
 					if err != nil {
-						s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建「%s」失败（父目录 %s）：%v", archiveTitle, target.CID, err))
+						s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建统一目录「%s」失败：%v", archiveTitle, err))
 						if firstErr == nil {
 							firstErr = err
 						}
-						break
+						if p115.IsFatalRiskError(err) {
+							return moved, err
+						}
+						continue
 					}
 				}
 			}
-			yearFolder := f.Name[:4] + "年"
-			ymFolder := f.Name[:7]
-			if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-				break
+			if multiTargets {
+				srcLabel := strings.TrimSpace(target.Name)
+				if srcLabel == "" && len(targetBreadcrumbs) > 0 {
+					srcLabel = strings.TrimSpace(targetBreadcrumbs[len(targetBreadcrumbs)-1].Name)
+				}
+				if srcLabel == "" {
+					if err := s.gateway.Acquire(ctx, p115.P2Background); err == nil {
+						if crumbs, perr := client.DirectoryBreadcrumbs(ctx, target.CID); perr == nil && len(crumbs) > 0 {
+							srcLabel = strings.TrimSpace(crumbs[len(crumbs)-1].Name)
+						}
+					}
+				}
+				if srcLabel == "" {
+					srcLabel = target.CID
+				}
+				var err error
+				histRootCID, err = ensureCachedFolder(unifiedRootCID, srcLabel)
+				if err != nil {
+					s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建来源子目录「%s」失败：%v", srcLabel, err))
+					if firstErr == nil {
+						firstErr = err
+					}
+					if p115.IsFatalRiskError(err) {
+						return moved, err
+					}
+					continue
+				}
+			} else {
+				histRootCID = unifiedRootCID
 			}
-			yCID, err := client.EnsureFolder(ctx, histRootCID, yearFolder)
+		} else {
+			var err error
+			histRootCID, err = ensureCachedFolder(target.CID, archiveTitle)
+			if err != nil {
+				s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建「%s」失败（父目录 %s）：%v", archiveTitle, target.CID, err))
+				if firstErr == nil {
+					firstErr = err
+				}
+				if p115.IsFatalRiskError(err) {
+					return moved, err
+				}
+				continue
+			}
+		}
+
+		for _, ymFolder := range monthOrder {
+			group := byMonth[ymFolder]
+			yearFolder := ymFolder[:4] + "年"
+			yCID, err := ensureCachedFolder(histRootCID, yearFolder)
 			if err != nil {
 				s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建年份目录「%s」失败：%v", yearFolder, err))
 				if firstErr == nil {
 					firstErr = err
 				}
+				if p115.IsFatalRiskError(err) {
+					return moved, err
+				}
 				continue
 			}
-			if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-				break
-			}
-			mCID, err := client.EnsureFolder(ctx, yCID, ymFolder)
+			mCID, err := ensureCachedFolder(yCID, ymFolder)
 			if err != nil {
 				s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建月份目录「%s」失败：%v", ymFolder, err))
 				if firstErr == nil {
 					firstErr = err
 				}
+				if p115.IsFatalRiskError(err) {
+					return moved, err
+				}
 				continue
 			}
-			if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-				break
+			fids := make([]string, 0, len(group))
+			for _, f := range group {
+				fids = append(fids, f.FID)
 			}
-			if err := client.BatchMove(ctx, target.CID, []string{f.FID}, mCID); err != nil {
-				s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠移动「%s」失败：%v", f.Name, err))
-				if firstErr == nil {
-					firstErr = err
+			for start := 0; start < len(fids); start += 50 {
+				end := start + 50
+				if end > len(fids) {
+					end = len(fids)
 				}
-			} else {
-				moved++
+				chunk := fids[start:end]
+				if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+					return moved, err
+				}
+				if err := client.BatchMove(ctx, target.CID, chunk, mCID); err != nil {
+					s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠批量移动 %d 个「%s」目录失败：%v", len(chunk), ymFolder, err))
+					if firstErr == nil {
+						firstErr = err
+					}
+					if p115.IsFatalRiskError(err) {
+						return moved, err
+					}
+				} else {
+					moved += len(chunk)
+				}
 			}
 		}
 	}
@@ -468,7 +522,7 @@ func (s *Server) runDueSchedules(ctx context.Context, now time.Time) {
 		if !matchCron5(sc.CronExpr, now) {
 			continue
 		}
-		items, err := s.scanWorkbenchItems(ctx, sc.TargetCID)
+		items, err := s.scanWorkbenchItemsWithPriority(ctx, sc.TargetCID, p115.P2Background)
 		if err != nil {
 			sc.LastRunAt = now.Unix()
 			sc.LastStatus = "failed"

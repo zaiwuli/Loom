@@ -69,6 +69,9 @@ type Server struct {
 	pluginMgr        *plugins.Manager
 	workbenchExecMu  sync.Mutex
 	exportDirMu      sync.Mutex
+	foldingMu        sync.Mutex
+	cidMetaMu        sync.Mutex
+	cidMetaCache     map[string]cachedCIDMeta
 	barkWin          barkWindowState
 	idemp            idempCache
 	mux              *http.ServeMux
@@ -127,8 +130,16 @@ func (a pollerStoreAdapter) AppendLog(ctx context.Context, topic, level, msg str
 	a.store.AppendLog(ctx, topic, level, msg)
 }
 
+type cachedCIDMeta struct {
+	path        []string
+	breadcrumbs []p115.PathSegment
+	expiresAt   time.Time
+	negative    bool
+}
+
 func (s *Server) StartBackground(ctx context.Context) {
 	s.bgCtx = ctx
+	_, _ = s.store.FailOrphanedLocalExtractTasks(ctx)
 	poller := worker.NewPoller(pollerStoreAdapter{store: s.store}, s.bus, s.gateway, func() worker.OfflineClient {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
@@ -143,6 +154,15 @@ func (s *Server) StartBackground(ctx context.Context) {
 	s.startLocalMonitor(ctx)
 	s.startTelegramBotPoller(ctx)
 	s.pluginMgr.StartBackground(ctx, s)
+}
+
+func (s *Server) StopBackground() {
+	s.barkWin.mu.Lock()
+	if s.barkWin.timer != nil {
+		s.barkWin.timer.Stop()
+		s.barkWin.timer = nil
+	}
+	s.barkWin.mu.Unlock()
 }
 
 type persistedCircuitState struct {
@@ -622,6 +642,70 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 
 	var pathParts []string
 	breadcrumbs := []p115.PathSegment{{CID: "0", Name: "115 根目录"}}
+
+	if r.URL.Query().Get("meta_only") == "1" {
+		if cid == "0" {
+			writeJSON(w, http.StatusOK, map[string]any{"cid": cid, "path": pathParts, "breadcrumbs": breadcrumbs, "folders": []folderItem{}})
+			return
+		}
+		now := time.Now()
+		s.cidMetaMu.Lock()
+		if s.cidMetaCache != nil {
+			if entry, ok := s.cidMetaCache[cid]; ok && now.Before(entry.expiresAt) {
+				s.cidMetaMu.Unlock()
+				if entry.negative {
+					writeJSON(w, http.StatusBadGateway, map[string]any{"error": "目录反查暂不可用（冷却中）"})
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"cid": cid, "path": entry.path, "breadcrumbs": entry.breadcrumbs, "folders": []folderItem{}})
+				return
+			}
+		}
+		s.cidMetaMu.Unlock()
+
+		if err := s.gateway.Acquire(r.Context(), p115.P2Background); err != nil {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
+			return
+		}
+		crumbs, err := c.DirectoryBreadcrumbs(r.Context(), cid)
+		if err != nil {
+			s.cidMetaMu.Lock()
+			if s.cidMetaCache == nil {
+				s.cidMetaCache = make(map[string]cachedCIDMeta)
+			}
+			s.cidMetaCache[cid] = cachedCIDMeta{negative: true, expiresAt: time.Now().Add(5 * time.Minute)}
+			s.cidMetaMu.Unlock()
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		if len(crumbs) > 0 {
+			breadcrumbs = crumbs
+			for _, seg := range crumbs {
+				if seg.CID != "0" {
+					pathParts = append(pathParts, seg.Name)
+				}
+			}
+		}
+		s.cidMetaMu.Lock()
+		if s.cidMetaCache == nil {
+			s.cidMetaCache = make(map[string]cachedCIDMeta)
+		}
+		if len(s.cidMetaCache) >= 512 {
+			for k, v := range s.cidMetaCache {
+				if time.Now().After(v.expiresAt) {
+					delete(s.cidMetaCache, k)
+				}
+			}
+		}
+		s.cidMetaCache[cid] = cachedCIDMeta{
+			path:        append([]string(nil), pathParts...),
+			breadcrumbs: append([]p115.PathSegment(nil), breadcrumbs...),
+			expiresAt:   time.Now().Add(30 * time.Minute),
+		}
+		s.cidMetaMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"cid": cid, "path": pathParts, "breadcrumbs": breadcrumbs, "folders": []folderItem{}})
+		return
+	}
 
 	folders := make([]folderItem, 0, 32)
 	offset := 0
