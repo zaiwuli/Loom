@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { api } from '../api/client'
 import { displayCIDName } from '../api/cidNames'
 import DualTreePreview from './DualTreePreview.vue'
@@ -431,6 +431,10 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
       if (res.failed_ids?.length) allFailedIds.push(...res.failed_ids)
       if (res.rollback_plan) rollbackPlan.value = res.rollback_plan
       execProgress.value = { done: Math.min(i + chunk.length, chosen.length), total: chosen.length }
+      if (res.risk_halted) {
+        allErrors.push('触发 115 风控/限流保护，已立即停止后续批次，请等待冷却后重试')
+        break
+      }
     }
     errors.value = allErrors
     failedIds.value = allFailedIds
@@ -548,15 +552,21 @@ function onKeydown(e) {
   }
 }
 
-onMounted(() => {
-  loadSnapshotIfEmpty()
+function bindWorkbenchListeners() {
   document.addEventListener('click', onDocClick)
   window.addEventListener('keydown', onKeydown, true)
-})
-onUnmounted(() => {
+}
+function unbindWorkbenchListeners() {
   document.removeEventListener('click', onDocClick)
   window.removeEventListener('keydown', onKeydown, true)
+}
+onMounted(() => {
+  loadSnapshotIfEmpty()
+  bindWorkbenchListeners()
 })
+onActivated(bindWorkbenchListeners)
+onDeactivated(unbindWorkbenchListeners)
+onUnmounted(unbindWorkbenchListeners)
 
 defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
 </script>
