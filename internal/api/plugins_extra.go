@@ -29,13 +29,60 @@ type SourcesConfig struct {
 	Items []SourceItem `json:"items"`
 }
 
+type FoldingTarget struct {
+	CID  string `json:"cid"`
+	Name string `json:"name"`
+}
+
 type FoldingConfig struct {
-	Enabled      bool   `json:"enabled"`
-	KeepDays     int    `json:"keep_days"`
-	ParentCID    string `json:"parent_cid"`
-	ParentName   string `json:"parent_name"`
-	CleanEmpty   bool   `json:"clean_empty"`
-	ArchiveTitle string `json:"archive_title"`
+	Enabled      bool            `json:"enabled"`
+	KeepDays     int             `json:"keep_days"`
+	ParentCID    string          `json:"parent_cid,omitempty"`
+	ParentName   string          `json:"parent_name,omitempty"`
+	Targets      []FoldingTarget `json:"targets"`
+	CleanEmpty   bool            `json:"clean_empty"`
+	ArchiveTitle string          `json:"archive_title"`
+}
+
+func normalizeFoldingConfig(cfg FoldingConfig) FoldingConfig {
+	if cfg.KeepDays <= 0 {
+		cfg.KeepDays = 7
+	}
+	if cfg.KeepDays > 365 {
+		cfg.KeepDays = 365
+	}
+	cfg.ArchiveTitle = strings.TrimSpace(cfg.ArchiveTitle)
+	if cfg.ArchiveTitle == "" {
+		cfg.ArchiveTitle = "历史归档"
+	}
+	seen := map[string]struct{}{}
+	clean := make([]FoldingTarget, 0, len(cfg.Targets)+1)
+	for _, t := range cfg.Targets {
+		cid := strings.TrimSpace(t.CID)
+		if cid == "" {
+			continue
+		}
+		if _, dup := seen[cid]; dup {
+			continue
+		}
+		seen[cid] = struct{}{}
+		clean = append(clean, FoldingTarget{CID: cid, Name: strings.TrimSpace(t.Name)})
+	}
+	if len(clean) == 0 && strings.TrimSpace(cfg.ParentCID) != "" {
+		clean = append(clean, FoldingTarget{
+			CID:  strings.TrimSpace(cfg.ParentCID),
+			Name: strings.TrimSpace(cfg.ParentName),
+		})
+	}
+	cfg.Targets = clean
+	if len(clean) > 0 {
+		cfg.ParentCID = clean[0].CID
+		cfg.ParentName = clean[0].Name
+	} else {
+		cfg.ParentCID = ""
+		cfg.ParentName = ""
+	}
+	return cfg
 }
 
 type TelegramConfig struct {
@@ -171,12 +218,7 @@ func (s *Server) handlePutSchedules(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetFolding(w http.ResponseWriter, r *http.Request) {
 	cfg := FoldingConfig{KeepDays: 7, CleanEmpty: true, ArchiveTitle: "历史归档"}
 	_, _ = s.store.GetJSON(r.Context(), "folding_config", &cfg)
-	if cfg.KeepDays <= 0 {
-		cfg.KeepDays = 7
-	}
-	if strings.TrimSpace(cfg.ArchiveTitle) == "" {
-		cfg.ArchiveTitle = "历史归档"
-	}
+	cfg = normalizeFoldingConfig(cfg)
 	writeJSON(w, http.StatusOK, cfg)
 }
 
@@ -186,34 +228,31 @@ func (s *Server) handlePutFolding(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	if req.KeepDays < 1 {
-		req.KeepDays = 1
+	// If caller explicitly sent targets (even empty), do not re-populate from legacy parent_cid.
+	if req.Targets != nil && len(req.Targets) == 0 {
+		req.ParentCID = ""
+		req.ParentName = ""
 	}
-	if req.KeepDays > 365 {
-		req.KeepDays = 365
-	}
-	if strings.TrimSpace(req.ArchiveTitle) == "" {
-		req.ArchiveTitle = "历史归档"
-	}
+	req = normalizeFoldingConfig(req)
 	if err := s.store.SetJSON(r.Context(), "folding_config", req); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	s.store.AppendLog(r.Context(), "plugins", "info", fmt.Sprintf("已更新日期目录自动折叠策略（保留近 %d 天）", req.KeepDays))
+	s.store.AppendLog(r.Context(), "plugins", "info", fmt.Sprintf("已更新日期目录自动折叠策略（保留近 %d 天，共 %d 个目录）", req.KeepDays, len(req.Targets)))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": req})
 }
 
 func (s *Server) loadTelegramConfig(ctx context.Context) (TelegramConfig, string) {
 	cfg := TelegramConfig{NotifyDone: true, NotifyFailed: true, NotifyArchive: true}
 	_, _ = s.store.GetJSON(ctx, "telegram_config", &cfg)
-	plain := ""
-	if cfg.BotTokenSealed != "" {
+	plain := strings.TrimSpace(cfg.BotToken)
+	if plain == "" && cfg.BotTokenSealed != "" {
 		if dec, err := s.store.OpenString(cfg.BotTokenSealed); err == nil {
 			plain = strings.TrimSpace(dec)
 		}
 	}
+	cfg.BotToken = plain
 	cfg.HasToken = plain != ""
-	cfg.BotToken = ""
 	cfg.BotTokenSealed = ""
 	return cfg, plain
 }
@@ -229,15 +268,7 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	oldCfg, oldToken := s.loadTelegramConfig(r.Context())
 	apiBase, baseErr := validateHTTPURL(req.APIBase)
-	tokenToSave := oldToken
-	if strings.TrimSpace(req.BotToken) != "" {
-		tokenToSave = strings.TrimSpace(req.BotToken)
-	} else if !sameURLHost(oldCfg.APIBase, apiBase) {
-		// Changing Telegram API base host invalidates old sealed token to prevent credential exfiltration.
-		tokenToSave = ""
-	}
 	if baseErr != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Telegram 反代地址无效：" + baseErr.Error()})
 		return
@@ -249,8 +280,10 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	tokenToSave := strings.TrimSpace(req.BotToken)
 	save := TelegramConfig{
 		Enabled:       req.Enabled,
+		BotToken:      tokenToSave,
 		ChatID:        strings.TrimSpace(req.ChatID),
 		APIBase:       apiBase,
 		ProxyURL:      proxyURL,
@@ -260,19 +293,10 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 		NotifyArchive: req.NotifyArchive,
 		HasToken:      tokenToSave != "",
 	}
-	if tokenToSave != "" {
-		sealed, err := s.store.SealString(tokenToSave)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-		save.BotTokenSealed = sealed
-	}
 	if err := s.store.SetJSON(r.Context(), "telegram_config", save); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	save.BotTokenSealed = ""
 	s.store.AppendLog(r.Context(), "notify", "info", "已保存 Telegram 机器人通知配置")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": save})
 }

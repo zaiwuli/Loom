@@ -280,11 +280,12 @@ func (s *Server) startAutomation(ctx context.Context) {
 	}()
 }
 
-// executeDateFolding moves expired YYYY-MM-DD folders from folding.ParentCID into <ArchiveTitle>/YYYY年/YYYY-MM/.
+// executeDateFolding moves expired YYYY-MM-DD folders from each target directory into <ArchiveTitle>/YYYY年/YYYY-MM/.
 func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
 	cfg := FoldingConfig{KeepDays: 7, CleanEmpty: true, ArchiveTitle: "历史归档"}
 	_, _ = s.store.GetJSON(ctx, "folding_config", &cfg)
-	if !cfg.Enabled || strings.TrimSpace(cfg.ParentCID) == "" {
+	cfg = normalizeFoldingConfig(cfg)
+	if !cfg.Enabled || len(cfg.Targets) == 0 {
 		return 0, nil
 	}
 	s.mu.RLock()
@@ -293,64 +294,69 @@ func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
 	if client == nil {
 		return 0, fmt.Errorf("未连接 115 网盘")
 	}
-	if cfg.KeepDays < 1 {
-		cfg.KeepDays = 7
-	}
 	cutoff := time.Now().AddDate(0, 0, -cfg.KeepDays).Format("2006-01-02")
-	if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-		return 0, err
-	}
-	page, err := client.Files(ctx, cfg.ParentCID, 0)
-	if err != nil {
-		return 0, err
-	}
-	archiveTitle := strings.TrimSpace(cfg.ArchiveTitle)
-	if archiveTitle == "" {
-		archiveTitle = "历史归档"
-	}
+	archiveTitle := cfg.ArchiveTitle
 	moved := 0
-	var histRootCID string
-	for _, f := range page.Files {
-		if !f.IsDir || !reStrictDateDir.MatchString(f.Name) || f.Name >= cutoff {
+	var firstErr error
+	for _, target := range cfg.Targets {
+		if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+			return moved, err
+		}
+		page, err := client.Files(ctx, target.CID, 0)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
-		if histRootCID == "" {
+		var histRootCID string
+		for _, f := range page.Files {
+			if !f.IsDir || !reStrictDateDir.MatchString(f.Name) || f.Name >= cutoff {
+				continue
+			}
+			if histRootCID == "" {
+				if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+					break
+				}
+				histRootCID, err = client.EnsureFolder(ctx, target.CID, archiveTitle)
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					break
+				}
+			}
+			yearFolder := f.Name[:4] + "年"
+			ymFolder := f.Name[:7]
 			if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
 				break
 			}
-			histRootCID, err = client.EnsureFolder(ctx, cfg.ParentCID, archiveTitle)
+			yCID, err := client.EnsureFolder(ctx, histRootCID, yearFolder)
 			if err != nil {
-				return moved, err
+				continue
 			}
-		}
-		yearFolder := f.Name[:4] + "年"
-		ymFolder := f.Name[:7]
-		if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-			break
-		}
-		yCID, err := client.EnsureFolder(ctx, histRootCID, yearFolder)
-		if err != nil {
-			continue
-		}
-		if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-			break
-		}
-		mCID, err := client.EnsureFolder(ctx, yCID, ymFolder)
-		if err != nil {
-			continue
-		}
-		if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-			break
-		}
-		if err := client.BatchMove(ctx, cfg.ParentCID, []string{f.FID}, mCID); err == nil {
-			moved++
+			if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+				break
+			}
+			mCID, err := client.EnsureFolder(ctx, yCID, ymFolder)
+			if err != nil {
+				continue
+			}
+			if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+				break
+			}
+			if err := client.BatchMove(ctx, target.CID, []string{f.FID}, mCID); err == nil {
+				moved++
+			}
 		}
 	}
 	if moved > 0 {
-		msg := fmt.Sprintf("日期目录自动折叠完成：已将 %d 个过期日期目录收纳进「%s」", moved, archiveTitle)
+		msg := fmt.Sprintf("日期目录自动折叠完成：已从 %d 个父目录将 %d 个过期日期目录收纳进「%s」", len(cfg.Targets), moved, archiveTitle)
 		s.store.AppendLog(ctx, "archive", "info", msg)
 		s.bus.Publish(events.Event{Type: "folding_done", Topic: "archive", Message: msg})
 		s.notifyEvent(ctx, "archive", "Loom 日期目录折叠完成", msg)
+	} else if firstErr != nil {
+		return 0, firstErr
 	}
 	return moved, nil
 }
