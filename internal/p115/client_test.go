@@ -357,8 +357,8 @@ func TestClientWritesAreStrictlySingleFlight(t *testing.T) {
 func TestExportDirStartStatusAndDownload(t *testing.T) {
 	var statusCalls int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/files/export_dir":
+		switch {
+		case r.URL.Path == "/files/export_dir" && r.Method == http.MethodPost:
 			if err := r.ParseForm(); err != nil {
 				t.Errorf("parse form: %v", err)
 			}
@@ -366,14 +366,17 @@ func TestExportDirStartStatusAndDownload(t *testing.T) {
 				t.Errorf("unexpected export_dir form: %v", r.Form)
 			}
 			_, _ = w.Write([]byte(`{"state":true,"data":{"export_id":556677}}`))
-		case "/files/export_dir_status":
+		case r.URL.Path == "/files/export_dir" && r.Method == http.MethodGet:
+			if r.URL.Query().Get("export_id") != "556677" {
+				t.Errorf("unexpected export_id query: %s", r.URL.RawQuery)
+			}
 			n := atomic.AddInt32(&statusCalls, 1)
 			if n == 1 {
 				_, _ = w.Write([]byte(`{"state":true,"data":{}}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"state":true,"data":{"export_id":"556677","file_id":"112233","file_name":"目录树.txt","pick_code":"pc_tree_1"}}`))
-		case "/dl/tree.txt":
+		case r.URL.Path == "/dl/tree.txt":
 			_, _ = w.Write([]byte("|——待整理\r\n|  |——测试.mkv"))
 		default:
 			http.NotFound(w, r)

@@ -69,25 +69,31 @@ func telegramQuickMenuMarkup() map[string]any {
 	}
 }
 
-func (s *Server) syncTelegramBotMenu(cfg TelegramConfig, token string) {
+func (s *Server) syncTelegramBotMenu(cfg TelegramConfig, token string) bool {
 	defer func() { _ = recover() }()
 	if token == "" {
-		return
+		return false
 	}
 	payload, _ := json.Marshal(map[string]any{"commands": telegramBotCommands()})
 	hc := buildProxyHTTPClient(cfg.ProxyURL, 12*time.Second)
 	resp, err := hc.Post(telegramAPIEndpoint(cfg.APIBase, token, "setMyCommands"), "application/json", bytes.NewReader(payload))
 	if err != nil {
 		s.store.AppendLog(context.Background(), "notify", "warn", "同步 Telegram 快捷指令菜单失败："+scrubTelegramToken(err.Error(), token))
-		return
+		return false
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		s.store.AppendLog(context.Background(), "notify", "warn", fmt.Sprintf("同步 Telegram 快捷指令菜单返回 HTTP %d", resp.StatusCode))
+		return false
+	}
+	return true
 }
 
 func (s *Server) startTelegramBotPoller(ctx context.Context) {
 	go func() {
 		var offset int64
 		var syncedToken string
+		var lastMenuTry time.Time
 		for {
 			if ctx.Err() != nil {
 				return
@@ -95,6 +101,7 @@ func (s *Server) startTelegramBotPoller(ctx context.Context) {
 			cfg, token := s.loadTelegramConfig(ctx)
 			if !cfg.Enabled || !cfg.BotMenu || token == "" || strings.TrimSpace(cfg.ChatID) == "" {
 				syncedToken = ""
+				lastMenuTry = time.Time{}
 				select {
 				case <-ctx.Done():
 					return
@@ -102,9 +109,11 @@ func (s *Server) startTelegramBotPoller(ctx context.Context) {
 				}
 				continue
 			}
-			if syncedToken != token {
-				s.syncTelegramBotMenu(cfg, token)
-				syncedToken = token
+			if syncedToken != token && time.Since(lastMenuTry) >= 60*time.Second {
+				lastMenuTry = time.Now()
+				if s.syncTelegramBotMenu(cfg, token) {
+					syncedToken = token
+				}
 			}
 			nextOffset, err := s.pollTelegramCommandsOnce(ctx, cfg, token, offset)
 			if err != nil {

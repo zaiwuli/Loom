@@ -1224,10 +1224,10 @@ func (c *Client) ExportDirStart(ctx context.Context, cid string, layerLimit int)
 	return exportID, nil
 }
 
-// ExportDirStatus polls a 115 server-side directory tree export task (GET /files/export_dir_status).
+// ExportDirStatus polls a 115 server-side directory tree export task (GET /files/export_dir?export_id=...).
 func (c *Client) ExportDirStatus(ctx context.Context, exportID string) (ExportDirResult, error) {
 	q := url.Values{"export_id": {strings.TrimSpace(exportID)}}
-	resp, err := c.doJSON(ctx, http.MethodGet, c.webAPIBase+"/files/export_dir_status?"+q.Encode(), nil, false)
+	resp, err := c.doJSON(ctx, http.MethodGet, c.webAPIBase+"/files/export_dir?"+q.Encode(), nil, false)
 	if err != nil {
 		return ExportDirResult{}, err
 	}

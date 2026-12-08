@@ -313,99 +313,13 @@ func (s *Server) handleExport115Tree(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) export115TreeCloudFull(w http.ResponseWriter, r *http.Request, client *p115.Client, cid string) {
-	if !s.exportDirMu.TryLock() {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "已有云端目录树导出任务正在进行中，115 同账号一次只允许运行一个导出任务，请稍候"})
-		return
-	}
-	defer s.exportDirMu.Unlock()
-
 	ctx := r.Context()
-	if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-		return
-	}
-	exportID, err := client.ExportDirStart(ctx, cid, 0)
+	nodes, status, err := s.collectCloudFullNodes(ctx, client, cid)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "提交 115 云端导出目录树失败：" + err.Error()})
+		s.store.AppendLog(ctx, "workbench", "warn", fmt.Sprintf("115 云端导出目录清单失败（CID %s）：%v", cid, err))
+		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-
-	pollDelays := []time.Duration{
-		2 * time.Second,
-		2 * time.Second,
-		3 * time.Second,
-		3 * time.Second,
-		4 * time.Second,
-		5 * time.Second,
-	}
-	deadline := time.Now().Add(120 * time.Second)
-	var finalStatus p115.ExportDirResult
-	for attempt := 0; time.Now().Before(deadline); attempt++ {
-		delay := pollDelays[len(pollDelays)-1]
-		if attempt < len(pollDelays) {
-			delay = pollDelays[attempt]
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "导出请求已取消"})
-			return
-		case <-timer.C:
-		}
-		if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-			return
-		}
-		st, err := client.ExportDirStatus(ctx, exportID)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "查询 115 云端导出状态失败：" + err.Error()})
-			return
-		}
-		if st.Done && st.PickCode != "" {
-			finalStatus = st
-			break
-		}
-	}
-
-	if !finalStatus.Done || finalStatus.PickCode == "" {
-		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": "115 云端生成目录树超时（目录可能极大），任务仍在 115 后台运行，请稍后在 115 根目录查看生成的 .txt 并通过「转码外部 .txt」导入"})
-		return
-	}
-
-	// Best-effort cleanup of the temporary .txt file created in 115 root directory.
-	defer func() {
-		if finalStatus.FileID == "" {
-			return
-		}
-		delCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if gerr := s.gateway.Acquire(delCtx, p115.P2Background); gerr != nil {
-			s.store.AppendLog(delCtx, "workbench", "warn", fmt.Sprintf("云端导出临时目录树文件（FID %s）因 115 冷却跳过自动清理：%v", finalStatus.FileID, gerr))
-			return
-		}
-		if err := client.BatchDelete(delCtx, "0", []string{finalStatus.FileID}); err != nil {
-			s.store.AppendLog(delCtx, "workbench", "warn", fmt.Sprintf("云端导出临时目录树文件（FID %s）自动清理失败，可手动在 115 根目录删除：%v", finalStatus.FileID, err))
-		}
-	}()
-
-	if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-		return
-	}
-	dlInfo, err := client.DownloadURL(ctx, finalStatus.PickCode)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "获取云端目录树下载链接失败：" + err.Error()})
-		return
-	}
-	rawBytes, err := client.DownloadFileBytes(ctx, dlInfo, 32*1024*1024)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "下载云端目录树文件失败：" + err.Error()})
-		return
-	}
-
-	text := plan.DecodeTextBytes(rawBytes)
-	nodes := plan.StripSingleRoot(plan.Parse115TextTree(text))
 	var rulesSnap *archive.RuleConfig
 	if rc, rerr := s.store.LoadRules(ctx); rerr == nil {
 		rulesSnap = &rc
@@ -435,9 +349,10 @@ func (s *Server) export115TreeCloudFull(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDocument, chosenRootCID string) ([]WorkbenchPlanItem, string, bool, string, int, error) {
-	rootCID := strings.TrimSpace(chosenRootCID)
+	// Prefer the plan's own RootCID so pulling a plan exported from another folder matches the right 115 tree.
+	rootCID := strings.TrimSpace(doc.RootCID)
 	if rootCID == "" {
-		rootCID = strings.TrimSpace(doc.RootCID)
+		rootCID = strings.TrimSpace(chosenRootCID)
 	}
 	if rootCID == "" {
 		s.mu.RLock()
@@ -448,18 +363,28 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 		rootCID = "0"
 	}
 
-	// Walk chosen rootCID (BFS) to bind exact relPath -> FID/parentCID and FID -> real parentCID (no fuzzy basename match!).
+	// Walk rootCID (BFS) to bind exact relPath -> FID/parentCID and FID -> real parentCID (no fuzzy basename match!).
 	pathToFID := make(map[string]string)
 	pathToSize := make(map[string]int64)
 	pathToParent := make(map[string]string)
 	fidToParent := make(map[string]string)
 	truncated := false
 	truncReason := ""
+	needPathLookup := false
+	for _, it := range doc.Items {
+		if strings.TrimSpace(it.FID) == "" {
+			needPathLookup = true
+			break
+		}
+	}
 	s.mu.RLock()
 	client := s.client
 	s.mu.RUnlock()
 	if client != nil {
-		nodes, p2p, f2p, tr, trReason, _ := s.walk115Tree(ctx, client, rootCID, 4)
+		nodes, p2p, f2p, tr, trReason, walkErr := s.walk115Tree(ctx, client, rootCID, 4)
+		if walkErr != nil && len(nodes) == 0 && needPathLookup {
+			return nil, rootCID, truncated, truncReason, 0, fmt.Errorf("遍历 115 源目录（CID %s）失败，无法匹配方案文件：%w", rootCID, walkErr)
+		}
 		for _, n := range nodes {
 			pathToFID[n.Path] = n.FID
 			if n.Size > 0 {
@@ -615,6 +540,16 @@ func (s *Server) gitHTTPClient(ctx context.Context, timeout time.Duration) *http
 	return buildProxyHTTPClient(cfg.EffectiveProxyURL, timeout)
 }
 
+func parseGitHubErrorMessage(body []byte) string {
+	var e struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &e) == nil && strings.TrimSpace(e.Message) != "" {
+		return ": " + strings.TrimSpace(e.Message)
+	}
+	return ""
+}
+
 func (s *Server) githubAPIRequest(ctx context.Context, apiURL, token, accept string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
@@ -639,7 +574,7 @@ func (s *Server) githubAPIRequest(ctx context.Context, apiURL, token, accept str
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("GitHub API HTTP %d%s", resp.StatusCode, parseGitHubErrorMessage(body))
 	}
 	return body, nil
 }
@@ -940,9 +875,9 @@ func (s *Server) githubAPIPutFile(ctx context.Context, repo, branch, relPath, to
 	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return "", fmt.Errorf("GitHub 拒绝写入（HTTP %d），请确认 Token 已开启该仓库的 Contents 读写权限", resp.StatusCode)
+			return "", fmt.Errorf("GitHub 拒绝写入（HTTP %d%s），请确认 Token 已开启该仓库的 Contents 读写权限", resp.StatusCode, parseGitHubErrorMessage(respBytes))
 		}
-		return "", fmt.Errorf("推送到 GitHub 失败（HTTP %d）", resp.StatusCode)
+		return "", fmt.Errorf("推送到 GitHub 失败（HTTP %d%s）", resp.StatusCode, parseGitHubErrorMessage(respBytes))
 	}
 	var out struct {
 		Content struct {
@@ -1083,6 +1018,7 @@ func (s *Server) handleGitPushTree(w http.ResponseWriter, r *http.Request) {
 			var err error
 			nodes, status, err = s.collectCloudFullNodes(r.Context(), client, cid)
 			if err != nil {
+				s.store.AppendLog(r.Context(), "workbench", "warn", fmt.Sprintf("一键推送目录树失败（CID %s）：%v", cid, err))
 				writeJSON(w, status, map[string]any{"error": err.Error()})
 				return
 			}
@@ -1128,6 +1064,7 @@ func (s *Server) handleGitPushTree(w http.ResponseWriter, r *http.Request) {
 	commitMsg := fmt.Sprintf("chore(tree): upload %s (%d nodes)", filename, len(nodes))
 	htmlURL, err := s.githubAPIPutFile(r.Context(), cfg.Repo, cfg.Branch, relPath, token, commitMsg, []byte(encoded))
 	if err != nil {
+		s.store.AppendLog(r.Context(), "workbench", "warn", fmt.Sprintf("推送目录树至 Git 仓库失败（%s）：%v", relPath, err))
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1208,15 +1145,15 @@ func (s *Server) githubAPIDeleteFile(ctx context.Context, repo, branch, relPath,
 		return false, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	delBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if resp.StatusCode == http.StatusNotFound {
 		return false, nil
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return false, fmt.Errorf("GitHub 拒绝删除（HTTP %d），请确认 Token 已开启该仓库的 Contents 读写权限", resp.StatusCode)
+			return false, fmt.Errorf("GitHub 拒绝删除（HTTP %d%s），请确认 Token 已开启该仓库的 Contents 读写权限", resp.StatusCode, parseGitHubErrorMessage(delBody))
 		}
-		return false, fmt.Errorf("删除 Git 文件失败（HTTP %d）", resp.StatusCode)
+		return false, fmt.Errorf("删除 Git 文件失败（HTTP %d%s）", resp.StatusCode, parseGitHubErrorMessage(delBody))
 	}
 	return true, nil
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/zaiwuli/Loom/internal/plan"
 	"github.com/zaiwuli/Loom/internal/storage"
 )
 
@@ -136,5 +137,47 @@ func TestGitPlanProxyFallbackAndOverride(t *testing.T) {
 	s.handlePutGitPlan(rec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/gitplan", bytes.NewReader([]byte(`{"repo":"zaiwuli/loom-plans","proxy_url":"ftp://127.0.0.1:21"}`))))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid proxy scheme, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestConvertPlanPrefersDocRootCID(t *testing.T) {
+	s := &Server{}
+	doc := plan.PlanDocument{
+		Version: 1,
+		RootCID: "3578717068381390032",
+		Items: []plan.PlanItem{
+			{FID: "f1", OriginalPath: "demo.mp4", TargetDir: "国产", TargetName: "demo.mp4", Action: "move"},
+		},
+	}
+	_, rootCID, _, _, _, err := s.convertPlanDocToWorkbench(t.Context(), doc, "3578717223914571707")
+	if err != nil {
+		t.Fatalf("convertPlanDocToWorkbench: %v", err)
+	}
+	if rootCID != "3578717068381390032" {
+		t.Fatalf("expected doc.RootCID to win over workbench default scanCid, got %q", rootCID)
+	}
+}
+
+func TestIsSameHostHeaderReverseProxyAndPWA(t *testing.T) {
+	// Reverse proxy with X-Forwarded-Host matching Origin
+	req := httptest.NewRequest(http.MethodGet, "http://192.168.31.2:5656/api/v1/tasks", nil)
+	req.Host = "192.168.31.2:5656"
+	req.Header.Set("X-Forwarded-Host", "loom.example.com")
+	req.Header.Set("Origin", "https://loom.example.com")
+	if !isSameHostHeader(req) {
+		t.Fatal("expected X-Forwarded-Host match to pass")
+	}
+
+	// Browser same-origin fetch with stripped Referer but Sec-Fetch-Site: same-origin
+	req2 := httptest.NewRequest(http.MethodGet, "http://192.168.31.2:5656/api/v1/tasks", nil)
+	req2.Header.Set("Sec-Fetch-Site", "same-origin")
+	if !isSameHostHeader(req2) {
+		t.Fatal("expected Sec-Fetch-Site: same-origin without Origin to pass")
+	}
+
+	// Plain external curl without Referer/Origin/Sec-Fetch-Site must fail
+	req3 := httptest.NewRequest(http.MethodGet, "http://192.168.31.2:5656/api/v1/tasks", nil)
+	if isSameHostHeader(req3) {
+		t.Fatal("expected bare external request to be rejected")
 	}
 }

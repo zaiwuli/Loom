@@ -56,9 +56,18 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 }
 
 func isSameHostHeader(r *http.Request) bool {
-	reqHosts := []string{strings.TrimSpace(r.Host)}
-	for _, raw := range []string{r.Header.Get("Origin"), r.Header.Get("Referer")} {
-		raw = strings.TrimSpace(raw)
+	reqHosts := make([]string, 0, 2)
+	if h := strings.TrimSpace(r.Host); h != "" {
+		reqHosts = append(reqHosts, h)
+	}
+	if xf := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xf != "" {
+		if first := strings.TrimSpace(strings.Split(xf, ",")[0]); first != "" {
+			reqHosts = append(reqHosts, first)
+		}
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	referer := strings.TrimSpace(r.Header.Get("Referer"))
+	for _, raw := range []string{origin, referer} {
 		if raw == "" {
 			continue
 		}
@@ -69,6 +78,10 @@ func isSameHostHeader(r *http.Request) bool {
 				}
 			}
 		}
+	}
+	// Modern browsers (including iOS Safari / PWA) send Sec-Fetch-Site: same-origin even when Referer is stripped.
+	if origin == "" && strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "same-origin") {
+		return true
 	}
 	return false
 }
