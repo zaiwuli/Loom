@@ -281,6 +281,11 @@ func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archi
 		if yr == 0 {
 			yr = cfg.MatchFolderYearOverride(relPath)
 		}
+		if yr == 0 && mo >= 1 && mo <= 12 {
+			if shellYr := archive.ExtractDate(relPath).Year; shellYr > 1990 {
+				yr = shellYr
+			}
+		}
 		if yr > 1990 && mo >= 1 && mo <= 12 {
 			return dateTreeCat.Name, fmt.Sprintf("%s/%d年/%04d-%02d", baseTarget, yr, yr, mo), "move", false
 		}
