@@ -99,6 +99,8 @@ const exportDepth = ref(0)
 
 const gitLoading = ref(false)
 const gitPulling = ref(false)
+const gitPushing = ref(false)
+const gitPushResult = ref(null) // { path, count, html_url, ai_prompt }
 const gitPlanFiles = ref([])
 
 const undoModalOpen = ref(false)
@@ -479,6 +481,67 @@ async function loadGitPlanList() {
     emit('toast', e.message)
   } finally {
     gitLoading.value = false
+  }
+}
+
+async function pushTreeToGit() {
+  if (gitPushing.value) return
+  gitPushing.value = true
+  gitPushResult.value = null
+  const depth = Number(exportDepth.value)
+  const isCloudFull = Number.isNaN(depth) || depth === 0
+  try {
+    const res = await api('/api/v1/plans/git-push-tree', {
+      method: 'POST',
+      body: {
+        cid: scanCid.value || props.p115RootCid || '0',
+        max_depth: isCloudFull ? 0 : depth,
+        mode: isCloudFull ? 'cloud_full' : 'walk'
+      },
+      timeoutMs: isCloudFull ? 160000 : 100000
+    })
+    gitPushResult.value = res
+    emit('toast', `已一键推送至仓库 ${res.path}（共 ${res.count} 项）`)
+  } catch (e) {
+    emit('toast', e.message)
+  } finally {
+    gitPushing.value = false
+  }
+}
+
+async function onUploadTxtPushGit(ev) {
+  const file = ev.target.files?.[0]
+  ev.target.value = ''
+  if (!file || gitPushing.value) return
+  gitPushing.value = true
+  gitPushResult.value = null
+  try {
+    const buf = await file.arrayBuffer()
+    const bytes = new Uint8Array(buf)
+    let encoding = 'utf-8'
+    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) encoding = 'utf-16le'
+    else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'utf-16be'
+    const text = new TextDecoder(encoding).decode(buf)
+    const res = await api('/api/v1/plans/git-push-tree', {
+      method: 'POST',
+      body: { text, cid: scanCid.value || '' },
+      timeoutMs: 90000
+    })
+    gitPushResult.value = res
+    emit('toast', `外部目录树已转码并推送至 ${res.path}（共 ${res.count} 项）`)
+  } catch (e) {
+    emit('toast', e.message)
+  } finally {
+    gitPushing.value = false
+  }
+}
+
+async function copyText(str, okMsg = '已复制') {
+  try {
+    await navigator.clipboard.writeText(str)
+    emit('toast', okMsg)
+  } catch {
+    emit('toast', '复制失败，请手动选中复制')
   }
 }
 
@@ -1363,9 +1426,37 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
         </div>
 
         <div class="p-5 space-y-5 overflow-y-auto loom-scroll flex-1 text-xs">
-          <!-- Export & Local Import Section -->
+          <!-- Git Repository Config Header -->
           <div class="space-y-2.5">
-            <div class="font-semibold text-ink">本地导出与导入</div>
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-semibold text-ink">Git 协作仓库</div>
+              <button
+                type="button"
+                class="text-accent hover:underline font-medium"
+                @click="gitConfigExpanded = !gitConfigExpanded"
+              >
+                {{ gitConfigExpanded ? '收起仓库配置' : (gitPlanCfg.repo ? `${gitPlanCfg.repo} (${gitPlanCfg.branch || 'main'}) · 修改配置` : '配置仓库') }}
+              </button>
+            </div>
+            <div v-if="gitConfigExpanded" class="rounded-lg border border-subtle bg-subtle/25 p-3 space-y-2">
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input v-model="gitPlanCfg.repo" placeholder="仓库名，如 zaiwuli/loom-plans" class="sm:col-span-5 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
+                <input v-model="gitPlanCfg.branch" placeholder="分支 (main)" class="sm:col-span-2 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
+                <input v-model="gitPlanCfg.trees_dir" placeholder="清单目录 (trees)" class="sm:col-span-2 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
+                <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录 (plans)" class="sm:col-span-3 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
+              </div>
+              <div class="flex flex-col sm:flex-row gap-2">
+                <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空不变；一键推送需读写权限）' : 'GitHub Token（一键推送需 Contents 读写权限）'" class="flex-1 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
+                <button type="button" :disabled="gitLoading" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg font-semibold disabled:opacity-50" @click="saveGitPlanCfg">
+                  {{ gitLoading ? '刷新中...' : '保存并刷新' }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 1: Push Directory Tree to Repo (One-Click) -->
+          <div class="space-y-2.5 pt-4 border-t border-subtle">
+            <div class="font-semibold text-ink">第 1 步：把当前目录清单推送到仓库（自动附带当前规则）</div>
             <div class="flex items-center gap-2 flex-wrap">
               <div class="inline-flex items-center gap-1.5 rounded-lg border border-subtle bg-subtle/50 px-2.5 h-8">
                 <span class="text-ink-muted">导出层级</span>
@@ -1380,51 +1471,75 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
               </div>
               <button
                 type="button"
+                :disabled="gitPushing"
+                class="h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg font-semibold whitespace-nowrap disabled:opacity-50"
+                @click="pushTreeToGit"
+              >
+                {{ gitPushing ? '推送中...' : '一键推送清单到仓库' }}
+              </button>
+              <label class="h-8 px-3 rounded-lg border border-accent/30 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg font-medium inline-flex items-center cursor-pointer transition-colors">
+                转码外部 .txt 并推送
+                <input type="file" accept=".txt" class="hidden" @change="onUploadTxtPushGit" />
+              </label>
+              <button
+                type="button"
                 :disabled="exportBusy"
-                class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium disabled:opacity-50"
+                class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-ink-secondary font-medium disabled:opacity-50"
                 @click="export115Tree"
               >
-                {{ exportBusy ? '导出中...' : '导出文件清单' }}
+                {{ exportBusy ? '导出中...' : '仅下载到本地' }}
               </button>
-              <label class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium inline-flex items-center cursor-pointer">
-                转换外部 .txt 目录树
+              <label class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-ink-secondary font-medium inline-flex items-center cursor-pointer">
+                仅转码 .txt 下载
                 <input type="file" accept=".txt" class="hidden" @change="onUploadTxtEncode" />
               </label>
-              <label class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong font-medium inline-flex items-center cursor-pointer">
-                导入整理方案
-                <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadPlanFile" />
-              </label>
-              <label class="h-8 px-3 rounded-lg border border-accent/30 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg font-medium inline-flex items-center cursor-pointer transition-colors">
-                导入分类/规则建议
-                <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadRulePatchFile" />
-              </label>
+            </div>
+
+            <div v-if="gitPushResult" class="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-3 space-y-2 text-emerald-800 dark:text-emerald-200">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="font-semibold">已推送：{{ gitPushResult.path }}（共 {{ gitPushResult.count }} 项）</span>
+                <div class="flex items-center gap-2">
+                  <a
+                    v-if="gitPushResult.html_url"
+                    :href="gitPushResult.html_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="underline font-medium"
+                  >
+                    在 GitHub 查看
+                  </a>
+                  <button
+                    v-if="gitPushResult.ai_prompt"
+                    type="button"
+                    class="h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                    @click="copyText(gitPushResult.ai_prompt, '已复制给 AI 的指令')"
+                  >
+                    复制给 AI 的指令
+                  </button>
+                </div>
+              </div>
+              <div v-if="gitPushResult.ai_prompt" class="rounded bg-surface/80 px-2.5 py-1.5 text-[11px] text-ink-secondary select-all">
+                {{ gitPushResult.ai_prompt }}
+              </div>
             </div>
           </div>
 
-          <!-- Git Repository Plans Section -->
+          <!-- Step 2: Pull AI Plan from Repo (or Local Import) -->
           <div class="space-y-3 pt-4 border-t border-subtle">
-            <div class="flex items-center justify-between gap-2">
-              <div class="font-semibold text-ink">从 Git 仓库拉取方案</div>
-              <button
-                type="button"
-                class="text-accent hover:underline font-medium"
-                @click="gitConfigExpanded = !gitConfigExpanded"
-              >
-                {{ gitConfigExpanded ? '收起仓库配置' : (gitPlanCfg.repo ? `${gitPlanCfg.repo} (${gitPlanCfg.branch || 'main'}) · 修改配置` : '配置仓库') }}
-              </button>
-            </div>
-
-            <div v-if="gitConfigExpanded" class="rounded-lg border border-subtle bg-subtle/25 p-3 space-y-2">
-              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                <input v-model="gitPlanCfg.repo" placeholder="仓库名，如 zaiwuli/loom-plans" class="sm:col-span-6 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
-                <input v-model="gitPlanCfg.branch" placeholder="分支 (main)" class="sm:col-span-3 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
-                <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录 (plans)" class="sm:col-span-3 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
-              </div>
-              <div class="flex flex-col sm:flex-row gap-2">
-                <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空不变）' : '私有库只读 Token（公开库留空）'" class="flex-1 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
-                <button type="button" :disabled="gitLoading" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg font-semibold disabled:opacity-50" @click="saveGitPlanCfg">
-                  {{ gitLoading ? '刷新中...' : '保存并刷新' }}
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="font-semibold text-ink">第 2 步：从仓库一键拉取 AI 生成的方案</div>
+              <div class="flex items-center gap-2">
+                <button type="button" :disabled="gitLoading" class="h-7 px-2.5 rounded-md border border-subtle bg-surface hover:border-strong text-ink-secondary font-medium" @click="loadGitPlanList">
+                  {{ gitLoading ? '刷新中...' : '刷新列表' }}
                 </button>
+                <label class="h-7 px-2.5 rounded-md border border-subtle bg-surface hover:border-strong text-ink-secondary font-medium inline-flex items-center cursor-pointer">
+                  导入本地文件
+                  <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadPlanFile" />
+                </label>
+                <label class="h-7 px-2.5 rounded-md border border-accent/30 bg-accent/10 text-accent font-medium inline-flex items-center cursor-pointer">
+                  仅导入规则补丁
+                  <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadRulePatchFile" />
+                </label>
               </div>
             </div>
 
