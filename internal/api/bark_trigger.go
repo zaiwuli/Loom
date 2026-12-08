@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -246,7 +247,8 @@ func (s *Server) processBarkIncoming(w http.ResponseWriter, r *http.Request, key
 		writeJSON(w, http.StatusForbidden, map[string]any{"code": 403, "message": "bark trigger disabled"})
 		return
 	}
-	if strings.TrimSpace(key) == "" || strings.TrimSpace(key) != cfg.DeviceKey {
+	trimmedKey := strings.TrimSpace(key)
+	if trimmedKey == "" || subtle.ConstantTimeCompare([]byte(trimmedKey), []byte(cfg.DeviceKey)) != 1 {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"code": 401, "message": "invalid device_key"})
 		return
 	}

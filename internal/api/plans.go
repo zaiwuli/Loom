@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -19,6 +20,28 @@ import (
 	"github.com/zaiwuli/Loom/internal/p115"
 	"github.com/zaiwuli/Loom/internal/plan"
 )
+
+var reGitHubRepo = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+func normalizeGitHubRepo(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(strings.ToLower(s), "http://") || strings.HasPrefix(strings.ToLower(s), "https://") {
+		u, err := url.Parse(s)
+		if err != nil || (!strings.EqualFold(u.Host, "github.com") && !strings.EqualFold(u.Host, "www.github.com")) {
+			return "", fmt.Errorf("无效的 GitHub 仓库地址，请填写 owner/repo（如 zaiwuli/loom-plans）")
+		}
+		s = u.Path
+	}
+	s = strings.Trim(strings.TrimSpace(s), "/")
+	s = strings.TrimSuffix(s, ".git")
+	if !reGitHubRepo.MatchString(s) {
+		return "", fmt.Errorf("无效的 GitHub 仓库格式，请填写 owner/repo（如 zaiwuli/loom-plans）")
+	}
+	return s, nil
+}
 
 type GitPlanConfig struct {
 	Repo               string `json:"repo"`      // e.g. zaiwuli/loom-plans
@@ -83,7 +106,12 @@ func (s *Server) handlePutGitPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur, oldToken := s.loadGitPlanConfig(r.Context())
-	cur.Repo = strings.Trim(strings.TrimSpace(req.Repo), "/")
+	normRepo, err := normalizeGitHubRepo(req.Repo)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	cur.Repo = normRepo
 	if b := strings.TrimSpace(req.Branch); b != "" {
 		cur.Branch = b
 	}
@@ -622,13 +650,13 @@ func (s *Server) listGitHubDirEntries(ctx context.Context, repo, branch, dir, to
 }
 
 func isPlanFileName(name string) bool {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	return strings.HasSuffix(lower, ".loom.plan") || strings.HasSuffix(lower, ".json")
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".loom.plan") || strings.HasSuffix(lower, ".plan.txt") || strings.HasSuffix(lower, ".json")
 }
 
 func isTreeFileName(name string) bool {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	return strings.HasSuffix(lower, ".loom.tree") || strings.HasSuffix(lower, ".json") || strings.HasSuffix(lower, ".txt")
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".loom.tree") || strings.HasSuffix(lower, ".tree.txt") || strings.HasSuffix(lower, ".txt") || strings.HasSuffix(lower, ".json")
 }
 
 func isDeletableGitPlanFile(relPath, plansDir, treesDir string) bool {
@@ -636,17 +664,23 @@ func isDeletableGitPlanFile(relPath, plansDir, treesDir string) bool {
 	if err != nil || clean == "" {
 		return false
 	}
-	pDir := strings.Trim(strings.TrimSpace(plansDir), "/")
-	tDir := strings.Trim(strings.TrimSpace(treesDir), "/")
 	base := path.Base(clean)
 	if base == "" || strings.HasPrefix(base, ".") {
 		return false
 	}
-	if pDir != "" && strings.HasPrefix(clean, pDir+"/") {
-		return isPlanFileName(base)
+	pd := strings.Trim(strings.TrimSpace(plansDir), "/")
+	if pd == "" {
+		pd = "plans"
 	}
-	if tDir != "" && strings.HasPrefix(clean, tDir+"/") {
-		return isTreeFileName(base)
+	td := strings.Trim(strings.TrimSpace(treesDir), "/")
+	if td == "" {
+		td = "trees"
+	}
+	if strings.HasPrefix(clean, pd+"/") && isPlanFileName(base) {
+		return true
+	}
+	if strings.HasPrefix(clean, td+"/") && isTreeFileName(base) {
+		return true
 	}
 	return false
 }
@@ -939,8 +973,12 @@ func (s *Server) collectCloudFullNodes(ctx context.Context, client *p115.Client,
 		}
 		delCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if gerr := s.gateway.Acquire(delCtx, p115.P2Background); gerr == nil {
-			_ = client.BatchDelete(delCtx, "0", []string{finalStatus.FileID})
+		if gerr := s.gateway.Acquire(delCtx, p115.P2Background); gerr != nil {
+			s.store.AppendLog(delCtx, "workbench", "warn", fmt.Sprintf("清理 115 根目录临时导出文件失败（等待限流超时，file_id=%s）：%v", finalStatus.FileID, gerr))
+			return
+		}
+		if derr := client.BatchDelete(delCtx, "0", []string{finalStatus.FileID}); derr != nil {
+			s.store.AppendLog(delCtx, "workbench", "warn", fmt.Sprintf("清理 115 根目录临时导出文件失败（file_id=%s）：%v", finalStatus.FileID, derr))
 		}
 	}()
 
