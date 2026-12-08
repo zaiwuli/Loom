@@ -72,6 +72,9 @@ type Server struct {
 	foldingMu        sync.Mutex
 	cidMetaMu        sync.Mutex
 	cidMetaCache     map[string]cachedCIDMeta
+	apiTokensMu      sync.RWMutex
+	apiTokensCached  bool
+	apiTokens        []APITokenRecord
 	barkWin          barkWindowState
 	idemp            idempCache
 	mux              *http.ServeMux

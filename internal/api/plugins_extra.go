@@ -500,6 +500,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	s.invalidateAPITokensCache()
 	rec.Hash = ""
 	s.store.AppendLog(r.Context(), "system", "info", "已创建外部 API 访问令牌："+name)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "token": plain, "record": rec})
@@ -519,6 +520,7 @@ func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	s.invalidateAPITokensCache()
 	s.store.AppendLog(r.Context(), "system", "info", "已吊销外部 API 令牌")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
