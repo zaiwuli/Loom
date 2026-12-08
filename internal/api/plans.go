@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,19 +24,23 @@ type GitPlanConfig struct {
 	Repo        string `json:"repo"`      // e.g. zaiwuli/loom-plans
 	Branch      string `json:"branch"`    // default main
 	PlansDir    string `json:"plans_dir"` // default plans
+	TreesDir    string `json:"trees_dir"` // default trees
 	Token       string `json:"token,omitempty"`
 	TokenSealed string `json:"token_sealed,omitempty"`
 	HasToken    bool   `json:"has_token"`
 }
 
 func (s *Server) loadGitPlanConfig(ctx context.Context) (GitPlanConfig, string) {
-	cfg := GitPlanConfig{Repo: "zaiwuli/loom-plans", Branch: "main", PlansDir: "plans"}
+	cfg := GitPlanConfig{Repo: "zaiwuli/loom-plans", Branch: "main", PlansDir: "plans", TreesDir: "trees"}
 	_, _ = s.store.GetJSON(ctx, "git_plan_config", &cfg)
 	if strings.TrimSpace(cfg.Branch) == "" {
 		cfg.Branch = "main"
 	}
 	if strings.TrimSpace(cfg.PlansDir) == "" {
 		cfg.PlansDir = "plans"
+	}
+	if strings.TrimSpace(cfg.TreesDir) == "" {
+		cfg.TreesDir = "trees"
 	}
 	plainToken := ""
 	if cfg.TokenSealed != "" {
@@ -66,6 +72,9 @@ func (s *Server) handlePutGitPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if d := strings.Trim(strings.TrimSpace(req.PlansDir), "/"); d != "" {
 		cur.PlansDir = d
+	}
+	if td := strings.Trim(strings.TrimSpace(req.TreesDir), "/"); td != "" {
+		cur.TreesDir = td
 	}
 	tokenToSave := oldToken
 	if t := strings.TrimSpace(req.Token); t != "" {
@@ -748,5 +757,260 @@ func (s *Server) handleApplyRulePatch(w http.ResponseWriter, r *http.Request) {
 		"rules":   cfg,
 		"result":  res,
 		"message": msg,
+	})
+}
+
+func (s *Server) githubAPIPutFile(ctx context.Context, repo, branch, relPath, token, message string, content []byte) (string, error) {
+	if strings.TrimSpace(token) == "" {
+		return "", fmt.Errorf("一键推送到 Git 仓库需要配置具备写入权限（Contents: Read and write）的 GitHub Token")
+	}
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/contents/%s", repo, escapeGitHubPath(relPath))
+
+	// Check if file already exists to obtain its SHA for update.
+	existingSHA := ""
+	if getRaw, err := s.githubAPIRequest(ctx, apiURL+"?ref="+url.QueryEscape(branch), token, "application/vnd.github+json"); err == nil {
+		var meta struct {
+			SHA string `json:"sha"`
+		}
+		if json.Unmarshal(getRaw, &meta) == nil {
+			existingSHA = meta.SHA
+		}
+	}
+
+	payload := map[string]any{
+		"message": message,
+		"content": base64.StdEncoding.EncodeToString(content),
+		"branch":  branch,
+	}
+	if existingSHA != "" {
+		payload["sha"] = existingSHA
+	}
+	rawBody, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, apiURL, bytes.NewReader(rawBody))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Loom-NAS-Client/1.0")
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	hc := &http.Client{Timeout: 35 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return "", fmt.Errorf("GitHub 拒绝写入（HTTP %d），请确认 Token 已开启该仓库的 Contents 读写权限", resp.StatusCode)
+		}
+		return "", fmt.Errorf("推送到 GitHub 失败（HTTP %d）", resp.StatusCode)
+	}
+	var out struct {
+		Content struct {
+			HTMLURL string `json:"html_url"`
+		} `json:"content"`
+	}
+	_ = json.Unmarshal(respBytes, &out)
+	return out.Content.HTMLURL, nil
+}
+
+func (s *Server) collectCloudFullNodes(ctx context.Context, client *p115.Client, cid string) ([]plan.TreeNode, int, error) {
+	if !s.exportDirMu.TryLock() {
+		return nil, http.StatusConflict, fmt.Errorf("已有云端目录树导出任务正在进行中，115 同账号一次只允许运行一个导出任务，请稍候")
+	}
+	defer s.exportDirMu.Unlock()
+
+	if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	exportID, err := client.ExportDirStart(ctx, cid, 0)
+	if err != nil {
+		return nil, http.StatusBadGateway, fmt.Errorf("提交 115 云端导出目录树失败：%w", err)
+	}
+
+	pollDelays := []time.Duration{2 * time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second, 4 * time.Second, 5 * time.Second}
+	deadline := time.Now().Add(120 * time.Second)
+	var finalStatus p115.ExportDirResult
+	for attempt := 0; time.Now().Before(deadline); attempt++ {
+		delay := pollDelays[len(pollDelays)-1]
+		if attempt < len(pollDelays) {
+			delay = pollDelays[attempt]
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, http.StatusRequestTimeout, fmt.Errorf("导出请求已取消")
+		case <-timer.C:
+		}
+		if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
+			return nil, http.StatusBadGateway, err
+		}
+		st, err := client.ExportDirStatus(ctx, exportID)
+		if err != nil {
+			return nil, http.StatusBadGateway, fmt.Errorf("查询 115 云端导出状态失败：%w", err)
+		}
+		if st.Done && st.PickCode != "" {
+			finalStatus = st
+			break
+		}
+	}
+	if !finalStatus.Done || finalStatus.PickCode == "" {
+		return nil, http.StatusGatewayTimeout, fmt.Errorf("115 云端生成目录树超时，请稍后重试或改用指定层级导出")
+	}
+
+	defer func() {
+		if finalStatus.FileID == "" {
+			return
+		}
+		delCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if gerr := s.gateway.Acquire(delCtx, p115.P2Background); gerr == nil {
+			_ = client.BatchDelete(delCtx, "0", []string{finalStatus.FileID})
+		}
+	}()
+
+	if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	dlInfo, err := client.DownloadURL(ctx, finalStatus.PickCode)
+	if err != nil {
+		return nil, http.StatusBadGateway, fmt.Errorf("获取云端目录树下载链接失败：%w", err)
+	}
+	rawBytes, err := client.DownloadFileBytes(ctx, dlInfo, 32*1024*1024)
+	if err != nil {
+		return nil, http.StatusBadGateway, fmt.Errorf("下载云端目录树文件失败：%w", err)
+	}
+	text := plan.DecodeTextBytes(rawBytes)
+	nodes := plan.StripSingleRoot(plan.Parse115TextTree(text))
+	return nodes, http.StatusOK, nil
+}
+
+func (s *Server) handleGitPushTree(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CID      string `json:"cid"`
+		MaxDepth *int   `json:"max_depth"`
+		Mode     string `json:"mode"` // "cloud_full" | "walk"
+		Text     string `json:"text"` // optional external .txt tree content
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+
+	cfg, token := s.loadGitPlanConfig(r.Context())
+	if cfg.Repo == "" || !strings.Contains(cfg.Repo, "/") {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 Git 方案仓库（如 zaiwuli/loom-plans）"})
+		return
+	}
+	if token == "" {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "一键推送到仓库需要配置具备写入权限的 GitHub Token"})
+		return
+	}
+
+	var nodes []plan.TreeNode
+	var sourceTag string
+	var filename string
+	truncated := false
+	truncReason := ""
+	cid := strings.TrimSpace(req.CID)
+
+	if strings.TrimSpace(req.Text) != "" {
+		nodes = plan.Parse115TextTree(req.Text)
+		if len(nodes) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未解析到有效的目录树内容"})
+			return
+		}
+		sourceTag = "external_txt"
+		filename = fmt.Sprintf("tree_%s.loom.tree", time.Now().Format("20060102_150405"))
+	} else {
+		s.mu.RLock()
+		client := s.client
+		rootCID := s.p115.CloudRootCID
+		s.mu.RUnlock()
+		if client == nil {
+			writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
+			return
+		}
+		if cid == "" {
+			cid = strings.TrimSpace(rootCID)
+		}
+		if cid == "" {
+			cid = "0"
+		}
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		if mode == "cloud_full" || (mode == "" && req.MaxDepth != nil && *req.MaxDepth == 0) {
+			var status int
+			var err error
+			nodes, status, err = s.collectCloudFullNodes(r.Context(), client, cid)
+			if err != nil {
+				writeJSON(w, status, map[string]any{"error": err.Error()})
+				return
+			}
+			sourceTag = "loom_115_cloud_export"
+			filename = fmt.Sprintf("loom_full_%s_%s.loom.tree", cid, time.Now().Format("20060102_150405"))
+		} else {
+			maxDepth := 3
+			if req.MaxDepth != nil && *req.MaxDepth >= 1 && *req.MaxDepth <= 5 {
+				maxDepth = *req.MaxDepth
+			}
+			var err error
+			nodes, _, _, truncated, truncReason, err = s.walk115Tree(r.Context(), client, cid, maxDepth)
+			if err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+				return
+			}
+			sourceTag = "loom_115"
+			filename = fmt.Sprintf("loom_%s_%s.loom.tree", cid, time.Now().Format("20060102_150405"))
+		}
+	}
+
+	var rulesSnap *archive.RuleConfig
+	if rc, rerr := s.store.LoadRules(r.Context()); rerr == nil {
+		rulesSnap = &rc
+	}
+	encoded, err := plan.Encode(plan.TreeExport{
+		Version:       1,
+		RootCID:       cid,
+		Source:        sourceTag,
+		RulesSnapshot: rulesSnap,
+		Nodes:         nodes,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	treesDir := strings.Trim(strings.TrimSpace(cfg.TreesDir), "/")
+	if treesDir == "" {
+		treesDir = "trees"
+	}
+	relPath := treesDir + "/" + filename
+	commitMsg := fmt.Sprintf("chore(tree): upload %s (%d nodes)", filename, len(nodes))
+	htmlURL, err := s.githubAPIPutFile(r.Context(), cfg.Repo, cfg.Branch, relPath, token, commitMsg, []byte(encoded))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已一键推送目录清单至 Git 仓库：%s/%s（共 %d 项）", cfg.Repo, relPath, len(nodes)))
+	aiPrompt := fmt.Sprintf("请完整阅读仓库 %s 中的 %s（禁止抽样），严格按照 PROMPT.md 完成语义分类、同名散装建夹，并生成整理方案与分类/规则补充（rule_patch）推送到 %s/ 目录。", cfg.Repo, relPath, strings.Trim(cfg.PlansDir, "/"))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"repo":            cfg.Repo,
+		"branch":          cfg.Branch,
+		"path":            relPath,
+		"filename":        filename,
+		"count":           len(nodes),
+		"truncated":       truncated,
+		"truncate_reason": truncReason,
+		"html_url":        htmlURL,
+		"ai_prompt":       aiPrompt,
 	})
 }
