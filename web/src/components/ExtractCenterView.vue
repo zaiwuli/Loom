@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, onActivated } from 'vue'
 import { api } from '../api/client'
 import { displayCIDName } from '../api/cidNames'
 import PluginIcon from './PluginIcon.vue'
@@ -103,12 +103,14 @@ function toggleQuickSource(src) {
   }
 }
 
-onMounted(async () => {
+async function loadQuickSources() {
   try {
     const res = await api('/api/v1/settings/sources')
     quickSources.value = Array.isArray(res.items) ? res.items : []
   } catch {}
-})
+}
+onMounted(loadQuickSources)
+onActivated(loadQuickSources)
 
 const scanning = ref(false)
 const submitting = ref(false)
@@ -247,11 +249,11 @@ function pickFolder() {
     initialCid: lastCloud,
     initialPath: lastLocal,
     onSelect: (f) => {
-      if (f.mode === 'local') {
-        mode.value = 'local'
+      const nextMode = f.mode === 'local' ? 'local' : 'cloud_115'
+      if (mode.value !== nextMode) switchMode(nextMode)
+      if (nextMode === 'local') {
         addLocalTarget(f.path)
       } else {
-        mode.value = 'cloud_115'
         addCloudTarget(f.cid, f.name)
       }
     }
@@ -263,6 +265,7 @@ async function scanArchives() {
   const reqMode = mode.value
   scanning.value = true
   selectedIds.value = new Set()
+  submittedIds.value = new Set()
   try {
     let scanList = []
     if (reqMode === 'local') {
@@ -311,7 +314,9 @@ async function scanArchives() {
           merged.push(multi ? { ...it, source_label: entry.label } : it)
         }
       } catch (e) {
-        errs.push(`${entry.label}: ${e.message}`)
+        const emsg = e.message || String(e)
+        errs.push(`${entry.label}: ${emsg}`)
+        if (/429|cooldown|circuit|限流|冷却|风控/i.test(emsg)) break
       }
     }
 
@@ -465,16 +470,20 @@ async function submitSelected() {
   let failCount = 0
   let lastErr = ''
   const nextSel = new Set(selectedIds.value)
+  const nextSub = new Set(submittedIds.value)
   for (const it of chosen) {
     try {
       await submitSingle(it)
       nextSel.delete(it.id)
+      nextSub.add(it.id)
       okCount++
     } catch (e) {
       failCount++
       lastErr = e.message || String(e)
+      if (/429|cooldown|circuit|限流|冷却|风控/i.test(lastErr)) break
     }
   }
+  submittedIds.value = nextSub
   selectedIds.value = nextSel
   submitting.value = false
   if (failCount === 0) {
@@ -792,7 +801,7 @@ async function triggerFromPeek(route) {
             <button
               v-if="it.route !== 'skip_missing_volume'"
               type="button"
-              :disabled="busyItemIds.has(it.id) || submitting"
+              :disabled="busyItemIds.has(it.id) || submitting || submittedIds.has(it.id)"
               class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink whitespace-nowrap transition-colors disabled:opacity-45"
               @click="handleRowExtract(it)"
             >
