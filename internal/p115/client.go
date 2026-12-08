@@ -252,11 +252,14 @@ func NewClient(cookie string, gov *Governor) (*Client, error) {
 	if gov == nil {
 		gov = NewGovernor(0)
 	}
+	directTransport := http.DefaultTransport.(*http.Transport).Clone()
+	directTransport.Proxy = nil // 115 API always connects directly (proxy is scoped strictly to Git & Telegram)
 	return &Client{
 		cookie:    cookie,
 		userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 		httpClient: &http.Client{
-			Timeout: 45 * time.Second,
+			Timeout:   45 * time.Second,
+			Transport: directTransport,
 		},
 		gov:         gov,
 		webAPIBase:  "https://webapi.115.com",

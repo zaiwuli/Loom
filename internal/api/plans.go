@@ -25,10 +25,24 @@ type GitPlanConfig struct {
 	Branch             string `json:"branch"`    // default main
 	PlansDir           string `json:"plans_dir"` // default plans
 	TreesDir           string `json:"trees_dir"` // default trees
+	ProxyURL           string `json:"proxy_url,omitempty"`
+	EffectiveProxyURL  string `json:"effective_proxy_url,omitempty"`
 	AutoCleanAfterExec bool   `json:"auto_clean_after_exec"`
 	Token              string `json:"token,omitempty"`
 	TokenSealed        string `json:"token_sealed,omitempty"`
 	HasToken           bool   `json:"has_token"`
+}
+
+func (s *Server) resolveGitEffectiveProxy(ctx context.Context, explicitProxy string) string {
+	p := strings.TrimSpace(explicitProxy)
+	if strings.EqualFold(p, "direct") || strings.EqualFold(p, "none") {
+		return ""
+	}
+	if p != "" {
+		return p
+	}
+	tgCfg, _ := s.loadTelegramConfig(ctx)
+	return strings.TrimSpace(tgCfg.ProxyURL)
 }
 
 func (s *Server) loadGitPlanConfig(ctx context.Context) (GitPlanConfig, string) {
@@ -43,6 +57,8 @@ func (s *Server) loadGitPlanConfig(ctx context.Context) (GitPlanConfig, string) 
 	if strings.TrimSpace(cfg.TreesDir) == "" {
 		cfg.TreesDir = "trees"
 	}
+	cfg.ProxyURL = strings.TrimSpace(cfg.ProxyURL)
+	cfg.EffectiveProxyURL = s.resolveGitEffectiveProxy(ctx, cfg.ProxyURL)
 	plainToken := ""
 	if cfg.TokenSealed != "" {
 		if dec, err := s.store.OpenString(cfg.TokenSealed); err == nil {
@@ -77,6 +93,15 @@ func (s *Server) handlePutGitPlan(w http.ResponseWriter, r *http.Request) {
 	if td := strings.Trim(strings.TrimSpace(req.TreesDir), "/"); td != "" {
 		cur.TreesDir = td
 	}
+	proxyURL := strings.TrimSpace(req.ProxyURL)
+	if proxyURL != "" && !strings.EqualFold(proxyURL, "direct") && !strings.EqualFold(proxyURL, "none") {
+		if pu, err := url.Parse(proxyURL); err != nil || (pu.Scheme != "http" && pu.Scheme != "https" && pu.Scheme != "socks5") || pu.Host == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Git 代理地址仅支持 http://、https://、socks5://，或留空/填 direct"})
+			return
+		}
+	}
+	cur.ProxyURL = proxyURL
+	cur.EffectiveProxyURL = ""
 	cur.AutoCleanAfterExec = req.AutoCleanAfterExec
 	tokenToSave := oldToken
 	if t := strings.TrimSpace(req.Token); t != "" {
@@ -96,6 +121,7 @@ func (s *Server) handlePutGitPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur.TokenSealed = ""
+	cur.EffectiveProxyURL = s.resolveGitEffectiveProxy(r.Context(), cur.ProxyURL)
 	s.store.AppendLog(r.Context(), "workbench", "info", "已保存 Git 整理方案仓库配置："+cur.Repo)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": cur})
 }
@@ -584,6 +610,11 @@ func escapeGitHubPath(rel string) string {
 	return strings.Join(parts, "/")
 }
 
+func (s *Server) gitHTTPClient(ctx context.Context, timeout time.Duration) *http.Client {
+	cfg, _ := s.loadGitPlanConfig(ctx)
+	return buildProxyHTTPClient(cfg.EffectiveProxyURL, timeout)
+}
+
 func (s *Server) githubAPIRequest(ctx context.Context, apiURL, token, accept string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
@@ -597,7 +628,7 @@ func (s *Server) githubAPIRequest(ctx context.Context, apiURL, token, accept str
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	hc := &http.Client{Timeout: 25 * time.Second}
+	hc := s.gitHTTPClient(ctx, 25*time.Second)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
@@ -632,7 +663,7 @@ func (s *Server) listGitHubDirEntries(ctx context.Context, repo, branch, dir, to
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	hc := &http.Client{Timeout: 25 * time.Second}
+	hc := s.gitHTTPClient(ctx, 25*time.Second)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, false, err
@@ -900,7 +931,7 @@ func (s *Server) githubAPIPutFile(ctx context.Context, repo, branch, relPath, to
 	req.Header.Set("User-Agent", "Loom-NAS-Client/1.0")
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	hc := &http.Client{Timeout: 35 * time.Second}
+	hc := s.gitHTTPClient(ctx, 35*time.Second)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return "", err
@@ -1130,7 +1161,7 @@ func (s *Server) githubAPIDeleteFile(ctx context.Context, repo, branch, relPath,
 		getReq.Header.Set("Accept", "application/vnd.github+json")
 		getReq.Header.Set("User-Agent", "Loom-NAS-Client/1.0")
 		getReq.Header.Set("Authorization", "Bearer "+token)
-		hc := &http.Client{Timeout: 25 * time.Second}
+		hc := s.gitHTTPClient(ctx, 25*time.Second)
 		getResp, err := hc.Do(getReq)
 		if err != nil {
 			return false, err
@@ -1171,7 +1202,7 @@ func (s *Server) githubAPIDeleteFile(ctx context.Context, repo, branch, relPath,
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Loom-NAS-Client/1.0")
 	req.Header.Set("Authorization", "Bearer "+token)
-	hc := &http.Client{Timeout: 30 * time.Second}
+	hc := s.gitHTTPClient(ctx, 30*time.Second)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return false, err

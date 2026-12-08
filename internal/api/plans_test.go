@@ -86,3 +86,55 @@ func TestGitPlanConfigAutoCleanAndDeleteValidation(t *testing.T) {
 		t.Fatalf("expected 400 for plans/.gitkeep, got %d body=%s", delRec2.Code, delRec2.Body.String())
 	}
 }
+
+func TestGitPlanProxyFallbackAndOverride(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "loom.db"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer st.Close()
+	s := &Server{store: st}
+
+	// Configure Telegram proxy
+	if err := st.SetJSON(t.Context(), "telegram_config", TelegramConfig{
+		Enabled:  true,
+		ProxyURL: "http://192.168.31.2:7890",
+	}); err != nil {
+		t.Fatalf("save telegram_config: %v", err)
+	}
+
+	// 1. Blank Git proxy inherits Telegram proxy automatically.
+	cfg, _ := s.loadGitPlanConfig(t.Context())
+	if cfg.EffectiveProxyURL != "http://192.168.31.2:7890" {
+		t.Fatalf("expected inherited proxy http://192.168.31.2:7890, got %q", cfg.EffectiveProxyURL)
+	}
+
+	// 2. Explicit Git proxy overrides Telegram proxy.
+	rec := httptest.NewRecorder()
+	s.handlePutGitPlan(rec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/gitplan", bytes.NewReader([]byte(`{"repo":"zaiwuli/loom-plans","proxy_url":"socks5://127.0.0.1:1080"}`))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT gitplan proxy status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	cfg, _ = s.loadGitPlanConfig(t.Context())
+	if cfg.ProxyURL != "socks5://127.0.0.1:1080" || cfg.EffectiveProxyURL != "socks5://127.0.0.1:1080" {
+		t.Fatalf("expected explicit proxy override, got %+v", cfg)
+	}
+
+	// 3. "direct" forces direct connection without inheriting Telegram proxy.
+	rec = httptest.NewRecorder()
+	s.handlePutGitPlan(rec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/gitplan", bytes.NewReader([]byte(`{"repo":"zaiwuli/loom-plans","proxy_url":"direct"}`))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT gitplan direct status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	cfg, _ = s.loadGitPlanConfig(t.Context())
+	if cfg.EffectiveProxyURL != "" {
+		t.Fatalf("expected empty effective proxy for direct, got %q", cfg.EffectiveProxyURL)
+	}
+
+	// 4. Invalid scheme rejected with 400.
+	rec = httptest.NewRecorder()
+	s.handlePutGitPlan(rec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/gitplan", bytes.NewReader([]byte(`{"repo":"zaiwuli/loom-plans","proxy_url":"ftp://127.0.0.1:21"}`))))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid proxy scheme, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}

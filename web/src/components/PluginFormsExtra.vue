@@ -686,9 +686,15 @@ defineExpose({ save, saving })
         <input v-model="gitPlanCfg.plans_dir" placeholder="plans" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </div>
-    <div>
-      <label class="block text-xs font-semibold text-ink-secondary mb-1">GitHub Token（一键上传目录树与清理仓库需开启 Contents: Read and write 权限）</label>
-      <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已加密保存 Token（留空不变；如需一键上传/清理请确保具备读写权限）' : '填写具备 Contents 读写权限的 GitHub Token（私有库必填）'" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1">GitHub Token（一键上传目录树与清理仓库需开启 Contents: Read and write 权限）</label>
+        <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已加密保存 Token（留空不变；如需一键上传/清理请确保具备读写权限）' : '填写具备 Contents 读写权限的 GitHub Token（私有库必填）'" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1">HTTP / SOCKS5 代理（仅 Git 推拉使用，不影响 115 直连）</label>
+        <input v-model="gitPlanCfg.proxy_url" :placeholder="gitPlanCfg.effective_proxy_url ? `留空自动复用 Telegram 代理：${gitPlanCfg.effective_proxy_url}` : '留空自动复用 Telegram 代理，或填 http://192.168.1.2:7890（填 direct 强制直连）'" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
     </div>
     <label class="flex items-center gap-2.5 text-sm text-ink-secondary cursor-pointer">
       <ToggleSwitch v-model="gitPlanCfg.auto_clean_after_exec" />
@@ -753,7 +759,7 @@ defineExpose({ save, saving })
         <input v-model="tg.api_base" placeholder="留空直连官方，或填 https://tg-proxy.example.com" class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
       <div>
-        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">HTTP / SOCKS5 代理（可选）</label>
+        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">HTTP / SOCKS5 代理（可选，仅用于 Telegram 与 Git 方案，不影响 115 直连）</label>
         <input v-model="tg.proxy_url" placeholder="如 http://192.168.1.2:7890 或 socks5://..." class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       </div>
     </div>

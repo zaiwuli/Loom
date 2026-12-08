@@ -1624,9 +1624,10 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
                 <input v-model="gitPlanCfg.trees_dir" placeholder="清单目录 (trees)" class="sm:col-span-2 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
                 <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录 (plans)" class="sm:col-span-3 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
               </div>
-              <div class="flex flex-col sm:flex-row gap-2">
-                <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空不变；一键推送/清理需读写权限）' : 'GitHub Token（一键推送/清理需 Contents 读写权限）'" class="flex-1 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
-                <button type="button" :disabled="gitLoading" class="shrink-0 h-9 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg font-semibold disabled:opacity-50" @click="saveGitPlanCfg(false)">
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已保存加密 Token（留空不变；一键推送/清理需读写权限）' : 'GitHub Token（一键推送/清理需 Contents 读写权限）'" class="sm:col-span-6 h-9 px-3 rounded-lg border border-subtle bg-surface focus:outline-none focus:border-accent" />
+                <input v-model="gitPlanCfg.proxy_url" :placeholder="gitPlanCfg.effective_proxy_url ? `代理：留空复用 TG (${gitPlanCfg.effective_proxy_url})` : '代理（留空复用 TG 代理，仅 Git 生效）'" class="sm:col-span-4 h-9 px-3 rounded-lg font-mono border border-subtle bg-surface focus:outline-none focus:border-accent" />
+                <button type="button" :disabled="gitLoading" class="sm:col-span-2 h-9 px-3 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg font-semibold disabled:opacity-50" @click="saveGitPlanCfg(false)">
                   {{ gitLoading ? '刷新中...' : '保存并刷新' }}
                 </button>
               </div>

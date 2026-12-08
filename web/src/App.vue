@@ -72,6 +72,8 @@ const gitPlanCfg = ref({
   branch: 'main',
   plans_dir: 'plans',
   trees_dir: 'trees',
+  proxy_url: '',
+  effective_proxy_url: '',
   auto_clean_after_exec: false,
   token: '',
   has_token: false
