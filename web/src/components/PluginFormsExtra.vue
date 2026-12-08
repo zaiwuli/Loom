@@ -622,7 +622,7 @@ defineExpose({ save, saving })
     </div>
     <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
       <input type="checkbox" v-model="folding.clean_empty" class="w-4 h-4 accent-[rgb(var(--accent))]" />
-      <span>归档完成后自动清理遗留的空日期外壳目录</span>
+      <span>归档完成后自动清理搬空的空文件夹（防风控限速，保护系统目录与当天日期目录）</span>
     </label>
     <div class="flex items-center gap-2">
       <button :disabled="foldingRunning" class="h-9 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold disabled:opacity-50" @click="runFoldingNow">{{ foldingRunning ? '执行中...' : '立即执行一次折叠' }}</button>
@@ -632,16 +632,32 @@ defineExpose({ save, saving })
   <!-- 7. AI Helper -->
   <div v-else-if="pluginId === 'ai'" class="space-y-4">
     <p class="text-sm text-ink-secondary leading-relaxed">
-      Loom 使用无密码脱敏编码（<code>LOOM1:</code>）导出目录清单，你可以将清单交给任意外部 AI 按 <code>loom-plans/PROMPT.md</code> 生成整理方案，再推送到 Git 仓库或直接导入工作台预览微调。
+      支持在整理中心一键把脱敏目录清单（<code>LOOM1:</code>）推送到 Git 仓库的 <code>trees/</code> 目录，交给外部 AI 按 <code>PROMPT.md</code> 生成整理方案与规则补丁后，再从 <code>plans/</code> 目录一键拉取预览。
     </p>
     <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
-      <input v-model="gitPlanCfg.repo" placeholder="GitHub 仓库（如 zaiwuli/loom-plans）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-      <input v-model="gitPlanCfg.branch" placeholder="分支（main）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-      <input v-model="gitPlanCfg.plans_dir" placeholder="方案目录（plans）" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-      <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已加密保存只读 Token（留空不变）' : '私有仓库只读 Token（公开库留空）'" class="h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1">GitHub 仓库</label>
+        <input v-model="gitPlanCfg.repo" placeholder="如 zaiwuli/loom-plans" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1">分支</label>
+        <input v-model="gitPlanCfg.branch" placeholder="main" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1">目录树上传目录</label>
+        <input v-model="gitPlanCfg.trees_dir" placeholder="trees" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-ink-secondary mb-1">AI 方案拉取目录</label>
+        <input v-model="gitPlanCfg.plans_dir" placeholder="plans" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      </div>
+    </div>
+    <div>
+      <label class="block text-xs font-semibold text-ink-secondary mb-1">GitHub Token（一键上传目录树需开启 Contents: Read and write 权限）</label>
+      <input v-model="gitPlanCfg.token" type="password" :placeholder="gitPlanCfg.has_token ? '已加密保存 Token（留空不变；如需一键上传目录树请确保具备读写权限）' : '填写具备 Contents 读写权限的 GitHub Token（仅拉取公开库可留空）'" class="w-full h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
     </div>
     <div class="flex items-center gap-2 flex-wrap">
-      <button class="h-10 px-4 rounded-xl border border-accent/30 text-accent hover:bg-accent/10 text-sm font-semibold" @click="emit('jump-workbench')">前往工作台使用 AI 方案</button>
+      <button class="h-10 px-4 rounded-xl border border-accent/30 text-accent hover:bg-accent/10 text-sm font-semibold" @click="emit('jump-workbench')">前往整理中心使用 AI / Git 方案</button>
     </div>
   </div>
 
