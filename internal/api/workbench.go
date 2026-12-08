@@ -401,6 +401,23 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 	archiveRootNames := map[string]bool{
 		"归档区": true,
 	}
+	dirNodes := map[string]SnapshotDirNode{}
+	recordDir := func(cid, parentCID, name string, depth int) {
+		cid = strings.TrimSpace(cid)
+		parentCID = strings.TrimSpace(parentCID)
+		trimmed := strings.TrimSpace(name)
+		if cid == "" || cid == "0" || cid == scanCID {
+			return
+		}
+		protected := cid == outputRootCID || cid == strings.TrimSpace(rootCID) || sysDrillCIDs[cid] || lockedCIDs[cid] || isProtectedSystemDirName(trimmed)
+		dirNodes[cid] = SnapshotDirNode{
+			CID:       cid,
+			ParentCID: parentCID,
+			Name:      trimmed,
+			Depth:     depth,
+			Protected: protected,
+		}
+	}
 
 	// Smart recursive expansion:
 	// - Never emit system work-dir shells (归档区 / 解压输出 / 离线下载) as movable media items.
@@ -497,6 +514,7 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 			if isForceDrill {
 				if f.FID != "" && cur.depth+1 <= maxDepth && expandedDirs < maxExpandedDirs {
 					expandedDirs++
+					recordDir(f.FID, cur.cid, f.Name, cur.depth+1)
 					queue = append(queue, dirTask{cid: f.FID, relPrefix: nextPrefix, depth: cur.depth + 1})
 				}
 				continue
@@ -508,6 +526,7 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 				expandedDirs++
 				if subFiles, serr := listDir(f.FID); serr == nil {
 					if isContainerFolder(subFiles) {
+						recordDir(f.FID, cur.cid, f.Name, cur.depth+1)
 						for _, sf := range subFiles {
 							if len(entries) >= maxScannedItems {
 								break
@@ -521,6 +540,7 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 							} else if sf.FID != "" {
 								subPfx := nextPrefix + "/" + sf.Name
 								if cur.depth+2 <= maxDepth && expandedDirs < maxExpandedDirs {
+									recordDir(sf.FID, f.FID, sf.Name, cur.depth+2)
 									queue = append(queue, dirTask{cid: sf.FID, relPrefix: subPfx, depth: cur.depth + 2})
 								} else {
 									entries = append(entries, scannedEntry{
@@ -591,6 +611,7 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 		SourceCID: scanCID,
 		CreatedAt: time.Now().Unix(),
 		Entries:   rawEntries,
+		DirNodes:  dirNodes,
 	}
 	_ = s.store.SetJSON(ctx, "workbench_last_snapshot", snap)
 	return s.computeItemsFromSnapshot(ctx, snap)
@@ -1118,20 +1139,41 @@ moveLoop:
 		}
 	}
 
-	// Phase 4: Safely delete emptied old YYYY-MM-DD date shells (< today) if auto_clean_empty_date_shells is enabled.
-	if rulesCfg.ShouldAutoCleanEmptyDateShells() && len(touchedDateShells) > 0 && strings.TrimSpace(req.SourceCID) != "" && failed == 0 {
-		for dateCID, dateName := range touchedDateShells {
-			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-				break
-			}
-			page, err := client.Files(ctx, dateCID, 0)
-			if err == nil && len(page.Files) == 0 {
-				if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err == nil {
-					if derr := client.BatchDelete(ctx, strings.TrimSpace(req.SourceCID), []string{dateCID}); derr == nil {
-						s.store.AppendLog(ctx, "workbench", "info", fmt.Sprintf("Phase 4 已自动清理搬空的旧日期壳：%s", dateName))
+	// Phase 4: Risk-control-safe bottom-up cleanup of emptied non-system sub-folders (skipped during canary/failed/risk-halted runs).
+	cleanedEmptyDirs := 0
+	if rulesCfg.ShouldAutoCleanEmptyDateShells() && !canaryPaused && !req.Canary && !riskHalted && failed == 0 && ctx.Err() == nil && s.gov.CircuitErr(time.Now()) == nil {
+		doneSet := make(map[string]bool, len(doneIDs))
+		for _, id := range doneIDs {
+			doneSet[id] = true
+		}
+		touchedDirs := make(map[string]bool)
+		for src, list := range trashBySrc {
+			for _, it := range list {
+				if doneSet[it.FID] {
+					if sc := strings.TrimSpace(src); sc != "" {
+						touchedDirs[sc] = true
 					}
+					break
 				}
 			}
+		}
+		for key, list := range moveGroups {
+			for _, it := range list {
+				if doneSet[it.FID] {
+					if sc := strings.TrimSpace(key.srcCID); sc != "" {
+						touchedDirs[sc] = true
+					}
+					break
+				}
+			}
+		}
+		for dateCID := range touchedDateShells {
+			touchedDirs[dateCID] = true
+		}
+		if len(touchedDirs) > 0 {
+			var snap WorkbenchSnapshot
+			_, _ = s.store.GetJSON(ctx, "workbench_last_snapshot", &snap)
+			cleanedEmptyDirs = s.cleanEmptiedFoldersSafe(ctx, client, strings.TrimSpace(req.SourceCID), outputRoot, touchedDirs, touchedDateShells, snap.DirNodes)
 		}
 	}
 
@@ -1195,8 +1237,9 @@ moveLoop:
 		"failed_ids":        failedIDs,
 		"moved_cid_updates": movedCIDUpdates,
 		"rollback_plan":     rollbackEncoded,
-		"undo_run_id":       undoRunID,
-		"errors":            errs,
+		"undo_run_id":        undoRunID,
+		"cleaned_empty_dirs": cleanedEmptyDirs,
+		"errors":             errs,
 	}, http.StatusOK, nil
 }
 
@@ -1390,4 +1433,195 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "extract_id": extractID})
+}
+
+
+func isProtectedSystemDirName(name string) bool {
+	switch strings.TrimSpace(name) {
+	case "归档区", "解压输出", "离线下载", "原压缩包归档", "原包留存", "异常待查", "历史归档":
+		return true
+	default:
+		return false
+	}
+}
+
+// cleanEmptiedFoldersSafe verifies and deletes emptied sub-folders bottom-up with strict 115 risk-control guards:
+// - Uses P2Background gateway priority + 650ms pacing + hard cap of 20 probes per execute batch.
+// - Aborts immediately on 115 circuit-breaker or fatal risk errors (never impacts already-completed moves).
+// - Groups sibling empty folders by ParentCID to delete in a single batched BatchDelete call per level.
+// - Strictly protects source root, output root, system work dirs, active offline target dirs, and today's date dir.
+func (s *Server) cleanEmptiedFoldersSafe(
+	ctx context.Context,
+	client *p115.Client,
+	reqSourceCID, outputRoot string,
+	touchedDirs map[string]bool,
+	touchedDateShells map[string]string,
+	dirNodes map[string]SnapshotDirNode,
+) int {
+	if len(touchedDirs) == 0 || client == nil {
+		return 0
+	}
+
+	todayStr := time.Now().Format("2006-01-02")
+	unpackCfg := s.loadUnpackConfig(ctx)
+	s.mu.RLock()
+	cloudRootCID := strings.TrimSpace(s.p115.CloudRootCID)
+	offlineCID := strings.TrimSpace(s.p115.OfflineCID)
+	s.mu.RUnlock()
+
+	protectedCIDs := map[string]bool{"": true, "0": true}
+	for _, c := range []string{
+		reqSourceCID,
+		outputRoot,
+		cloudRootCID,
+		offlineCID,
+		strings.TrimSpace(unpackCfg.ExtractOutputCID),
+		strings.TrimSpace(unpackCfg.OriginalArchiveCID),
+	} {
+		if c != "" {
+			protectedCIDs[c] = true
+		}
+	}
+	if activeTasks, err := s.store.ListActiveOfflineTasks(ctx); err == nil {
+		for _, at := range activeTasks {
+			if tc := strings.TrimSpace(at.TargetCID); tc != "" {
+				protectedCIDs[tc] = true
+			}
+		}
+	}
+
+	resolveNode := func(cid string) (SnapshotDirNode, bool) {
+		if dirNodes != nil {
+			if n, ok := dirNodes[cid]; ok && strings.TrimSpace(n.ParentCID) != "" {
+				return n, true
+			}
+		}
+		if dateName, ok := touchedDateShells[cid]; ok && reqSourceCID != "" {
+			return SnapshotDirNode{
+				CID:       cid,
+				ParentCID: reqSourceCID,
+				Name:      dateName,
+				Depth:     1,
+			}, true
+		}
+		return SnapshotDirNode{}, false
+	}
+
+	canClean := func(n SnapshotDirNode) bool {
+		if protectedCIDs[n.CID] || n.Protected || strings.TrimSpace(n.ParentCID) == "" {
+			return false
+		}
+		if isProtectedSystemDirName(n.Name) {
+			return false
+		}
+		if reStrictDateDir.MatchString(n.Name) && n.Name >= todayStr {
+			return false
+		}
+		return true
+	}
+
+	pending := make(map[string]SnapshotDirNode)
+	for cid := range touchedDirs {
+		if n, ok := resolveNode(cid); ok && canClean(n) {
+			pending[cid] = n
+		}
+	}
+
+	const maxProbes = 20
+	const probeInterval = 650 * time.Millisecond
+	probes := 0
+	cleaned := 0
+	cleanedNames := make([]string, 0, 8)
+
+	for len(pending) > 0 && probes < maxProbes {
+		if ctx.Err() != nil || s.gov.CircuitErr(time.Now()) != nil {
+			break
+		}
+		maxDepth := -1
+		for _, n := range pending {
+			if n.Depth > maxDepth {
+				maxDepth = n.Depth
+			}
+		}
+		levelNodes := make([]SnapshotDirNode, 0, len(pending))
+		for cid, n := range pending {
+			if n.Depth == maxDepth {
+				levelNodes = append(levelNodes, n)
+				delete(pending, cid)
+			}
+		}
+		sort.Slice(levelNodes, func(i, j int) bool { return levelNodes[i].CID < levelNodes[j].CID })
+
+		emptyByParent := make(map[string][]SnapshotDirNode)
+		for _, n := range levelNodes {
+			if probes >= maxProbes || ctx.Err() != nil || s.gov.CircuitErr(time.Now()) != nil {
+				break
+			}
+			if probes > 0 {
+				select {
+				case <-ctx.Done():
+					return cleaned
+				case <-time.After(probeInterval):
+				}
+			}
+			if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+				return cleaned
+			}
+			probes++
+			page, err := client.Files(ctx, n.CID, 0)
+			if err != nil {
+				if p115.IsFatalRiskError(err) {
+					return cleaned
+				}
+				continue
+			}
+			if len(page.Files) == 0 {
+				emptyByParent[n.ParentCID] = append(emptyByParent[n.ParentCID], n)
+			}
+		}
+
+		for parentCID, nodes := range emptyByParent {
+			if ctx.Err() != nil || s.gov.CircuitErr(time.Now()) != nil {
+				break
+			}
+			for start := 0; start < len(nodes); start += 50 {
+				end := start + 50
+				if end > len(nodes) {
+					end = len(nodes)
+				}
+				batch := nodes[start:end]
+				fids := make([]string, 0, len(batch))
+				for _, bn := range batch {
+					fids = append(fids, bn.CID)
+				}
+				if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
+					return cleaned
+				}
+				if err := client.BatchDelete(ctx, parentCID, fids); err != nil {
+					if p115.IsFatalRiskError(err) {
+						return cleaned
+					}
+					continue
+				}
+				cleaned += len(batch)
+				for _, bn := range batch {
+					if len(cleanedNames) < 5 && bn.Name != "" {
+						cleanedNames = append(cleanedNames, bn.Name)
+					}
+				}
+				if pn, ok := resolveNode(parentCID); ok && canClean(pn) {
+					pending[parentCID] = pn
+				}
+			}
+		}
+	}
+
+	if cleaned > 0 {
+		sample := strings.Join(cleanedNames, "、")
+		if cleaned > len(cleanedNames) && sample != "" {
+			sample += " 等"
+		}
+		s.store.AppendLog(ctx, "workbench", "info", fmt.Sprintf("Phase 4 已自动清理 %d 个搬空的空文件夹（%s）", cleaned, sample))
+	}
+	return cleaned
 }
