@@ -50,6 +50,8 @@ const confirmExecOpen = ref(false)
 const confirmTrash = ref(false)
 
 const planSummary = ref('')
+const pendingRulePatch = ref(null)
+const applyingRulePatch = ref(false)
 const truncateWarn = ref('')
 const errors = ref([])
 const failedIds = ref([])
@@ -278,6 +280,7 @@ function applyImportedPlan(res, label) {
     scanName.value = ''
   }
   planSummary.value = res.summary || ''
+  pendingRulePatch.value = res.rule_patch || null
   truncateWarn.value = res.truncated ? res.truncate_reason || '方案内容因安全上限被截断' : ''
   errors.value = []
   failedIds.value = []
@@ -286,7 +289,12 @@ function applyImportedPlan(res, label) {
   canaryHadFailed.value = false
   aiDrawerOpen.value = false
   const unmatched = res.unmatched_count || 0
-  emit('toast', unmatched > 0 ? `${label}（共 ${items.value.length} 项，${unmatched} 项未匹配已跳过）` : `${label}（共 ${items.value.length} 项）`)
+  if (items.value.length === 0 && pendingRulePatch.value) {
+    emit('toast', `${label}（含 AI 分类与规则补充建议，请点击上方卡片合并）`)
+  } else {
+    const patchHint = pendingRulePatch.value ? '，含分类/规则补充建议' : ''
+    emit('toast', unmatched > 0 ? `${label}（共 ${items.value.length} 项，${unmatched} 项未匹配已跳过${patchHint}）` : `${label}（共 ${items.value.length} 项${patchHint}）`)
+  }
 }
 
 async function onUploadPlanFile(ev) {
@@ -301,6 +309,41 @@ async function onUploadPlanFile(ev) {
       timeoutMs: 60000
     })
     applyImportedPlan(res, '已导入执行方案')
+  } catch (e) {
+    emit('toast', e.message)
+  }
+}
+
+async function applyPendingRulePatch() {
+  if (!pendingRulePatch.value || applyingRulePatch.value) return
+  applyingRulePatch.value = true
+  try {
+    const res = await api('/api/v1/rules/apply-patch', {
+      method: 'POST',
+      body: { rule_patch: pendingRulePatch.value }
+    })
+    pendingRulePatch.value = null
+    emit('reload-meta')
+    emit('toast', res.message || '分类与规则补充已合并生效')
+  } catch (e) {
+    emit('toast', e.message)
+  } finally {
+    applyingRulePatch.value = false
+  }
+}
+
+async function onUploadRulePatchFile(ev) {
+  const file = ev.target.files?.[0]
+  ev.target.value = ''
+  if (!file) return
+  try {
+    const payload = await file.text()
+    const res = await api('/api/v1/rules/apply-patch', {
+      method: 'POST',
+      body: { payload }
+    })
+    emit('reload-meta')
+    emit('toast', res.message || '已从文件合并分类与规则补丁')
   } catch (e) {
     emit('toast', e.message)
   }
@@ -765,6 +808,10 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
           导入本地方案
           <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadPlanFile" />
         </label>
+        <label class="h-8 px-3 rounded-lg border border-accent/30 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg font-medium inline-flex items-center cursor-pointer whitespace-nowrap transition-colors">
+          导入分类/规则补丁
+          <input type="file" accept=".plan,.json,.txt,.loom.plan" class="hidden" @change="onUploadRulePatchFile" />
+        </label>
         <button
           type="button"
           class="h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg font-semibold whitespace-nowrap"
@@ -778,6 +825,50 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
     <!-- Contextual Notices -->
     <div v-if="planSummary" class="rounded-lg bg-accent/10 border border-accent/25 px-3.5 py-2 text-xs text-accent">
       <strong>方案说明:</strong> {{ planSummary }}
+    </div>
+    <div v-if="pendingRulePatch" class="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2.5 text-xs">
+      <div class="flex items-start justify-between gap-3 flex-wrap">
+        <div class="space-y-1">
+          <div class="font-semibold text-emerald-800 dark:text-emerald-200">
+            检测到 AI 分类与规则补充建议（仅追加去重，不覆盖已有规则）
+          </div>
+          <div v-if="pendingRulePatch.summary" class="text-ink-secondary">{{ pendingRulePatch.summary }}</div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            class="h-7 px-2.5 rounded-md border border-subtle bg-surface text-ink-secondary font-medium"
+            @click="pendingRulePatch = null"
+          >
+            暂不合并
+          </button>
+          <button
+            type="button"
+            :disabled="applyingRulePatch"
+            class="h-7 px-3 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-50 transition-colors"
+            @click="applyPendingRulePatch"
+          >
+            {{ applyingRulePatch ? '合并中...' : '一键合并到分类与规则库' }}
+          </button>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-1.5 text-[11px]">
+        <span v-if="pendingRulePatch.add_categories?.length" class="px-2 py-0.5 rounded bg-surface border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-medium">
+          新增一级分类 {{ pendingRulePatch.add_categories.length }} 个：{{ pendingRulePatch.add_categories.map((c) => c.name || c.target_path).join('、') }}
+        </span>
+        <span v-if="pendingRulePatch.category_patches?.length" class="px-2 py-0.5 rounded bg-surface border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-medium">
+          补充分类/作者规则 {{ pendingRulePatch.category_patches.length }} 项
+        </span>
+        <span v-if="pendingRulePatch.add_strip_prefixes?.length" class="px-2 py-0.5 rounded bg-surface border border-subtle text-ink-secondary">
+          清洗前缀 +{{ pendingRulePatch.add_strip_prefixes.length }}
+        </span>
+        <span v-if="pendingRulePatch.add_regex_rules?.length" class="px-2 py-0.5 rounded bg-surface border border-subtle text-ink-secondary">
+          正则规则 +{{ pendingRulePatch.add_regex_rules.length }}
+        </span>
+        <span v-if="(pendingRulePatch.add_ad_exts?.length || 0) + (pendingRulePatch.add_ad_keywords?.length || 0) > 0" class="px-2 py-0.5 rounded bg-surface border border-subtle text-ink-secondary">
+          垃圾/广告规则 +{{ (pendingRulePatch.add_ad_exts?.length || 0) + (pendingRulePatch.add_ad_keywords?.length || 0) }}
+        </span>
+      </div>
     </div>
     <div v-if="truncateWarn" class="rounded-lg bg-amber-500/10 border border-amber-500/25 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300">
       <span>{{ truncateWarn }}</span>
