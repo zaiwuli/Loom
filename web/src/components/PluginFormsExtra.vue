@@ -290,7 +290,6 @@ async function saveFolding() {
     if (props.rules) {
       const next = JSON.parse(JSON.stringify(props.rules))
       next.auto_clean_empty_date_shells = !!folding.value.clean_empty
-      emit('saved')
       emit('save-rules', next, '日期目录自动折叠策略已保存')
     } else {
       emit('saved')
