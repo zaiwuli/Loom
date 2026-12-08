@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import PluginIcon from './PluginIcon.vue'
 
 const props = defineProps({
@@ -238,6 +238,8 @@ function pushUndoSnapshot() {
     uid: it._uid,
     target_subdir: it.target_subdir,
     proposed_name: it.proposed_name,
+    action_type: it.action_type,
+    review_required: !!it.review_required,
     selected: it.selected,
     _manual: !!it._manual
   }))
@@ -254,6 +256,8 @@ function undoLast() {
     if (prev) {
       it.target_subdir = prev.target_subdir
       it.proposed_name = prev.proposed_name
+      it.action_type = prev.action_type
+      it.review_required = prev.review_required
       it.selected = prev.selected
       it._manual = prev._manual
     }
@@ -271,11 +275,17 @@ function onKeyDown(e) {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeyDown))
-onUnmounted(() => {
+function bindShortcuts() {
+  window.addEventListener('keydown', onKeyDown)
+}
+function unbindShortcuts() {
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keydown', onResetKeydown, true)
-})
+}
+onMounted(bindShortcuts)
+onActivated(bindShortcuts)
+onDeactivated(unbindShortcuts)
+onUnmounted(unbindShortcuts)
 
 function focusConflicts() {
   quickFilter.value = 'conflict'
@@ -651,7 +661,7 @@ function confirmReset() {
     </div>
 
     <!-- Mobile Sticky Pane Switcher -->
-    <div class="md:hidden sticky top-12 z-20 -mx-1 px-1 py-1.5 bg-canvas/95 backdrop-blur">
+    <div class="md:hidden sticky top-14 z-10 -mx-1 px-1 py-1.5 bg-canvas/95 backdrop-blur">
       <div class="flex items-center gap-1.5">
         <div class="flex-1 grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-subtle border border-subtle">
           <button
