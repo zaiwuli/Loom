@@ -103,11 +103,16 @@ func (s *Server) handleEncodeTxtTree(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未解析到有效的目录树内容"})
 		return
 	}
+	var rulesSnap *archive.RuleConfig
+	if rc, rerr := s.store.LoadRules(r.Context()); rerr == nil {
+		rulesSnap = &rc
+	}
 	encoded, err := plan.Encode(plan.TreeExport{
-		Version: 1,
-		RootCID: strings.TrimSpace(req.RootCID),
-		Source:  "external_txt",
-		Nodes:   nodes,
+		Version:       1,
+		RootCID:       strings.TrimSpace(req.RootCID),
+		Source:        "external_txt",
+		RulesSnapshot: rulesSnap,
+		Nodes:         nodes,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -242,11 +247,16 @@ func (s *Server) handleExport115Tree(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
+	var rulesSnap *archive.RuleConfig
+	if rc, rerr := s.store.LoadRules(r.Context()); rerr == nil {
+		rulesSnap = &rc
+	}
 	encoded, err := plan.Encode(plan.TreeExport{
-		Version: 1,
-		RootCID: cid,
-		Source:  "loom_115",
-		Nodes:   nodes,
+		Version:       1,
+		RootCID:       cid,
+		Source:        "loom_115",
+		RulesSnapshot: rulesSnap,
+		Nodes:         nodes,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -359,11 +369,16 @@ func (s *Server) export115TreeCloudFull(w http.ResponseWriter, r *http.Request, 
 
 	text := plan.DecodeTextBytes(rawBytes)
 	nodes := plan.StripSingleRoot(plan.Parse115TextTree(text))
+	var rulesSnap *archive.RuleConfig
+	if rc, rerr := s.store.LoadRules(ctx); rerr == nil {
+		rulesSnap = &rc
+	}
 	encoded, err := plan.Encode(plan.TreeExport{
-		Version: 1,
-		RootCID: cid,
-		Source:  "loom_115_cloud_export",
-		Nodes:   nodes,
+		Version:       1,
+		RootCID:       cid,
+		Source:        "loom_115_cloud_export",
+		RulesSnapshot: rulesSnap,
+		Nodes:         nodes,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -507,14 +522,22 @@ func (s *Server) handleImportPlan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解码执行方案失败：" + err.Error()})
 		return
 	}
-	items, rootCID, truncated, truncReason, unmatched, err := s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
+	var items []WorkbenchPlanItem
+	rootCID := strings.TrimSpace(req.RootCID)
+	var truncated bool
+	var truncReason string
+	var unmatched int
+	if len(doc.Items) > 0 || doc.RulePatch == nil || doc.RulePatch.IsEmpty() {
+		var err error
+		items, rootCID, truncated, truncReason, unmatched, err = s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 	}
-	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导入执行方案（共 %d 项，未匹配 %d 项，根目录 CID %s）", len(items), unmatched, rootCID))
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导入执行方案（共 %d 项，未匹配 %d 项，含规则补丁=%v，根目录 CID %s）", len(items), unmatched, doc.RulePatch != nil && !doc.RulePatch.IsEmpty(), rootCID))
 	s.bus.Publish(events.Event{Type: "plan_imported", Topic: "workbench", Message: fmt.Sprintf("已导入 %d 项整理方案", len(items))})
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":              true,
 		"source_cid":      rootCID,
 		"summary":         doc.Summary,
@@ -522,7 +545,11 @@ func (s *Server) handleImportPlan(w http.ResponseWriter, r *http.Request) {
 		"truncate_reason": truncReason,
 		"unmatched_count": unmatched,
 		"items":           items,
-	})
+	}
+	if doc.RulePatch != nil && !doc.RulePatch.IsEmpty() {
+		resp["rule_patch"] = doc.RulePatch
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func escapeGitHubPath(rel string) string {
@@ -631,13 +658,21 @@ func (s *Server) handleGitPlanPull(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解码执行方案失败：" + err.Error()})
 		return
 	}
-	items, rootCID, truncated, truncReason, unmatched, err := s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
+	var items []WorkbenchPlanItem
+	rootCID := strings.TrimSpace(req.RootCID)
+	var truncated bool
+	var truncReason string
+	var unmatched int
+	if len(doc.Items) > 0 || doc.RulePatch == nil || doc.RulePatch.IsEmpty() {
+		var err error
+		items, rootCID, truncated, truncReason, unmatched, err = s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 	}
-	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已从 Git 拉取方案 %s（共 %d 项，未匹配 %d 项）", relPath, len(items), unmatched))
-	writeJSON(w, http.StatusOK, map[string]any{
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已从 Git 拉取方案 %s（共 %d 项，未匹配 %d 项，含规则补丁=%v）", relPath, len(items), unmatched, doc.RulePatch != nil && !doc.RulePatch.IsEmpty()))
+	resp := map[string]any{
 		"ok":              true,
 		"source_cid":      rootCID,
 		"summary":         doc.Summary,
@@ -645,5 +680,60 @@ func (s *Server) handleGitPlanPull(w http.ResponseWriter, r *http.Request) {
 		"truncate_reason": truncReason,
 		"unmatched_count": unmatched,
 		"items":           items,
+	}
+	if doc.RulePatch != nil && !doc.RulePatch.IsEmpty() {
+		resp["rule_patch"] = doc.RulePatch
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleApplyRulePatch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RulePatch *archive.RulePatch `json:"rule_patch"`
+		Payload   string             `json:"payload"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	var patch archive.RulePatch
+	if req.RulePatch != nil && !req.RulePatch.IsEmpty() {
+		patch = *req.RulePatch
+	} else if strings.TrimSpace(req.Payload) != "" {
+		// Accept either a PlanDocument containing rule_patch or a standalone RulePatch (plain JSON or LOOM1:).
+		var doc plan.PlanDocument
+		if err := plan.Decode(req.Payload, &doc); err == nil && doc.RulePatch != nil && !doc.RulePatch.IsEmpty() {
+			patch = *doc.RulePatch
+		} else {
+			if err := plan.Decode(req.Payload, &patch); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解码分类与规则补丁失败：" + err.Error()})
+				return
+			}
+		}
+	}
+	if patch.IsEmpty() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未包含有效的分类或规则补充内容"})
+		return
+	}
+
+	cfg, err := s.store.LoadRules(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	res := archive.MergeRulePatch(&cfg, patch)
+	if err := s.store.SaveRules(r.Context(), cfg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	msg := fmt.Sprintf("已合并分类与规则补丁：新增分类 %d、更新分类 %d、新增子规则 %d、关键词 %d、清洗前缀 %d、正则 %d",
+		res.AddedCategories, res.UpdatedCategories, res.AddedSubRules, res.AddedKeywords, res.AddedPrefixes, res.AddedRegexes)
+	s.store.AppendLog(r.Context(), "rules", "info", msg)
+	s.bus.Publish(events.Event{Type: "rules_updated", Topic: "rules", Message: msg})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"rules":   cfg,
+		"result":  res,
+		"message": msg,
 	})
 }

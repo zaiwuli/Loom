@@ -310,6 +310,7 @@ func (s *Server) computeItemsFromSnapshot(ctx context.Context, snap WorkbenchSna
 		}
 		items = append(items, item)
 	}
+	groupLooseSeriesItems(items, rulesCfg.StripPrefixes)
 	return items, nil
 }
 
@@ -580,4 +581,67 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 	s.store.AppendLog(r.Context(), "workbench", "info", msg)
 	s.bus.Publish(events.Event{Type: "workbench_done", Topic: "workbench", Message: msg})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": failed == 0, "restored": restored, "failed": failed, "errors": errs})
+}
+
+// groupLooseSeriesItems detects loose (non-dir) media files sharing the same normalized series base name
+// (>= 2 files in the same parent & target category) and places them into a dedicated subfolder named after that series.
+func groupLooseSeriesItems(items []WorkbenchPlanItem, stripPrefixes []string) {
+	type grpKey struct {
+		parentCID string
+		targetSub string
+		seriesKey string
+	}
+	type grpBucket struct {
+		folderName string
+		indices    []int
+	}
+	groups := make(map[grpKey]*grpBucket)
+	for i := range items {
+		it := &items[i]
+		if it.IsDir || it.Locked || it.ActionType != "move" || it.BundleKind == archive.BundleArchive {
+			continue
+		}
+		sk, folderName := archive.ExtractSeriesKey(it.OriginalName, stripPrefixes)
+		if sk == "" || folderName == "" {
+			continue
+		}
+		k := grpKey{
+			parentCID: it.SourceCID,
+			targetSub: strings.Trim(it.TargetSubdir, "/"),
+			seriesKey: sk,
+		}
+		b, ok := groups[k]
+		if !ok {
+			b = &grpBucket{folderName: folderName}
+			groups[k] = b
+		}
+		b.indices = append(b.indices, i)
+	}
+	for _, b := range groups {
+		if len(b.indices) < 2 {
+			continue
+		}
+		for _, idx := range b.indices {
+			it := &items[idx]
+			cur := strings.Trim(it.TargetSubdir, "/")
+			// Avoid duplicating folder segment if targetSub already ends with the same name.
+			lastSeg := cur
+			if slash := strings.LastIndex(cur, "/"); slash >= 0 {
+				lastSeg = cur[slash+1:]
+			}
+			if !strings.EqualFold(lastSeg, b.folderName) {
+				if cur == "" {
+					it.TargetSubdir = b.folderName
+				} else {
+					it.TargetSubdir = cur + "/" + b.folderName
+				}
+			}
+			note := fmt.Sprintf("同名散装自动归拢（共 %d 项）", len(b.indices))
+			if it.Reason == "" {
+				it.Reason = note
+			} else if !strings.Contains(it.Reason, "同名散装自动归拢") {
+				it.Reason = it.Reason + " · " + note
+			}
+		}
+	}
 }
