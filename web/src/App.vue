@@ -670,7 +670,7 @@ onUnmounted(() => {
       <div class="flex items-center gap-3 px-2.5">
         <LoomMark :size="40" />
         <div class="flex items-baseline gap-2 min-w-0">
-          <span class="font-bold text-xl tracking-tight text-ink">织机</span>
+          <span class="font-bold text-xl tracking-tight text-ink">云锦</span>
           <span class="text-xs font-mono num-tabular text-ink-muted">{{ health.version }}</span>
         </div>
       </div>
