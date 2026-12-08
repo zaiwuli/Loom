@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { api } from './api/client'
+import { rememberCIDName, displayCIDName, setP115Connected } from './api/cidNames'
 import FolderPickerModal from './components/FolderPickerModal.vue'
 import DualTreePreview from './components/DualTreePreview.vue'
 import PluginFormsExtra from './components/PluginFormsExtra.vue'
@@ -112,50 +113,6 @@ const cacheClearing = ref(false)
 const extractingPickcode = ref('')
 const pwdModalItem = ref(null)
 const pwdModalInput = ref('')
-const cidNameMap = ref((() => {
-  try { return JSON.parse(localStorage.getItem('loom_cid_names') || '{}') } catch { return {} }
-})())
-const cidResolving = new Set()
-
-function rememberCIDName(cid, name) {
-  const k = String(cid || '').trim()
-  const v = String(name || '').trim()
-  if (!k || !v) return
-  if (cidNameMap.value[k] === v) return
-  cidNameMap.value = { ...cidNameMap.value, [k]: v }
-  try { localStorage.setItem('loom_cid_names', JSON.stringify(cidNameMap.value)) } catch {}
-}
-
-function resolveCIDNameLazy(cid) {
-  const k = String(cid || '').trim()
-  if (!k || k === '0' || cidNameMap.value[k] || cidResolving.has(k) || !health.value.p115_connected) return
-  if (!/^[1-9]\d*$/.test(k)) return
-  cidResolving.add(k)
-  api(`/api/v1/p115/folders?cid=${encodeURIComponent(k)}`)
-    .then((res) => {
-      const segs = Array.isArray(res?.path) && res.path.length
-        ? res.path
-        : (Array.isArray(res?.breadcrumbs) ? res.breadcrumbs.filter((b) => b.cid !== '0').map((b) => b.name) : [])
-      if (segs.length) rememberCIDName(k, segs[segs.length - 1])
-    })
-    .catch(() => {})
-    .finally(() => { cidResolving.delete(k) })
-}
-
-function displayCIDName(cid, explicitName = '', fallback = '根目录（默认）') {
-  const exp = String(explicitName || '').trim()
-  const k = String(cid || '').trim()
-  if (exp) {
-    if (k) rememberCIDName(k, exp)
-    return exp
-  }
-  if (!k) return fallback
-  if (k === '0') return '115 根目录'
-  if (cidNameMap.value[k]) return cidNameMap.value[k]
-  resolveCIDNameLazy(k)
-  return `目录 #${k}`
-}
-
 const toastMsg = ref('')
 const iconMissing = ref(false)
 const pickerOpen = ref(false)
@@ -220,7 +177,7 @@ async function loadAll(includeLogs = true) {
   const results = await Promise.allSettled(reqs)
   initialLoading.value = false
   const failed = results.filter((r) => r.status === 'rejected')
-  if (results[0].status === 'fulfilled') health.value = results[0].value
+  if (results[0].status === 'fulfilled') { health.value = results[0].value; setP115Connected(!!health.value.p115_connected) }
   if (results[1].status === 'fulfilled') { plugins.value = results[1].value.plugins || []; pluginStatuses.value = results[1].value.statuses || {} }
   if (results[2].status === 'fulfilled') {
     rules.value = results[2].value.rules
@@ -1609,8 +1566,11 @@ onUnmounted(() => {
                   <div class="text-xs text-ink-muted mt-0.5">作为离线下载、扫描与目录初始化的默认根锚点<span v-if="p115Form.cloud_root_cid" class="text-accent font-medium"> · {{ displayCIDName(p115Form.cloud_root_cid, p115Form.cloud_root_name) }}</span></div>
                 </div>
                 <div class="flex gap-2 w-full sm:w-auto">
-                  <input v-model="p115Form.cloud_root_cid" placeholder="默认 0" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-                  <button class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="openPicker(f => p115Form.cloud_root_cid = f.cid)">选目录</button>
+                  <button type="button" :title="p115Form.cloud_root_cid ? `CID: ${p115Form.cloud_root_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="openPicker(f => { p115Form.cloud_root_cid = f.cid; p115Form.cloud_root_name = f.name })">
+                    <span class="truncate" :class="p115Form.cloud_root_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(p115Form.cloud_root_cid, p115Form.cloud_root_name, '115 根目录（默认）') }}</span>
+                    <span v-if="p115Form.cloud_root_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="p115Form.cloud_root_cid = ''; p115Form.cloud_root_name = ''">×</span>
+                  </button>
+                  <button class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="openPicker(f => { p115Form.cloud_root_cid = f.cid; p115Form.cloud_root_name = f.name })">选目录</button>
                 </div>
               </div>
             </div>
@@ -1639,8 +1599,11 @@ onUnmounted(() => {
                   <div class="text-xs text-ink-muted mt-0.5">云解压与本地解压产物统一落地到此目录<span v-if="unpackForm.extract_output_cid" class="text-accent font-medium"> · {{ displayCIDName(unpackForm.extract_output_cid, unpackForm.extract_output_name) }}</span></div>
                 </div>
                 <div class="flex gap-2 w-full sm:w-auto">
-                  <input v-model="unpackForm.extract_output_cid" placeholder="留空则解压至源目录" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-                  <button class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="openPicker(f => unpackForm.extract_output_cid = f.cid)">选目录</button>
+                  <button type="button" :title="unpackForm.extract_output_cid ? `CID: ${unpackForm.extract_output_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="openPicker(f => { unpackForm.extract_output_cid = f.cid; unpackForm.extract_output_name = f.name })">
+                    <span class="truncate" :class="unpackForm.extract_output_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(unpackForm.extract_output_cid, unpackForm.extract_output_name, '留空则解压至源目录') }}</span>
+                    <span v-if="unpackForm.extract_output_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="unpackForm.extract_output_cid = ''; unpackForm.extract_output_name = ''">×</span>
+                  </button>
+                  <button class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="openPicker(f => { unpackForm.extract_output_cid = f.cid; unpackForm.extract_output_name = f.name })">选目录</button>
                 </div>
               </div>
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -2568,7 +2531,7 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="rounded-xl bg-subtle/50 border border-subtle px-4 py-3 text-xs text-ink-secondary leading-relaxed">
-            将对已勾选的 <strong class="text-ink">{{ selectedWbCount }}</strong> 项安全执行；目标位置：<strong class="text-ink">{{ wbOutputName || (wbOutputCid ? `目录 #${wbOutputCid}` : (rules?.default_output_root_cid ? `默认归档分类库 #${rules.default_output_root_cid}` : '在源目录下按预览结构整理')) }}</strong>。
+            将对已勾选的 <strong class="text-ink">{{ selectedWbCount }}</strong> 项安全执行；目标位置：<strong class="text-ink">{{ displayCIDName(wbOutputCid || rules?.default_output_root_cid, wbOutputName, '在源目录下按预览结构整理') }}</strong>。
           </div>
           <div v-if="selectedWbCount > 10" class="space-y-2.5 rounded-xl bg-subtle/60 border border-subtle p-4 text-xs">
             <label class="flex items-center gap-2.5 font-medium text-ink cursor-pointer">
