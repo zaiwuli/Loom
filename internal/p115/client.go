@@ -524,8 +524,9 @@ func (c *Client) Files(ctx context.Context, cid string, offset int) (FilePage, e
 	if c.dirCache != nil {
 		if entry, ok := c.dirCache[cacheKey]; ok && time.Since(entry.at) < dirCacheTTL {
 			out := FilePage{
-				Files:      append([]CloudFile(nil), entry.page.Files...),
-				NextOffset: entry.page.NextOffset,
+				Files:       append([]CloudFile(nil), entry.page.Files...),
+				NextOffset:  entry.page.NextOffset,
+				Breadcrumbs: append([]PathSegment(nil), entry.page.Breadcrumbs...),
 			}
 			c.cacheMu.Unlock()
 			return out, nil
@@ -591,8 +592,12 @@ func (c *Client) Files(ctx context.Context, cid string, offset int) (FilePage, e
 		clear(c.dirCache)
 	}
 	c.dirCache[cacheKey] = cachedFilePage{
-		page: FilePage{Files: append([]CloudFile(nil), files...), NextOffset: nextOffset},
-		at:   now,
+		page: FilePage{
+			Files:       append([]CloudFile(nil), files...),
+			NextOffset:  nextOffset,
+			Breadcrumbs: append([]PathSegment(nil), page.Breadcrumbs...),
+		},
+		at: now,
 	}
 	if c.pathCache == nil {
 		c.pathCache = make(map[string]cachedPath)
@@ -624,16 +629,24 @@ func (c *Client) FilesRecursive(ctx context.Context, cid string, offset int) (Fi
 		"fc_mix":   {"0"},
 		"format":   {"json"},
 	}
-	resp, err := c.doJSON(ctx, http.MethodGet, c.webAPIBase+"/files?"+q.Encode(), nil, false)
-	if err != nil {
-		var aErr *AdapterError
-		if errors.As(err, &aErr) && aErr.RemoteCode == "20130827" {
-			q.Set("natsort", "1")
-			resp, err = c.doJSON(ctx, http.MethodGet, c.natsortBase+"/natsort/files.php?"+q.Encode(), nil, false)
-		}
+	var resp map[string]any
+	var err error
+	if c.isNatsortCID(cid) {
+		q.Set("natsort", "1")
+		resp, err = c.doJSON(ctx, http.MethodGet, c.natsortBase+"/natsort/files.php?"+q.Encode(), nil, false)
+	} else {
+		resp, err = c.doJSON(ctx, http.MethodGet, c.webAPIBase+"/files?"+q.Encode(), nil, false)
 		if err != nil {
-			return FilePage{}, err
+			var aErr *AdapterError
+			if errors.As(err, &aErr) && aErr.RemoteCode == "20130827" {
+				c.markNatsortCID(cid)
+				q.Set("natsort", "1")
+				resp, err = c.doJSON(ctx, http.MethodGet, c.natsortBase+"/natsort/files.php?"+q.Encode(), nil, false)
+			}
 		}
+	}
+	if err != nil {
+		return FilePage{}, err
 	}
 	if _, err := verifyCIDResponse(resp, cid); err != nil {
 		return FilePage{}, err
@@ -764,6 +777,12 @@ func (c *Client) BatchMove(ctx context.Context, sourceCID string, fids []string,
 	if len(fids) == 0 {
 		return nil
 	}
+	anySucceeded := false
+	defer func() {
+		if anySucceeded {
+			c.InvalidateDirCache(sourceCID, targetCID)
+		}
+	}()
 	const chunkSize = 50
 	for i := 0; i < len(fids); i += chunkSize {
 		end := i + chunkSize
@@ -793,8 +812,8 @@ func (c *Client) BatchMove(ctx context.Context, sourceCID string, fids []string,
 		if lastErr != nil {
 			return lastErr
 		}
+		anySucceeded = true
 	}
-	c.InvalidateDirCache(sourceCID, targetCID)
 	return nil
 }
 
@@ -803,6 +822,17 @@ func (c *Client) BatchDelete(ctx context.Context, sourceCID string, fids []strin
 	if len(fids) == 0 {
 		return nil
 	}
+	anySucceeded := false
+	defer func() {
+		if !anySucceeded {
+			return
+		}
+		if sourceCID == "" {
+			c.InvalidateDirCache()
+		} else {
+			c.InvalidateDirCache(sourceCID)
+		}
+	}()
 	const chunkSize = 50
 	for i := 0; i < len(fids); i += chunkSize {
 		end := i + chunkSize
@@ -832,11 +862,7 @@ func (c *Client) BatchDelete(ctx context.Context, sourceCID string, fids []strin
 		if lastErr != nil {
 			return lastErr
 		}
-	}
-	if sourceCID == "" {
-		c.InvalidateDirCache()
-	} else {
-		c.InvalidateDirCache(sourceCID)
+		anySucceeded = true
 	}
 	return nil
 }
@@ -850,6 +876,17 @@ func (c *Client) BatchRename(ctx context.Context, sourceCID string, renames map[
 	for fid := range renames {
 		fids = append(fids, fid)
 	}
+	anySucceeded := false
+	defer func() {
+		if !anySucceeded {
+			return
+		}
+		if sourceCID == "" {
+			c.InvalidateDirCache()
+		} else {
+			c.InvalidateDirCache(sourceCID)
+		}
+	}()
 	const chunkSize = 50
 	for i := 0; i < len(fids); i += chunkSize {
 		end := i + chunkSize
@@ -879,11 +916,7 @@ func (c *Client) BatchRename(ctx context.Context, sourceCID string, renames map[
 		if lastErr != nil {
 			return lastErr
 		}
-	}
-	if sourceCID == "" {
-		c.InvalidateDirCache()
-	} else {
-		c.InvalidateDirCache(sourceCID)
+		anySucceeded = true
 	}
 	return nil
 }
@@ -1240,6 +1273,20 @@ func (c *Client) DownloadFileBytes(ctx context.Context, info DownloadInfo, maxBy
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusForbidden {
+		c.gov.Failure("AUTH_OR_CHALLENGE_REQUIRED", time.Now())
+		if c.onCooldown != nil {
+			c.onCooldown(45 * time.Minute)
+		}
+		return nil, &AdapterError{Code: "AUTH_OR_CHALLENGE_REQUIRED", RemoteCode: strconv.Itoa(resp.StatusCode)}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		c.gov.Failure("REMOTE_RATE_LIMIT", time.Now())
+		if c.onCooldown != nil {
+			c.onCooldown(10 * time.Minute)
+		}
+		return nil, &AdapterError{Code: "REMOTE_RATE_LIMIT", RemoteCode: "429"}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, &AdapterError{Code: "DOWNLOAD_HTTP_ERROR", RemoteCode: strconv.Itoa(resp.StatusCode)}
 	}

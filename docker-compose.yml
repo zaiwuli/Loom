@@ -14,13 +14,14 @@ services:
       #      - /volume1/Media:/media
       #    - 若通过 CloudDrive2 / rclone FUSE 挂载，必须加 :rslave 以传播挂载事件：
       #      - /volume1/CloudNAS:/media:rslave
-      # 2. 本地 7-Zip 流式解压暂存盘（映射到容器内 /work，建议指向空间充足的本地 SSD/硬盘防爆盘）
+      # 2. 本地 7-Zip 流式解压暂存盘（强烈建议挂载本地 SSD/硬盘目录，避免回退至 /data 或误写 CloudDrive2 FUSE）
       #    - /volume1/Cache/loom-work:/work
     environment:
       - TZ=Asia/Shanghai
       - LOOM_MEDIA_ROOT=/media
       - LOOM_WORK_DIR=/work
-      - GOMEMLIMIT=768MiB
+      - GOMEMLIMIT=256MiB
+      - GOGC=50
 
   loom-ocr:
     image: ghcr.io/zaiwuli/loom-ocr:latest

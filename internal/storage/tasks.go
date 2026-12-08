@@ -155,6 +155,19 @@ func (s *Store) ListActiveOfflineTasks(ctx context.Context) ([]Task, error) {
 	return out, nil
 }
 
+// FailOrphanedLocalExtractTasks marks any queued/running local_extract tasks as failed after a restart.
+func (s *Store) FailOrphanedLocalExtractTasks(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE tasks SET status = 'failed', detail = '服务重启导致本地解压中断，请按需重新提交', updated_at = ?
+		 WHERE status IN ('queued', 'running') AND stage = 'local_extract'`,
+		time.Now().Unix(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 func (s *Store) ClearTasks(ctx context.Context, scope string) (int64, error) {
 	var q string
 	if scope == "all" {
