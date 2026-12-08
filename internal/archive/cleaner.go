@@ -40,15 +40,18 @@ func (d ExtractedDate) PrefixString() string {
 }
 
 var (
-	reURLPrefix      = regexp.MustCompile(`(?i)^(?:\[[^\]]*url[^\]]*\]\s*|https?://[^\s/]+[/\s@_-]*|(?:www\.)?[a-z0-9][a-z0-9.-]*\.(?:com|net|org|la|cc|tv|me|vip|xyz|top|info|club|cn)[@_\-\s]+)`)
+	reURLPrefix      = regexp.MustCompile(`(?i)^(?:\[email[\s\xa0]+protected\]@*\s*|\[[^\]]*url[^\]]*\]\s*|https?://[^\s/]+[/\s@_-]*|(?:www\.)?[a-z0-9][a-z0-9.-]*\.(?:com|net|org|la|cc|tv|me|vip|xyz|top|info|club|cn)(?:[@_\-\s\[]+|$))`)
 	reBracketToday   = regexp.MustCompile(`[【\[]\s*今日\s*\d{1,2}\s*[-./月]\s*\d{1,2}\s*日?\s*[】\]]`)
 	reTextToday      = regexp.MustCompile(`今日\s*\d{1,2}\s*月\s*\d{1,2}\s*日`)
-	reFullDateDash   = regexp.MustCompile(`(20\d{2}|19\d{2})[-./年](\d{1,2})[-./月](\d{1,2})日?`)
-	reFullDate8      = regexp.MustCompile(`(?:^|[^0-9])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[^0-9]|$)`)
-	reYearMonth      = regexp.MustCompile(`(20\d{2}|19\d{2})[-./年](\d{1,2})月?`)
-	reYearOnly       = regexp.MustCompile(`(?:^|[^0-9])(20\d{2}|19\d{2})(?:年)?(?:[^0-9]|$)`)
-	reMonthDay       = regexp.MustCompile(`(?:^|[^0-9])(\d{1,2})[-./月](\d{1,2})日?(?:[^0-9]|$)`)
-	reTrailingIndex  = regexp.MustCompile(`(?:\s*[\(（]\d{1,3}[\)）]|\s*_\d{1,3})$`)
+	reFullDateDash       = regexp.MustCompile(`(20\d{2}|19\d{2})[-./年](\d{1,2})[-./月](\d{1,2})日?`)
+	reFullDateDashStrip  = regexp.MustCompile(`(20\d{2}|19\d{2})[-./年](\d{1,2})[-./月](\d{1,2})日?(?:[_\-\sT]?(?:[01]\d|2[0-3])[-:]?[0-5]\d[-:]?[0-5]\d)?`)
+	reFullDate8          = regexp.MustCompile(`(^|[^0-9])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])([^0-9]|$)`)
+	reFullDate8Strip     = regexp.MustCompile(`(^|[^0-9])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[_\-\sT]?(?:[01]\d|2[0-3])[-:]?[0-5]\d[-:]?[0-5]\d)?([^0-9]|$)`)
+	reYearMonth          = regexp.MustCompile(`(20\d{2}|19\d{2})[-./年](\d{1,2})月?`)
+	reYearOnly           = regexp.MustCompile(`(^|[^0-9])(20\d{2}|19\d{2})(?:年)?([^0-9]|$)`)
+	reMonthDay           = regexp.MustCompile(`(?:^|[^0-9])(\d{1,2})[-./月](\d{1,2})日?(?:[^0-9]|$)`)
+	reTrailingIndex      = regexp.MustCompile(`(?:\s*[\(（]\d{1,3}[\)）])$`)
+	reMultiUnderscore    = regexp.MustCompile(`_{2,}`)
 	reMeaningless    = regexp.MustCompile(`(?i)^(?:img[_\-]?\d+|mp4[_\-]?\d+|vid[_\-]?\d+|v\d+|p\d+|\d{1,12}|video|movie|new)$`)
 	reIllegalWinChar = regexp.MustCompile(`[\\/:*?"<>|]+`)
 	reMultiSpace     = regexp.MustCompile(`\s{2,}`)
@@ -65,10 +68,10 @@ func ExtractDate(name string) ExtractedDate {
 			return ExtractedDate{Year: y, Month: mo, Day: d}
 		}
 	}
-	if m := reFullDate8.FindStringSubmatch(name); len(m) == 4 {
-		y, _ := strconv.Atoi(m[1])
-		mo, _ := strconv.Atoi(m[2])
-		d, _ := strconv.Atoi(m[3])
+	if m := reFullDate8.FindStringSubmatch(name); len(m) == 6 {
+		y, _ := strconv.Atoi(m[2])
+		mo, _ := strconv.Atoi(m[3])
+		d, _ := strconv.Atoi(m[4])
 		if validYMD(y, mo, d) {
 			return ExtractedDate{Year: y, Month: mo, Day: d}
 		}
@@ -80,8 +83,8 @@ func ExtractDate(name string) ExtractedDate {
 			return ExtractedDate{Year: y, Month: mo}
 		}
 	}
-	if m := reYearOnly.FindStringSubmatch(name); len(m) == 2 {
-		y, _ := strconv.Atoi(m[1])
+	if m := reYearOnly.FindStringSubmatch(name); len(m) == 4 {
+		y, _ := strconv.Atoi(m[2])
 		if y >= 1990 && y <= 2099 {
 			return ExtractedDate{Year: y}
 		}
@@ -110,8 +113,10 @@ func CleanNameWithOptions(rawName string, isDir bool, hintYM string, stripPrefix
 	ext := ""
 	stem := strings.TrimSpace(rawName)
 	if !isDir {
-		ext = strings.ToLower(filepath.Ext(stem))
-		stem = strings.TrimSuffix(stem, filepath.Ext(stem))
+		if se := SafeFileExt(stem); se != "" {
+			ext = se
+			stem = strings.TrimSuffix(stem, filepath.Ext(stem))
+		}
 	}
 
 	// 1. Extract date before stripping prefixes in case date is adjacent.
@@ -140,7 +145,7 @@ func CleanNameWithOptions(rawName string, isDir bool, hintYM string, stripPrefix
 
 	// 2. Strip URL prefixes iteratively (before Emoji & stripPrefixes in both legacy and RegexRules modes).
 	if opts.RegexRules == nil && opts.ShouldStripURLPrefix() {
-		for i := 0; i < 3; i++ {
+		for i := 0; i < 5; i++ {
 			next := reURLPrefix.ReplaceAllString(stem, "")
 			if next == stem {
 				break
@@ -151,7 +156,7 @@ func CleanNameWithOptions(rawName string, isDir bool, hintYM string, stripPrefix
 		for _, r := range *opts.RegexRules {
 			if r.Enabled && r.ID == "builtin_url_prefix" && strings.TrimSpace(r.Pattern) != "" {
 				if re, err := regexp.Compile(r.Pattern); err == nil {
-					for pass := 0; pass < 3; pass++ {
+					for pass := 0; pass < 5; pass++ {
 						next := strings.TrimSpace(re.ReplaceAllString(stem, ""))
 						if next == stem {
 							break
@@ -215,10 +220,10 @@ func CleanNameWithOptions(rawName string, isDir bool, hintYM string, stripPrefix
 		stem = reTextToday.ReplaceAllString(stem, "")
 	}
 	if dt.HasYear() && dateFmt != "none" {
-		stem = reFullDateDash.ReplaceAllString(stem, "")
-		stem = reFullDate8.ReplaceAllString(stem, " ")
-		stem = reYearMonth.ReplaceAllString(stem, "")
-		stem = reYearOnly.ReplaceAllString(stem, " ")
+		stem = reFullDateDashStrip.ReplaceAllString(stem, " ")
+		stem = stripPreservingBoundary(stem, reFullDate8Strip)
+		stem = reYearMonth.ReplaceAllString(stem, " ")
+		stem = stripPreservingBoundary(stem, reYearOnly)
 	}
 	if dt.HasMonth() && dt.HasDay() && dateFmt != "none" {
 		mmdd1 := fmt.Sprintf("%02d-%02d", dt.Month, dt.Day)
@@ -243,6 +248,7 @@ func CleanNameWithOptions(rawName string, isDir bool, hintYM string, stripPrefix
 
 	// 7. Replace illegal Windows chars and tidy punctuation.
 	stem = reIllegalWinChar.ReplaceAllString(stem, " ")
+	stem = reMultiUnderscore.ReplaceAllString(stem, "_")
 	stem = strings.Trim(stem, " _-.,·~")
 	stem = reMultiSpace.ReplaceAllString(stem, " ")
 
@@ -279,7 +285,7 @@ func CleanNameWithOptions(rawName string, isDir bool, hintYM string, stripPrefix
 	var finalStem string
 	switch {
 	case datePrefix != "" && stem != "":
-		finalStem = datePrefix + stem
+		finalStem = datePrefix + " " + stem
 	case datePrefix != "":
 		finalStem = datePrefix
 	case stem != "":
@@ -341,4 +347,48 @@ func extractBatchKey(stem string) string {
 		return strings.ToLower(strings.TrimRight(m, "_"))
 	}
 	return ""
+}
+
+func isBoundaryPunctOrSpace(s string) bool {
+	if s == "" {
+		return true
+	}
+	for _, r := range s {
+		if unicode.IsSpace(r) || r == '_' || r == '-' || r == '.' || r == '/' || r == '[' || r == ']' || r == '(' || r == ')' || r == '【' || r == '】' {
+			return true
+		}
+	}
+	return false
+}
+
+// stripPreservingBoundary removes matches of a regex whose first and last capturing groups
+// are boundary characters (e.g. (^|[^0-9]) and ([^0-9]|$)), without eating those adjacent characters.
+func stripPreservingBoundary(s string, re *regexp.Regexp) string {
+	for pass := 0; pass < 4; pass++ {
+		loc := re.FindStringSubmatchIndex(s)
+		if len(loc) < 6 {
+			break
+		}
+		fullStart, fullEnd := loc[0], loc[1]
+		preStart, preEnd := loc[2], loc[3]
+		postStart, postEnd := loc[len(loc)-2], loc[len(loc)-1]
+		pre := ""
+		if preStart >= 0 && preEnd >= preStart {
+			pre = s[preStart:preEnd]
+		}
+		post := ""
+		if postStart >= 0 && postEnd >= postStart {
+			post = s[postStart:postEnd]
+		}
+		sep := ""
+		if pre != "" && post != "" && !isBoundaryPunctOrSpace(pre) && !isBoundaryPunctOrSpace(post) {
+			sep = " "
+		}
+		next := s[:fullStart] + pre + sep + post + s[fullEnd:]
+		if next == s {
+			break
+		}
+		s = next
+	}
+	return s
 }

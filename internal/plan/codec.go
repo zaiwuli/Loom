@@ -11,6 +11,8 @@ import (
 	"io"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/zaiwuli/Loom/internal/archive"
 )
 
 const (
@@ -27,10 +29,11 @@ type TreeNode struct {
 }
 
 type TreeExport struct {
-	Version int        `json:"version"`
-	RootCID string     `json:"root_cid,omitempty"`
-	Source  string     `json:"source"` // loom_115 | external_txt
-	Nodes   []TreeNode `json:"nodes"`
+	Version       int                 `json:"version"`
+	RootCID       string              `json:"root_cid,omitempty"`
+	Source        string              `json:"source"` // loom_115 | external_txt
+	RulesSnapshot *archive.RuleConfig `json:"rules_snapshot,omitempty"`
+	Nodes         []TreeNode          `json:"nodes"`
 }
 
 type PlanItem struct {
@@ -45,10 +48,11 @@ type PlanItem struct {
 }
 
 type PlanDocument struct {
-	Version int        `json:"version"`
-	RootCID string     `json:"root_cid,omitempty"`
-	Summary string     `json:"summary,omitempty"`
-	Items   []PlanItem `json:"items"`
+	Version   int                `json:"version"`
+	RootCID   string             `json:"root_cid,omitempty"`
+	Summary   string             `json:"summary,omitempty"`
+	Items     []PlanItem         `json:"items"`
+	RulePatch *archive.RulePatch `json:"rule_patch,omitempty"`
 }
 
 func xorBytes(data []byte) []byte {

@@ -84,7 +84,7 @@ func DefaultRuleConfig() RuleConfig {
 			"本月佳作", "最新流出", "新片速递", "HD增强版",
 			"监控破解", "居家摄像头破解", "酒店摄像头", "酒店偷拍",
 		},
-		AdExts: []string{".html", ".htm", ".txt", ".xlsx", ".url", ".apk", ".nfo", ".lnk"},
+		AdExts: []string{".html", ".htm", ".mht", ".txt", ".xlsx", ".url", ".apk", ".nfo", ".lnk"},
 		AdKeywords: []string{
 			"新址", "回家", "防迷路", "网址", "地址发布", "福利群",
 			"推广", "广告", "导航", "最新域名", "扫码", "永久地址",
@@ -131,7 +131,7 @@ func DefaultRegexRules() []RegexRule {
 		{
 			ID:          "builtin_url_prefix",
 			Name:        "清除开头网址前缀",
-			Pattern:     `(?i)^(?:\[[^\]]*url[^\]]*\]\s*|https?://[^\s/]+[/\s@_-]*|(?:www\.)?[a-z0-9][a-z0-9.-]*\.(?:com|net|org|la|cc|tv|me|vip|xyz|top|info|club|cn)[@_\-\s]+)`,
+			Pattern:     `(?i)^(?:\[email[\s\xa0]+protected\]@*\s*|\[[^\]]*url[^\]]*\]\s*|https?://[^\s/]+[/\s@_-]*|(?:www\.)?[a-z0-9][a-z0-9.-]*\.(?:com|net|org|la|cc|tv|me|vip|xyz|top|info|club|cn)(?:[@_\-\s\[]+|$))`,
 			Mode:        "strip",
 			Enabled:     true,
 			Description: "剥离文件名开头的广告网址或域名@前缀",
@@ -146,11 +146,11 @@ func DefaultRegexRules() []RegexRule {
 		},
 		{
 			ID:          "builtin_trailing_index",
-			Name:        "清除末尾 (1) / _1 序号",
-			Pattern:     `(?:\s*[\(（]\d{1,3}[\)）]|\s*_\d{1,3})$`,
+			Name:        "清除末尾 (1) 重复序号",
+			Pattern:     `(?:\s*[\(（]\d{1,3}[\)）])$`,
 			Mode:        "strip",
-			Enabled:     true,
-			Description: "去除重复下载产生的末尾编号",
+			Enabled:     false,
+			Description: "默认关闭以防误删合集分集号 (1)~(30)；按需手动开启",
 		},
 		{
 			ID:          "builtin_meaningless",
@@ -183,7 +183,7 @@ func (o CleanOptions) ShouldStripTodayMarker() bool {
 	return o.StripTodayMarker == nil || *o.StripTodayMarker
 }
 func (o CleanOptions) ShouldStripTrailingIndex() bool {
-	return o.StripTrailingIndex == nil || *o.StripTrailingIndex
+	return o.StripTrailingIndex != nil && *o.StripTrailingIndex
 }
 func (o CleanOptions) ShouldStripMeaningless() bool {
 	return o.StripMeaningless == nil || *o.StripMeaningless
@@ -417,7 +417,7 @@ func (cfg *RuleConfig) Normalize() {
 		cfg.CleanOptions.StripTodayMarker = boolPtr(true)
 	}
 	if cfg.CleanOptions.StripTrailingIndex == nil {
-		cfg.CleanOptions.StripTrailingIndex = boolPtr(true)
+		cfg.CleanOptions.StripTrailingIndex = boolPtr(false)
 	}
 	if cfg.CleanOptions.StripMeaningless == nil {
 		cfg.CleanOptions.StripMeaningless = boolPtr(true)
@@ -480,13 +480,24 @@ func (cfg *RuleConfig) Normalize() {
 			if mode != "meaningless" {
 				mode = "strip"
 			}
+			desc := strings.TrimSpace(r.Description)
+			if id == "builtin_url_prefix" && pat == `(?i)^(?:\[[^\]]*url[^\]]*\]\s*|https?://[^\s/]+[/\s@_-]*|(?:www\.)?[a-z0-9][a-z0-9.-]*\.(?:com|net|org|la|cc|tv|me|vip|xyz|top|info|club|cn)[@_\-\s]+)` {
+				pat = `(?i)^(?:\[email[\s\xa0]+protected\]@*\s*|\[[^\]]*url[^\]]*\]\s*|https?://[^\s/]+[/\s@_-]*|(?:www\.)?[a-z0-9][a-z0-9.-]*\.(?:com|net|org|la|cc|tv|me|vip|xyz|top|info|club|cn)(?:[@_\-\s\[]+|$))`
+			}
+			if id == "builtin_trailing_index" && pat == `(?:\s*[\(（]\d{1,3}[\)）]|\s*_\d{1,3})$` {
+				pat = `(?:\s*[\(（]\d{1,3}[\)）])$`
+				if name == "清除末尾 (1) / _1 序号" {
+					name = "清除末尾 (1) 重复序号"
+				}
+				desc = "去除重复下载产生的括号编号（保留 _01/_02 分段序号）"
+			}
 			filtered = append(filtered, RegexRule{
 				ID:          id,
 				Name:        name,
 				Pattern:     pat,
 				Mode:        mode,
 				Enabled:     r.Enabled,
-				Description: strings.TrimSpace(r.Description),
+				Description: desc,
 			})
 		}
 		cfg.CleanOptions.RegexRules = &filtered
