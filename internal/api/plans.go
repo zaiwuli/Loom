@@ -413,6 +413,7 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 
 	// Walk chosen rootCID (BFS) to bind exact relPath -> FID/parentCID and FID -> real parentCID (no fuzzy basename match!).
 	pathToFID := make(map[string]string)
+	pathToSize := make(map[string]int64)
 	pathToParent := make(map[string]string)
 	fidToParent := make(map[string]string)
 	truncated := false
@@ -424,6 +425,9 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 		nodes, p2p, f2p, tr, trReason, _ := s.walk115Tree(ctx, client, rootCID, 4)
 		for _, n := range nodes {
 			pathToFID[n.Path] = n.FID
+			if n.Size > 0 {
+				pathToSize[n.Path] = n.Size
+			}
 		}
 		pathToParent = p2p
 		fidToParent = f2p
@@ -489,6 +493,13 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 			}
 		}
 
+		actType := "move"
+		switch strings.ToLower(strings.TrimSpace(it.Action)) {
+		case "trash":
+			actType = "trash"
+		case "delete":
+			actType = "delete"
+		}
 		out = append(out, WorkbenchPlanItem{
 			FID:          fid,
 			CID:          fid,
@@ -497,8 +508,10 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 			OriginalPath: origPath,
 			OriginalName: origName,
 			ProposedName: targetName,
+			Size:         pathToSize[origPath],
 			BundleKind:   kind,
 			Atomic:       it.IsDir,
+			ActionType:   actType,
 			Category:     "AI 方案",
 			TargetSubdir: targetDir,
 			Reason:       reason,

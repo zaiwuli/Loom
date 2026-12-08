@@ -356,14 +356,29 @@ func (s *Server) handleRecomputeWorkbench(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func (s *Server) appendUndoRun(ctx context.Context, rootCID, summary string, items []plan.PlanItem) {
+func (s *Server) appendUndoRun(ctx context.Context, runID, rootCID, summary string, items []plan.PlanItem) string {
 	if len(items) == 0 {
-		return
+		return ""
 	}
+	runID = strings.TrimSpace(runID)
 	var runs []UndoRunRecord
 	_, _ = s.store.GetJSON(ctx, "workbench_undo_runs", &runs)
+	if runID != "" {
+		for i := range runs {
+			if runs[i].ID == runID && !runs[i].RolledBack {
+				runs[i].Items = append(runs[i].Items, items...)
+				runs[i].Count = len(runs[i].Items)
+				runs[i].CreatedAt = time.Now().Unix()
+				runs[i].Summary = fmt.Sprintf("整理撤回（共 %d 项，%s）", runs[i].Count, time.Now().Format("01-02 15:04"))
+				_ = s.store.SetJSON(ctx, "workbench_undo_runs", runs)
+				return runID
+			}
+		}
+	} else {
+		runID = fmt.Sprintf("undo_%d", time.Now().UnixNano())
+	}
 	rec := UndoRunRecord{
-		ID:        fmt.Sprintf("undo_%d", time.Now().UnixNano()),
+		ID:        runID,
 		CreatedAt: time.Now().Unix(),
 		Summary:   summary,
 		RootCID:   rootCID,
@@ -375,6 +390,7 @@ func (s *Server) appendUndoRun(ctx context.Context, rootCID, summary string, ite
 		runs = runs[:10]
 	}
 	_ = s.store.SetJSON(ctx, "workbench_undo_runs", runs)
+	return runID
 }
 
 func (s *Server) handleListUndoRuns(w http.ResponseWriter, r *http.Request) {
