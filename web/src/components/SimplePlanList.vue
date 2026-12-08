@@ -1,6 +1,7 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import PluginIcon from './PluginIcon.vue'
+import { pushOverlay, popOverlay } from '../utils/overlayStack'
 
 const props = defineProps({
   items: { type: Array, required: true },
@@ -17,6 +18,19 @@ const editingKey = ref('')
 const editingDraft = ref('')
 const menuItem = ref(null)
 const moveTargetItems = ref([])
+
+watch(menuItem, (v) => {
+  if (v) pushOverlay('spl-menu-item', () => { menuItem.value = null })
+  else popOverlay('spl-menu-item')
+})
+watch(() => moveTargetItems.value.length, (len) => {
+  if (len > 0) pushOverlay('spl-move-target', () => { moveTargetItems.value = [] })
+  else popOverlay('spl-move-target')
+})
+onUnmounted(() => {
+  popOverlay('spl-menu-item')
+  popOverlay('spl-move-target')
+})
 const moveCustomDir = ref('')
 const undoStack = ref([])
 
@@ -590,7 +604,7 @@ defineExpose({
     <!-- Unified Contextual Batch Action Bar (appears only when >= 2 items selected in view) -->
     <div
       v-if="selectedInView.length >= 2"
-      class="hidden md:flex loom-overlay fixed bottom-5 left-1/2 -translate-x-1/2 z-30 rounded-xl bg-surface border border-subtle px-4 py-2 items-center gap-3 text-xs shadow-lg"
+      class="flex flex-wrap justify-center loom-overlay fixed bottom-[calc(7.3rem+env(safe-area-inset-bottom))] md:bottom-5 left-1/2 -translate-x-1/2 w-[calc(100vw-2rem)] sm:w-auto z-30 rounded-xl bg-surface border border-subtle px-3 sm:px-4 py-2 items-center gap-2 sm:gap-3 text-xs shadow-lg"
     >
       <span class="text-ink-secondary">已选 <strong class="text-ink">{{ selectedInView.length }}</strong> 项</span>
       <button

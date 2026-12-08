@@ -584,6 +584,8 @@ function connectSSE() {
     try {
       const data = JSON.parse(ev.data)
       if (data.type === 'task_updated') scheduleRefreshTasks()
+      else if (data.type === 'rules_updated') refreshRules()
+      else if (data.type === 'workbench_done' || data.type === 'folding_done') loadV2Meta()
       if (data.message) {
         logs.value.unshift({
           id: `sse-${Date.now()}-${localLogSeq++}`,
@@ -620,7 +622,7 @@ function onGlobalKeydown(e) {
   const tag = (document.activeElement?.tagName || '').toLowerCase()
   const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable
   if (!isTyping && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'n') {
-    if (!pickerOpen.value && !detailTask.value && !importDrawerOpen.value) {
+    if (!pickerOpen.value && !detailTask.value && !importDrawerOpen.value && !document.querySelector('[role="dialog"]')) {
       e.preventDefault()
       importDrawerOpen.value = true
     }
