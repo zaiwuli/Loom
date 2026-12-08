@@ -254,7 +254,7 @@ func (s *Server) handleTelegramBotReply(ctx context.Context, rawText string) tgB
 	switch strings.ToLower(cmd) {
 	case "/start", "/menu":
 		return tgBotReply{
-			Text:        "织机快捷控制面板\n点击下方按钮执行常用操作，或直接发送 magnet / ed2k 链接提交 115 离线下载：",
+			Text:        "云锦快捷控制面板\n点击下方按钮执行常用操作，或直接发送 magnet / ed2k 链接提交 115 离线下载：",
 			ReplyMarkup: telegramQuickMenuMarkup(),
 		}
 	case "/status":
@@ -295,7 +295,7 @@ func (s *Server) handleTelegramBotReply(ctx context.Context, rawText string) tgB
 		return tgBotReply{Text: s.telegramClearCache(ctx)}
 	case "/help":
 		return tgBotReply{
-			Text: "织机机器人指令手册：\n" +
+			Text: "云锦机器人指令手册：\n" +
 				"• /menu — 打开快捷按钮面板\n" +
 				"• /status — 服务与 115 运行概览\n" +
 				"• /tasks — 查看最近 10 条任务\n" +
@@ -371,7 +371,7 @@ func (s *Server) telegramStatusText(ctx context.Context) string {
 		szText = "就绪"
 	}
 	return fmt.Sprintf(
-		"织机运行状态\n• 115 网盘：%s\n• 运行时长：%d 分钟 | 内存：%.1f MB\n• 进行中任务：%d\n• Bark 联动：%s\n• 日期折叠：%s\n• 定时计划：%d 条启用\n• 本地 7zz：%s",
+		"云锦运行状态\n• 115 网盘：%s\n• 运行时长：%d 分钟 | 内存：%.1f MB\n• 进行中任务：%d\n• Bark 联动：%s\n• 日期折叠：%s\n• 定时计划：%d 条启用\n• 本地 7zz：%s",
 		connText,
 		int(time.Since(s.startedAt).Minutes()),
 		float64(m.Alloc)/(1024*1024),
