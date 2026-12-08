@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { api } from '../api/client'
+import { pushOverlay, popOverlay } from '../utils/overlayStack'
 import PluginIcon from './PluginIcon.vue'
 
 const props = defineProps({
@@ -129,21 +130,14 @@ function switchMode(next) {
   }
 }
 
-function onKeydown(e) {
-  if (e.key === 'Escape' && props.open) {
-    e.stopImmediatePropagation()
-    emit('close')
-  }
-}
+const OVERLAY_ID = 'folder-picker-modal'
 
 watch(
   () => props.open,
   async (v) => {
     if (v) {
       prevFocusedEl = document.activeElement
-      prevBodyOverflow = document.body.style.overflow
-      document.body.style.overflow = 'hidden'
-      window.addEventListener('keydown', onKeydown, true)
+      pushOverlay(OVERLAY_ID, () => emit('close'))
       mode.value = props.initialMode === 'local' ? 'local' : 'cloud_115'
       cid.value = props.initialCid || '0'
       localPath.value = props.initialPath || ''
@@ -155,8 +149,7 @@ watch(
       await nextTick()
       searchInputRef.value?.focus?.()
     } else {
-      document.body.style.overflow = prevBodyOverflow
-      window.removeEventListener('keydown', onKeydown, true)
+      popOverlay(OVERLAY_ID)
       if (prevFocusedEl && typeof prevFocusedEl.focus === 'function') {
         prevFocusedEl.focus()
       }
@@ -166,8 +159,7 @@ watch(
 )
 
 onUnmounted(() => {
-  if (props.open) document.body.style.overflow = prevBodyOverflow
-  window.removeEventListener('keydown', onKeydown, true)
+  popOverlay(OVERLAY_ID)
 })
 
 function enterFolder(f) {

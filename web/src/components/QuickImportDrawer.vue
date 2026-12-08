@@ -2,6 +2,7 @@
 import { ref, watch, nextTick, onUnmounted } from 'vue'
 import { api } from '../api/client'
 import { displayCIDName } from '../api/cidNames'
+import { pushOverlay, popOverlay } from '../utils/overlayStack'
 import PluginIcon from './PluginIcon.vue'
 
 const props = defineProps({
@@ -35,12 +36,7 @@ watch(
   { immediate: true }
 )
 
-function onKeydown(e) {
-  if (e.key === 'Escape' && props.open) {
-    e.stopImmediatePropagation()
-    emit('close')
-  }
-}
+const OVERLAY_ID = 'quick-import-drawer'
 
 watch(
   () => props.open,
@@ -48,14 +44,11 @@ watch(
     if (v) {
       inlineError.value = ''
       prevFocusedEl = document.activeElement
-      prevBodyOverflow = document.body.style.overflow
-      document.body.style.overflow = 'hidden'
-      window.addEventListener('keydown', onKeydown, true)
+      pushOverlay(OVERLAY_ID, () => emit('close'))
       await nextTick()
       textareaRef.value?.focus?.()
     } else {
-      document.body.style.overflow = prevBodyOverflow
-      window.removeEventListener('keydown', onKeydown, true)
+      popOverlay(OVERLAY_ID)
       if (prevFocusedEl && typeof prevFocusedEl.focus === 'function') {
         prevFocusedEl.focus()
       }
@@ -65,8 +58,7 @@ watch(
 )
 
 onUnmounted(() => {
-  if (props.open) document.body.style.overflow = prevBodyOverflow
-  window.removeEventListener('keydown', onKeydown, true)
+  popOverlay(OVERLAY_ID)
 })
 
 function pickTargetDir() {
