@@ -1,6 +1,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { api } from '../api/client'
+import { displayCIDName } from '../api/cidNames'
 import ToggleSwitch from './ToggleSwitch.vue'
 
 const props = defineProps({
@@ -232,8 +233,11 @@ defineExpose({ save, saving, refresh })
           <div class="text-xs text-ink-muted mt-0.5">作为 115 扫描与一键初始化标准目录的根锚点</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
-          <input v-model="form.p115.cloud_root_cid" @input="form.p115.cloud_root_name = ''" placeholder="默认 0" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="pick115(f => { form.p115.cloud_root_cid = f.cid; form.p115.cloud_root_name = f.name })">选目录</button>
+          <button type="button" :title="form.p115.cloud_root_cid ? `CID: ${form.p115.cloud_root_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.p115.cloud_root_cid = f.cid; form.p115.cloud_root_name = f.name })">
+            <span class="truncate" :class="form.p115.cloud_root_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.p115.cloud_root_cid, form.p115.cloud_root_name, '115 根目录（默认）') }}</span>
+            <span v-if="form.p115.cloud_root_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="form.p115.cloud_root_cid = ''; form.p115.cloud_root_name = ''">×</span>
+          </button>
+          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="pick115(f => { form.p115.cloud_root_cid = f.cid; form.p115.cloud_root_name = f.name })">选目录</button>
         </div>
       </div>
 
@@ -243,8 +247,11 @@ defineExpose({ save, saving, refresh })
           <div class="text-xs text-ink-muted mt-0.5">离线导入页面与外部 API 提交磁力/电驴任务的默认落盘目录</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
-          <input v-model="form.p115.offline_cid" @input="form.p115.offline_name = ''" placeholder="推荐指向「离线下载」" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="pick115(f => { form.p115.offline_cid = f.cid; form.p115.offline_name = f.name })">选目录</button>
+          <button type="button" :title="form.p115.offline_cid ? `CID: ${form.p115.offline_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.p115.offline_cid = f.cid; form.p115.offline_name = f.name })">
+            <span class="truncate" :class="form.p115.offline_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.p115.offline_cid, form.p115.offline_name, '推荐指向「离线下载」') }}</span>
+            <span v-if="form.p115.offline_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="form.p115.offline_cid = ''; form.p115.offline_name = ''">×</span>
+          </button>
+          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="pick115(f => { form.p115.offline_cid = f.cid; form.p115.offline_name = f.name })">选目录</button>
         </div>
       </div>
 
@@ -254,8 +261,11 @@ defineExpose({ save, saving, refresh })
           <div class="text-xs text-ink-muted mt-0.5">115 云解压与自动接力解压产物的默认落盘目录</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
-          <input v-model="form.unpack.extract_output_cid" @input="form.unpack.extract_output_name = ''" placeholder="留空则解压至源目录" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="pick115(f => { form.unpack.extract_output_cid = f.cid; form.unpack.extract_output_name = f.name })">选目录</button>
+          <button type="button" :title="form.unpack.extract_output_cid ? `CID: ${form.unpack.extract_output_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.unpack.extract_output_cid = f.cid; form.unpack.extract_output_name = f.name })">
+            <span class="truncate" :class="form.unpack.extract_output_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.unpack.extract_output_cid, form.unpack.extract_output_name, '留空则解压至源目录') }}</span>
+            <span v-if="form.unpack.extract_output_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="form.unpack.extract_output_cid = ''; form.unpack.extract_output_name = ''">×</span>
+          </button>
+          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="pick115(f => { form.unpack.extract_output_cid = f.cid; form.unpack.extract_output_name = f.name })">选目录</button>
         </div>
       </div>
 
@@ -265,8 +275,11 @@ defineExpose({ save, saving, refresh })
           <div class="text-xs text-ink-muted mt-0.5">整理工作台将清洗分类后的媒体统一归档到此媒体库根目录</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
-          <input v-model="form.archive.default_output_root_cid" placeholder="选择最终归档分类库" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="pick115(f => { form.archive.default_output_root_cid = f.cid; form.archive.default_output_root_name = f.name })">选目录</button>
+          <button type="button" :title="form.archive.default_output_root_cid ? `CID: ${form.archive.default_output_root_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.archive.default_output_root_cid = f.cid; form.archive.default_output_root_name = f.name })">
+            <span class="truncate" :class="form.archive.default_output_root_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.archive.default_output_root_cid, form.archive.default_output_root_name, '选择最终归档分类库') }}</span>
+            <span v-if="form.archive.default_output_root_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="form.archive.default_output_root_cid = ''; form.archive.default_output_root_name = ''">×</span>
+          </button>
+          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="pick115(f => { form.archive.default_output_root_cid = f.cid; form.archive.default_output_root_name = f.name })">选目录</button>
         </div>
       </div>
 
@@ -370,7 +383,7 @@ defineExpose({ save, saving, refresh })
                 </span>
                 <span class="text-xs font-semibold text-ink truncate">{{ s.name }}</span>
               </div>
-              <div class="text-xs font-mono text-ink-muted truncate mt-0.5">{{ s.target }}</div>
+              <div class="text-xs text-ink-muted truncate mt-0.5" :title="s.target">{{ s.kind === 'cloud_115' ? displayCIDName(s.target, "", s.target) : s.target }}</div>
             </div>
             <div class="flex items-center gap-2.5 shrink-0">
               <ToggleSwitch v-model="s.enabled" />
