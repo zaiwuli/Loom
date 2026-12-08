@@ -27,10 +27,19 @@ type SnapshotRawEntry struct {
 	SiblingNames []string            `json:"sibling_names,omitempty"`
 }
 
+type SnapshotDirNode struct {
+	CID       string `json:"cid"`
+	ParentCID string `json:"parent_cid"`
+	Name      string `json:"name"`
+	Depth     int    `json:"depth"`
+	Protected bool   `json:"protected,omitempty"`
+}
+
 type WorkbenchSnapshot struct {
-	SourceCID string             `json:"source_cid"`
-	CreatedAt int64              `json:"created_at"`
-	Entries   []SnapshotRawEntry `json:"entries"`
+	SourceCID string                     `json:"source_cid"`
+	CreatedAt int64                      `json:"created_at"`
+	Entries   []SnapshotRawEntry         `json:"entries"`
+	DirNodes  map[string]SnapshotDirNode `json:"dir_nodes,omitempty"`
 }
 
 type UndoRunRecord struct {
