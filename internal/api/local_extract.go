@@ -161,6 +161,8 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		s.localExtractMu.Lock()
 		defer s.localExtractMu.Unlock()
 		if bgCtx.Err() != nil {
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"queued", "running"}, "failed", "local_extract", "本地解压排队超时或已取消")
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "本地解压排队超时或已取消：" + fileName})
 			return
 		}
 		claimed, _ := s.store.TransitionTaskStatus(bgCtx, taskID, []string{"queued"}, "running", "local_extract", "正在从 115 流式拉取并执行单线程本地解压...")
@@ -277,6 +279,8 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		})
 		if exErr != nil {
 			if bgCtx.Err() != nil {
+				_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"queued", "running"}, "failed", "local_extract", "本地 7z 解压超时或已取消")
+				s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "本地 7z 解压超时或已取消：" + fileName})
 				return
 			}
 			msg := "本地 7z 解压失败：" + exErr.Error()
@@ -289,13 +293,15 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 
 		msg := fmt.Sprintf("本地 7z 解压完成（共 %d 个文件，已自动清理临时缓存），输出：%s", len(res.Files), res.OutputPath)
 		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
-		if origFID := strings.TrimSpace(req.FID); origFID != "" && strings.TrimSpace(req.SourceCID) != "" {
-			s.handlePostExtractOriginal(bgCtx, worker.TaskItem{
-				ID:        taskID,
-				Kind:      "extract",
-				Title:     "本地 7z 兜底：" + fileName,
-				SourceURI: pickcode + "|" + origFID + "|" + strings.TrimSpace(req.SourceCID),
-			})
+		if len(res.Files) > 0 {
+			if origFID := strings.TrimSpace(req.FID); origFID != "" && strings.TrimSpace(req.SourceCID) != "" {
+				s.handlePostExtractOriginal(bgCtx, worker.TaskItem{
+					ID:        taskID,
+					Kind:      "extract",
+					Title:     "本地 7z 兜底：" + fileName,
+					SourceURI: pickcode + "|" + origFID + "|" + strings.TrimSpace(req.SourceCID),
+				})
+			}
 		}
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})

@@ -565,14 +565,18 @@ func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 	}
 	cur.Cookie = ""
 	cur.CloudRootCID = strings.TrimSpace(req.CloudRootCID)
-	if strings.TrimSpace(req.CloudRootName) != "" {
+	if cur.CloudRootCID == "" {
+		cur.CloudRootName = ""
+	} else if strings.TrimSpace(req.CloudRootName) != "" {
 		cur.CloudRootName = strings.TrimSpace(req.CloudRootName)
 	}
 	if strings.TrimSpace(req.OfflineCID) != "" {
 		cur.OfflineCID = strings.TrimSpace(req.OfflineCID)
-	}
-	if strings.TrimSpace(req.OfflineName) != "" {
-		cur.OfflineName = strings.TrimSpace(req.OfflineName)
+		if strings.TrimSpace(req.OfflineName) != "" {
+			cur.OfflineName = strings.TrimSpace(req.OfflineName)
+		}
+	} else if req.OfflineCID == "" && req.OfflineName == "" && strings.TrimSpace(req.CloudRootCID) != "" {
+		// Preserve existing OfflineCID unless explicitly cleared.
 	}
 	if req.ScanDepth > 0 {
 		cur.ScanDepth = req.ScanDepth

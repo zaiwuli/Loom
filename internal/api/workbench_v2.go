@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -510,7 +511,8 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 			}
 			moveGroups[mk] = append(moveGroups[mk], it.FID)
 		}
-		if tn := strings.TrimSpace(it.TargetName); tn != "" {
+		curBase := path.Base(strings.Trim(strings.ReplaceAll(strings.TrimSpace(it.OriginalPath), "\\", "/"), "/"))
+		if tn := strings.TrimSpace(it.TargetName); tn != "" && tn != curBase {
 			if _, exists := renameGroups[destCID]; !exists {
 				renameGroups[destCID] = map[string]string{}
 				renameOrder = append(renameOrder, destCID)
@@ -568,11 +570,13 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 				return true
 			}
 			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
+				failed += len(batch)
 				errs = append(errs, err.Error())
 				fatalStop = true
 				return false
 			}
 			if err := client.BatchRename(r.Context(), dCID, batch); err != nil {
+				failed += len(batch)
 				errs = append(errs, "批量改名还原失败: "+err.Error())
 				if p115.IsFatalRiskError(err) {
 					fatalStop = true
@@ -597,7 +601,9 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(2500 * time.Millisecond)
 			}
 		}
-		_ = flushRename()
+		if !fatalStop {
+			_ = flushRename()
+		}
 	}
 
 	runs[idx].RolledBack = failed == 0
