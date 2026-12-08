@@ -354,7 +354,7 @@ defineExpose({ save, saving, refresh })
     <section class="loom-card rounded-2xl overflow-hidden">
       <div class="px-4 py-3 bg-subtle/30 border-b border-subtle">
         <h3 class="text-base font-bold text-ink">自动监控目录（115 云端 + NAS 本地）</h3>
-        <p class="text-xs text-ink-muted mt-0.5">集中管理所有需要扫描与监控的 115 目录和 NAS 本地挂载目录，与「监控来源管理」插件实时同步</p>
+        <p class="text-xs text-ink-muted mt-0.5">集中管理所有需要扫描与监控的 115 目录和 NAS 本地挂载目录，已整合原监控来源管理配置</p>
       </div>
       <div class="p-4 space-y-3">
         <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
@@ -362,13 +362,14 @@ defineExpose({ save, saving, refresh })
             <option value="cloud_115">115 云端目录</option>
             <option value="local_dir">NAS 本地挂载目录</option>
           </select>
-          <input v-model="newSrc.name" placeholder="来源名称（如 离线收件箱）" class="sm:col-span-3 h-9 px-3 rounded-lg text-xs bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+          <input v-model="newSrc.name" placeholder="来源名称（如 离线收件箱）" class="sm:col-span-3 h-10 px-3 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
           <div class="sm:col-span-4 flex gap-1.5">
-            <input v-model="newSrc.target" :placeholder="newSrc.kind === 'local_dir' ? '/media/downloads' : '115 目录 CID'" class="flex-1 min-w-0 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-            <button v-if="newSrc.kind === 'cloud_115'" class="shrink-0 h-9 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pick115(f => { newSrc.target = f.cid; if (!newSrc.name) newSrc.name = f.name })">选目录</button>
-            <button v-else class="shrink-0 h-9 px-2.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openLocalBrowser(form.local.media_root, p => { newSrc.target = p; if (!newSrc.name) newSrc.name = p.split('/').filter(Boolean).pop() || p })">浏览</button>
+            <button v-if="newSrc.kind === 'cloud_115'" type="button" :title="newSrc.target ? `CID: ${newSrc.target}` : ''" class="flex-1 min-w-0 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong truncate transition" :class="newSrc.target ? 'text-ink font-medium' : 'text-ink-muted'" @click="pick115(f => { newSrc.target = f.cid; if (!newSrc.name) newSrc.name = f.name })">{{ displayCIDName(newSrc.target, '', '点击选择 115 目录') }}</button>
+            <input v-else v-model="newSrc.target" placeholder="/loom/downloads" class="flex-1 min-w-0 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+            <button v-if="newSrc.kind === 'cloud_115'" class="shrink-0 h-10 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pick115(f => { newSrc.target = f.cid; if (!newSrc.name) newSrc.name = f.name })">选目录</button>
+            <button v-else class="shrink-0 h-10 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openLocalBrowser(form.local.media_root, p => { newSrc.target = p; if (!newSrc.name) newSrc.name = p.split('/').filter(Boolean).pop() || p })">浏览</button>
           </div>
-          <button class="sm:col-span-2 h-9 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition" @click="addSourceItem">+ 添加</button>
+          <button class="sm:col-span-2 h-10 px-3 rounded-xl bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition" @click="addSourceItem">+ 添加</button>
         </div>
 
         <div v-if="!form.sources.length" class="py-6 text-center text-xs text-ink-muted rounded-xl border border-dashed border-subtle">
