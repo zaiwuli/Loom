@@ -21,7 +21,7 @@ import (
 )
 
 var barkPathLineRe = regexp.MustCompile(`(?im)(?:路径|path)\s*[：:]\s*([^\r\n]+)`)
-var barkLegacyCIDPrefixRe = regexp.MustCompile(`^/(?:0/)?\d+$`)
+var barkLegacyCIDPrefixRe = regexp.MustCompile(`^(?:/\d+)+$`)
 
 type BarkTriggerConfig struct {
 	Enabled     bool   `json:"enabled"`
