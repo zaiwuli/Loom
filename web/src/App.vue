@@ -16,7 +16,7 @@ import LogsView from './components/LogsView.vue'
 const TAB_TITLES = {
   tasks: '任务中心',
   extract: '解压中心',
-  workbench: '整理工作台',
+  workbench: '整理中心',
   plugins: '插件中心',
   logs: '运行日志'
 }
@@ -678,7 +678,7 @@ onUnmounted(() => {
               items: [
                 { id: 'tasks', label: '任务中心', icon: 'tasks' },
                 { id: 'extract', label: '解压中心', icon: 'extract' },
-                { id: 'workbench', label: '整理工作台', icon: 'workbench' }
+                { id: 'workbench', label: '整理中心', icon: 'workbench' }
               ]
             },
             {
@@ -734,7 +734,7 @@ onUnmounted(() => {
             />
             <span class="truncate">{{ health.p115_connected ? '115 在线' : '115 未连接' }}</span>
           </div>
-          <div class="font-mono num-tabular text-xs text-ink-muted">{{ health.memory_mb }} MB</div>
+          
         </div>
         <button
           type="button"
@@ -771,14 +771,12 @@ onUnmounted(() => {
 
         <div class="flex items-center gap-2 shrink-0">
           <span
-            class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-subtle bg-subtle/50 text-ink-secondary whitespace-nowrap"
-            :title="sseStatus === 'connected' ? '实时事件流已连接' : '正在重连实时事件流'"
+            v-if="sseStatus !== 'connected'"
+            class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 whitespace-nowrap"
+            title="正在重新连接服务"
           >
-            <span
-              class="w-1.5 h-1.5 rounded-full"
-              :class="sseStatus === 'connected' ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'"
-            />
-            <span>{{ sseStatus === 'connected' ? '实时流已连接' : '重连中' }}</span>
+            <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+            <span>重新连接中</span>
           </span>
 
           <button
@@ -818,7 +816,7 @@ onUnmounted(() => {
         class="mx-4 sm:mx-6 mt-3 rounded-lg bg-amber-500/10 border border-amber-500/25 px-3.5 py-2 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-300"
       >
         <span>
-          {{ health.cookie_decrypt_error ? '115 Cookie 解密失败，请重新保存 Cookie。' : '尚未连接 115 网盘，配置 Cookie 后即可开始离线与整理。' }}
+          {{ health.cookie_decrypt_error ? '115 登录已失效，请重新绑定。' : '尚未连接 115 网盘，绑定后即可开始离线与整理。' }}
         </span>
         <button type="button" class="shrink-0 h-7 px-2.5 rounded-md bg-accent text-accent-fg font-semibold whitespace-nowrap" @click="openPluginById('cloud115')">
           去配置
