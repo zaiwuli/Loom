@@ -1,6 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
-import { api } from '../api/client'
+import { ref, computed } from 'vue'
 import { displayCIDName } from '../api/cidNames'
 import { getPluginComponent } from '../plugins/registry'
 import PathCenterView from './PathCenterView.vue'
@@ -52,9 +51,6 @@ const pathCenterRef = ref(null)
 const extraFormRef = ref(null)
 const customPluginRef = ref(null)
 
-const handoffCfg = ref({ enabled: true, retention_days: 30 })
-const handoffDir = ref('')
-const legacyExportFile = ref('')
 const deleteConfirmOpen = ref(false)
 const deleteConfirmInput = ref('')
 const pendingAction = ref('')
@@ -110,34 +106,6 @@ const activeSaving = computed(() => {
   return false
 })
 
-async function loadHandoffAndMaintenance() {
-  try {
-    const [hRes, mRes] = await Promise.allSettled([
-      api('/api/v1/settings/handoff'),
-      api('/api/v1/maintenance/legacy-export')
-    ])
-    if (hRes.status === 'fulfilled' && hRes.value?.config) {
-      handoffCfg.value = hRes.value.config
-      handoffDir.value = hRes.value.handoff_dir || ''
-    }
-    if (mRes.status === 'fulfilled' && mRes.value?.available) {
-      legacyExportFile.value = mRes.value.file || ''
-    }
-  } catch {}
-}
-
-onMounted(loadHandoffAndMaintenance)
-
-async function saveHandoff() {
-  try {
-    const res = await api('/api/v1/settings/handoff', { method: 'PUT', body: handoffCfg.value })
-    if (res.config) handoffCfg.value = res.config
-    emit('toast', '交接配置已保存')
-  } catch (e) {
-    emit('toast', e.message)
-  }
-}
-
 function onOriginalActionChange(e) {
   const next = e.target.value
   if (next === 'delete' && props.unpackForm.original_action !== 'delete') {
@@ -161,10 +129,7 @@ async function handleSaveActive() {
   const id = effectivePlugin.value?.id
   if (!id) return
   if (id === 'cloud115') emit('save-p115')
-  else if (id === 'unpack') {
-    emit('save-unpack')
-    await saveHandoff()
-  } else if (id === 'passwords') emit('save-unpack')
+  else if (id === 'unpack' || id === 'passwords') emit('save-unpack')
   else if (id === 'storage') pathCenterRef.value?.save?.()
   else if (['bark_trigger', 'telegram', 'webhook'].includes(id)) extraFormRef.value?.save?.()
   else customPluginRef.value?.save?.()
@@ -212,7 +177,7 @@ defineExpose({ refreshPathCenter })
 
     <!-- Maintenance Card -->
     <section class="space-y-2.5">
-      <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-muted px-1">维护与迁移</h2>
+      <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-muted px-1">维护</h2>
       <div class="loom-card rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div class="text-sm font-semibold text-ink">本地 7-Zip 缓存维护</div>
@@ -221,13 +186,6 @@ defineExpose({ refreshPathCenter })
           </div>
         </div>
         <div class="flex items-center gap-2 shrink-0 flex-wrap">
-          <a
-            v-if="legacyExportFile"
-            href="/api/v1/maintenance/legacy-export?download=1"
-            class="h-9 px-3.5 rounded-lg border border-accent/35 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-semibold inline-flex items-center transition"
-          >
-            下载旧配置导出（供 loom-sorter 导入）
-          </a>
           <button
             type="button"
             :disabled="cacheClearing"
@@ -338,7 +296,7 @@ defineExpose({ refreshPathCenter })
       @toast="(m) => emit('toast', m)"
     />
 
-    <!-- 3. Unpack Policy + Handoff Config -->
+    <!-- 3. Unpack Policy -->
     <div v-else-if="effectivePlugin.id === 'unpack'" class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
       <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
         <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -370,19 +328,6 @@ defineExpose({ refreshPathCenter })
             <option value="keep">保留在原目录不动</option>
             <option value="delete">解压成功后直接删除原包（高危）</option>
           </select>
-        </div>
-        <div class="p-4 space-y-2">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <div class="text-[15px] font-semibold text-ink">交接清单（Handoff v1）</div>
-              <div class="text-xs text-ink-muted mt-0.5">解压完成后原子写入 Manifest 供独立下游工具消费（目录：{{ handoffDir || 'work:/.loom-handoff' }}）</div>
-            </div>
-            <ToggleSwitch v-model="handoffCfg.enabled" aria-label="启用交接清单" />
-          </div>
-          <div class="flex items-center justify-between gap-2 pt-1 text-xs">
-            <span class="text-ink-muted">Manifest 保留天数（7–90 天，过期仅删清单不动文件）</span>
-            <input v-model.number="handoffCfg.retention_days" type="number" min="7" max="90" class="w-24 h-8 px-2.5 rounded-lg font-mono text-xs bg-subtle/60 border border-subtle" />
-          </div>
         </div>
       </div>
 

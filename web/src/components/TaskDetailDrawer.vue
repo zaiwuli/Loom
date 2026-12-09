@@ -126,7 +126,7 @@ onUnmounted(() => {
         </div>
 
         <div>
-          <div class="text-xs font-medium text-ink-muted mb-1.5">详细进度与交接信息</div>
+          <div class="text-xs font-medium text-ink-muted mb-1.5">详细进度信息</div>
           <div class="p-3.5 rounded-lg bg-subtle/45 border border-subtle text-xs text-ink-secondary whitespace-pre-wrap break-all leading-relaxed font-mono">
             {{ task.detail || '暂无详细日志' }}
           </div>

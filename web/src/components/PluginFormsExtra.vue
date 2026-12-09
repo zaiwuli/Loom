@@ -232,7 +232,7 @@ async function deleteToken(id) {
 
 const sampleCurl = computed(() => {
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://nas:5656'
-  return `# 提交离线链接\ncurl -X POST "${origin}/api/v1/offline/import" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"text":"magnet:?xt=urn:btih:..."}'\n\n# 拉取交接清单（供 loom-sorter 使用）\ncurl "${origin}/api/v1/handoff/manifests" \\\n  -H "Authorization: Bearer <TOKEN>"`
+  return `# 提交离线链接\ncurl -X POST "${origin}/api/v1/offline/import" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"text":"magnet:?xt=urn:btih:..."}'`
 })
 
 async function copyVal(text, okMsg) {
@@ -401,9 +401,9 @@ defineExpose({ save, saving })
   <!-- 4. API Tokens -->
   <div v-else-if="pluginId === 'api'" class="loom-card rounded-2xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
     <div class="lg:col-span-7 space-y-4">
-      <p class="text-sm text-ink-secondary">生成独立访问令牌用于快捷指令、自动化脚本，或供独立下游服务（如 loom-sorter）读取 Handoff 交接清单。</p>
+      <p class="text-sm text-ink-secondary">生成独立访问令牌用于快捷指令、浏览器脚本或自动化接入。</p>
       <div class="flex gap-2">
-        <input v-model="newTokenName" placeholder="令牌备注名（如 loom-sorter 或 快捷指令）" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+        <input v-model="newTokenName" placeholder="令牌备注名（如 快捷指令 / 自动化脚本）" class="flex-1 min-w-0 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
         <button type="button" :disabled="saving" class="shrink-0 h-10 px-4 rounded-xl bg-accent text-accent-fg text-xs font-semibold disabled:opacity-50" @click="createToken">生成新令牌</button>
       </div>
       <div v-if="createdPlainToken" class="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-2">

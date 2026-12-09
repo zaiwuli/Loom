@@ -20,6 +20,6 @@ func Catalog() []PluginMeta {
 		{ID: "bark_trigger", Category: "ingest", Name: "Bark 联动触发解压", Desc: "接收 Bark 通知并按 90 秒合并窗口定向扫描自动解压，支持透传转发", Icon: "bell", Color: "amber", Core: false, Ready: true},
 		{ID: "telegram", Category: "notify", Name: "Telegram 机器人通知", Desc: "任务完成与异常推送及离线/解压快捷指令交互", Icon: "send", Color: "sky", Core: false, Ready: true},
 		{ID: "webhook", Category: "notify", Name: "Webhook 通用回调", Desc: "Bark / 企微 / 飞书 / 自定义 HTTP 通知", Icon: "webhook", Color: "slate", Core: false, Ready: true},
-		{ID: "api", Category: "notify", Name: "API 令牌与外部接入", Desc: "管理外部脚本、快捷指令与交接服务只读访问令牌", Icon: "lock", Color: "steel", Core: false, Ready: true},
+		{ID: "api", Category: "notify", Name: "API 令牌与外部接入", Desc: "管理外部脚本与快捷指令的 API 访问令牌", Icon: "lock", Color: "steel", Core: false, Ready: true},
 	}
 }

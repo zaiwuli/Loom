@@ -10,7 +10,7 @@ const props = defineProps({
 
 const emit = defineEmits(['refresh', 'clear'])
 
-const logLevelFilter = ref('all') // all | extract_offline | bark | handoff | warn_err
+const logLevelFilter = ref('all') // all | extract_offline | bark | warn_err
 const logQuery = ref('')
 
 const LOG_TOPIC_LABELS = {
@@ -18,7 +18,6 @@ const LOG_TOPIC_LABELS = {
   extract: '解压任务',
   local: '本地解压',
   offline: '离线任务',
-  handoff: '交接输出',
   tasks: '任务调度',
   p115: '115 网盘',
   settings: '系统设置',
@@ -41,7 +40,6 @@ const filteredLogs = computed(() => {
   return props.logs.filter((l) => {
     const topic = String(l.topic || '').toLowerCase()
     if (f === 'warn_err' && l.level !== 'error' && l.level !== 'warn') return false
-    if (f === 'handoff' && topic !== 'handoff') return false
     if (f === 'bark' && topic !== 'bark') return false
     if (f === 'extract_offline' && !['extract', 'local', 'offline', 'tasks', 'p115'].includes(topic)) return false
     if (!q) return true
@@ -61,7 +59,6 @@ const filteredLogs = computed(() => {
               { k: 'all', l: '全部事件' },
               { k: 'extract_offline', l: '解压与离线' },
               { k: 'bark', l: 'Bark 联动' },
-              { k: 'handoff', l: '交接输出' },
               { k: 'warn_err', l: '告警与错误' }
             ]"
             :key="lf.k"
