@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -246,7 +247,8 @@ func (s *Server) processBarkIncoming(w http.ResponseWriter, r *http.Request, key
 		writeJSON(w, http.StatusForbidden, map[string]any{"code": 403, "message": "bark trigger disabled"})
 		return
 	}
-	if strings.TrimSpace(key) == "" || strings.TrimSpace(key) != cfg.DeviceKey {
+	trimmedKey := strings.TrimSpace(key)
+	if trimmedKey == "" || subtle.ConstantTimeCompare([]byte(trimmedKey), []byte(cfg.DeviceKey)) != 1 {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"code": 401, "message": "invalid device_key"})
 		return
 	}
@@ -433,8 +435,11 @@ func (s *Server) fireBarkWindow(winID string) {
 	failedTargets := 0
 	const maxBarkWindowAutoExtract = 5
 	for _, t := range targets {
-		allowExtract := cfg.AutoExtract && submitted < maxBarkWindowAutoExtract
-		scanned, sub, err := s.scanBarkTarget(ctx, "0", t, allowExtract)
+		quota := 0
+		if cfg.AutoExtract && submitted < maxBarkWindowAutoExtract {
+			quota = maxBarkWindowAutoExtract - submitted
+		}
+		scanned, sub, err := s.scanBarkTarget(ctx, "0", t, quota)
 		if err != nil {
 			failedTargets++
 			disp := "/"
@@ -474,7 +479,7 @@ func (s *Server) listAllDirFiles(ctx context.Context, client *p115.Client, cid s
 			return nil, err
 		}
 		all = append(all, page.Files...)
-		if page.NextOffset == nil {
+		if page.NextOffset == nil || *page.NextOffset <= offset {
 			break
 		}
 		offset = *page.NextOffset
@@ -506,7 +511,8 @@ func matchUniqueDir(files []p115.CloudFile, name string) (p115.CloudFile, int) {
 
 // scanBarkTarget walks only the exact relative path under scanCID (Ark-aligned).
 // If the final segment is a primary archive file, it submits that file directly without extra directory sweeps.
-func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target barkTarget, autoExtract bool) (scanned int, submitted int, err error) {
+func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target barkTarget, maxAutoExtract int) (scanned int, submitted int, err error) {
+	autoExtract := maxAutoExtract > 0
 	s.mu.RLock()
 	client := s.client
 	s.mu.RUnlock()
@@ -549,6 +555,9 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 								}
 								if exErr := s.submitCloudExtractAuto(ctx, it); exErr != nil {
 									s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 自动提交云解压失败（%s）：%v", f.Name, exErr))
+									if p115.IsFatalRiskError(exErr) {
+										return 1, 0, exErr
+									}
 								} else {
 									return 1, 1, nil
 								}
@@ -591,7 +600,7 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 				seenPickcodes[it.Pickcode] = true
 			}
 			if it.ExtractRoute == extract.RouteCloud115 && it.Pickcode != "" {
-				if submitted >= 5 {
+				if submitted >= maxAutoExtract {
 					break
 				}
 				if exErr := s.submitCloudExtractAuto(ctx, it); exErr != nil {
@@ -613,14 +622,19 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 
 		// Bounded sweep into non-date subfolders (depth <= 2, max 12 dirs) so archives nested inside
 		// release folders under the Bark target directory are not missed.
-		subScanned, subSubmitted := s.scanBarkNestedArchives(ctx, client, items, seenPickcodes)
-		scannedCount += subScanned
-		submitted += subSubmitted
+		if submitted < maxAutoExtract {
+			subScanned, subSubmitted := s.scanBarkNestedArchives(ctx, client, items, seenPickcodes, maxAutoExtract-submitted)
+			scannedCount += subScanned
+			submitted += subSubmitted
+		}
 	}
 	return scannedCount, submitted, nil
 }
 
-func (s *Server) scanBarkNestedArchives(ctx context.Context, client *p115.Client, topItems []WorkbenchPlanItem, seenPickcodes map[string]bool) (scanned int, submitted int) {
+func (s *Server) scanBarkNestedArchives(ctx context.Context, client *p115.Client, topItems []WorkbenchPlanItem, seenPickcodes map[string]bool, maxAutoExtract int) (scanned int, submitted int) {
+	if maxAutoExtract <= 0 {
+		return 0, 0
+	}
 	const (
 		maxNestedDepth = 2
 		maxNestedDirs  = 12
@@ -691,7 +705,7 @@ func (s *Server) scanBarkNestedArchives(ctx context.Context, client *p115.Client
 					BundleKind:   archive.BundleArchive,
 					ExtractRoute: extract.RouteCloud115,
 				}
-				if submitted >= 5 {
+				if submitted >= maxAutoExtract {
 					return scanned, submitted
 				}
 				if exErr := s.submitCloudExtractAuto(ctx, it); exErr != nil {

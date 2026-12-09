@@ -38,8 +38,7 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 		// Enforce Bearer token auth on all /api/* routes (including /api/115/offline/import) when tokens exist.
 		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/health" && !strings.HasPrefix(r.URL.Path, "/api/v1/bark/") {
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-			var tokens []APITokenRecord
-			_, _ = s.store.GetJSON(r.Context(), "api_tokens", &tokens)
+			tokens := s.loadAPITokensCached(r.Context())
 
 			secFetch := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
 			isSameOriginUI := strings.EqualFold(secFetch, "same-origin") || (secFetch == "" && isSameHostHeader(r))
@@ -84,6 +83,31 @@ func isSameHostHeader(r *http.Request) bool {
 		return true
 	}
 	return false
+}
+
+func (s *Server) loadAPITokensCached(ctx context.Context) []APITokenRecord {
+	s.apiTokensMu.RLock()
+	if s.apiTokensCached {
+		out := s.apiTokens
+		s.apiTokensMu.RUnlock()
+		return out
+	}
+	s.apiTokensMu.RUnlock()
+
+	var tokens []APITokenRecord
+	_, _ = s.store.GetJSON(ctx, "api_tokens", &tokens)
+	s.apiTokensMu.Lock()
+	s.apiTokens = tokens
+	s.apiTokensCached = true
+	s.apiTokensMu.Unlock()
+	return tokens
+}
+
+func (s *Server) invalidateAPITokensCache() {
+	s.apiTokensMu.Lock()
+	s.apiTokens = nil
+	s.apiTokensCached = false
+	s.apiTokensMu.Unlock()
 }
 
 func validateBearerToken(header string, tokens []APITokenRecord) bool {

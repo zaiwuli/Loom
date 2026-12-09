@@ -484,7 +484,7 @@ onUnmounted(() => {
         </div>
         <div class="p-5">
           <p class="text-sm text-ink-secondary leading-relaxed">
-            仅清空织机本地的任务列表记录，不会删除 115 网盘或 NAS 本地硬盘中的任何文件。
+            仅清空云锦本地的任务列表记录，不会删除 115 网盘或 NAS 本地硬盘中的任何文件。
           </p>
         </div>
         <div class="px-5 py-3 border-t border-subtle bg-subtle/35 flex justify-end gap-2">

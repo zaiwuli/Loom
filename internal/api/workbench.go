@@ -446,8 +446,12 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 		}
 		return false
 	}
-	isContainerFolder := func(files []p115.CloudFile) bool {
-		if len(files) == 0 || isOpticalDiscSub(files) {
+	isOpticalDiscName := func(name string) bool {
+		up := strings.ToUpper(strings.TrimSpace(name))
+		return up == "BDMV" || up == "VIDEO_TS" || up == "CERTIFICATE"
+	}
+	isContainerFolder := func(dirName string, files []p115.CloudFile) bool {
+		if isOpticalDiscName(dirName) || len(files) == 0 || isOpticalDiscSub(files) {
 			return false
 		}
 		dirCnt, fileCnt := 0, 0
@@ -525,7 +529,7 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 			if f.FID != "" && cur.depth+1 <= maxDepth && expandedDirs < maxExpandedDirs {
 				expandedDirs++
 				if subFiles, serr := listDir(f.FID); serr == nil {
-					if isContainerFolder(subFiles) {
+					if isContainerFolder(f.Name, subFiles) {
 						recordDir(f.FID, cur.cid, f.Name, cur.depth+1)
 						for _, sf := range subFiles {
 							if len(entries) >= maxScannedItems {
@@ -538,17 +542,42 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 									relPrefix: nextPrefix,
 								})
 							} else if sf.FID != "" {
+								sfTrimmed := strings.TrimSpace(sf.Name)
+								if (outputRootCID != "" && sf.FID == outputRootCID) || archiveRootNames[sfTrimmed] {
+									continue
+								}
 								subPfx := nextPrefix + "/" + sf.Name
-								if cur.depth+2 <= maxDepth && expandedDirs < maxExpandedDirs {
+								sfDrill := reStrictDateDir.MatchString(sfTrimmed) || sysDrillCIDs[sf.FID]
+								if sfDrill && cur.depth+2 <= maxDepth && expandedDirs < maxExpandedDirs {
+									expandedDirs++
 									recordDir(sf.FID, f.FID, sf.Name, cur.depth+2)
 									queue = append(queue, dirTask{cid: sf.FID, relPrefix: subPfx, depth: cur.depth + 2})
-								} else {
-									entries = append(entries, scannedEntry{
-										file:      sf,
-										parentCID: f.FID,
-										relPrefix: nextPrefix,
-									})
+									continue
 								}
+								var sfSubEntries []archive.BundleEntry
+								if cur.depth+2 <= maxDepth && expandedDirs < maxExpandedDirs {
+									expandedDirs++
+									if sfFiles, sfErr := listDir(sf.FID); sfErr == nil {
+										if isContainerFolder(sf.Name, sfFiles) {
+											recordDir(sf.FID, f.FID, sf.Name, cur.depth+2)
+											queue = append(queue, dirTask{cid: sf.FID, relPrefix: subPfx, depth: cur.depth + 2})
+											continue
+										}
+										for _, ssf := range sfFiles {
+											sfSubEntries = append(sfSubEntries, archive.BundleEntry{
+												RelPath: ssf.Name,
+												Size:    ssf.Size,
+												IsDir:   ssf.IsDir,
+											})
+										}
+									}
+								}
+								entries = append(entries, scannedEntry{
+									file:       sf,
+									parentCID:  f.FID,
+									relPrefix:  nextPrefix,
+									subEntries: sfSubEntries,
+								})
 							}
 						}
 						continue
@@ -635,6 +664,14 @@ func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scanCID := strings.TrimSpace(req.CID)
+	if scanCID == "" {
+		s.mu.RLock()
+		scanCID = strings.TrimSpace(s.p115.CloudRootCID)
+		s.mu.RUnlock()
+	}
+	if scanCID == "" {
+		scanCID = "0"
+	}
 	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("扫描目录 CID %s 完成，共 %d 项待预览", scanCID, len(items)))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
@@ -707,44 +744,48 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 	if outputRoot == "" {
 		outputRoot = strings.TrimSpace(rulesCfg.DefaultOutputRootCID)
 	}
-
 	selected := make([]WorkbenchPlanItem, 0, len(req.Items))
-	seenTarget := make(map[string]bool, len(req.Items))
+	destSeen := make(map[string]string, len(req.Items))
 	for _, it := range req.Items {
-		if !it.Selected {
+		if !it.Selected || strings.TrimSpace(it.FID) == "" {
 			continue
 		}
 		cleanSub, err := plan.SanitizeRelPath(it.TargetSubdir)
 		if err != nil {
-			return nil, http.StatusBadRequest, fmt.Errorf("%s: %w", it.OriginalName, err)
+			return nil, http.StatusBadRequest, err
 		}
 		it.TargetSubdir = cleanSub
-		newName := archive.SafeTruncateFilename(strings.TrimSpace(it.ProposedName), archive.DefaultMaxFilenameBytes)
-		if newName == "" {
-			newName = it.OriginalName
+		name := strings.TrimSpace(it.ProposedName)
+		if name == "" {
+			name = strings.TrimSpace(it.OriginalName)
 		}
-		if err := plan.ValidateBasename(newName); err != nil {
-			return nil, http.StatusBadRequest, fmt.Errorf("%s: %w", it.OriginalName, err)
+		name = archive.SafeTruncateFilename(name, archive.DefaultMaxFilenameBytes)
+		if err := plan.ValidateBasename(name); err != nil {
+			return nil, http.StatusBadRequest, err
 		}
-		it.ProposedName = newName
-		baseKey := outputRoot
-		if baseKey == "" {
-			baseKey = strings.TrimSpace(req.SourceCID)
+		it.ProposedName = name
+		// Enforce collision check only on moved/renamed items (trash goes straight to 115 recycle bin).
+		if it.ActionType != "trash" {
+			baseDest := outputRoot
+			if baseDest == "" {
+				baseDest = strings.TrimSpace(it.SourceCID)
+			}
+			destKey := strings.ToLower(baseDest + "/" + cleanSub + "::" + name)
+			if prev, dup := destSeen[destKey]; dup {
+				return nil, http.StatusBadRequest, fmt.Errorf("目标目录存在重名冲突（%s 与 %s），请先在双栏预览改名或跳过其中一项", prev, it.OriginalName)
+			}
+			destSeen[destKey] = it.OriginalName
 		}
-		if baseKey == "" {
-			baseKey = strings.TrimSpace(it.SourceCID)
-		}
-		key := strings.ToLower(baseKey + "/" + cleanSub + "::" + newName)
-		if seenTarget[key] {
-			return nil, http.StatusBadRequest, fmt.Errorf("目标目录存在重名冲突：%s/%s", cleanSub, newName)
-		}
-		seenTarget[key] = true
 		selected = append(selected, it)
 	}
-
 	if len(selected) == 0 {
 		return map[string]any{"ok": true, "succeeded": 0, "failed": 0}, http.StatusOK, nil
 	}
+
+	// Sort deepest-first before Canary slicing so nested child folders always execute before parents.
+	sort.SliceStable(selected, func(i, j int) bool {
+		return strings.Count(selected[i].OriginalPath, "/") > strings.Count(selected[j].OriginalPath, "/")
+	})
 
 	const batchLimit = 50
 	canaryLimit := req.CanaryLimit
@@ -829,6 +870,7 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 		junkSHA1 := map[string]string{}
 		_, _ = s.store.GetJSON(ctx, "junk_sha1_blacklist", &junkSHA1)
 		shaChanged := false
+	trashLoop:
 		for src, list := range trashBySrc {
 			for start := 0; start < len(list); start += batchLimit {
 				end := start + batchLimit
@@ -851,7 +893,7 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 					errs = append(errs, "直删垃圾被限流："+err.Error())
 					if p115.IsFatalRiskError(err) {
 						riskHalted = true
-						break
+						break trashLoop
 					}
 					continue
 				}
@@ -861,7 +903,7 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 					errs = append(errs, fmt.Sprintf("直删 %d 个垃圾文件失败：%v", len(fids), err))
 					if p115.IsFatalRiskError(err) {
 						riskHalted = true
-						break
+						break trashLoop
 					}
 					continue
 				}
@@ -896,6 +938,7 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 	// Step 1: Resolve destination folder CIDs (supporting TargetSubdir even when outputRoot is empty) & group moves.
 	type moveGroupKey struct{ srcCID, destCID string }
 	moveGroups := make(map[moveGroupKey][]WorkbenchPlanItem)
+	var moveOrder []moveGroupKey
 	renameOnly := make([]WorkbenchPlanItem, 0)
 
 	for _, it := range nonTrash {
@@ -974,6 +1017,9 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 		}
 		if destCID != srcCID {
 			k := moveGroupKey{srcCID: srcCID, destCID: destCID}
+			if _, exists := moveGroups[k]; !exists {
+				moveOrder = append(moveOrder, k)
+			}
 			moveGroups[k] = append(moveGroups[k], it)
 		} else {
 			renameOnly = append(renameOnly, it)
@@ -983,7 +1029,8 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 	// Step 2: Execute grouped BatchMove (<= 50/batch, 1.5s pacing; client already retries 990009), then BatchRename.
 	batchIdx := 0
 moveLoop:
-	for key, group := range moveGroups {
+	for _, key := range moveOrder {
+		group := moveGroups[key]
 		for start := 0; start < len(group); start += batchLimit {
 			end := start + batchLimit
 			if end > len(group) {
@@ -1128,43 +1175,32 @@ moveLoop:
 						riskHalted = true
 						break renameLoop
 					}
-				} else {
-					succeeded += len(chunk)
-					for _, it := range chunk {
-						doneIDs = append(doneIDs, it.FID)
-						appendRollback(it, src)
-					}
+					continue
+				}
+				succeeded += len(chunk)
+				for _, it := range chunk {
+					doneIDs = append(doneIDs, it.FID)
+					appendRollback(it, src)
 				}
 			}
 		}
 	}
 
-	// Phase 4: Risk-control-safe bottom-up cleanup of emptied non-system sub-folders (skipped during canary/failed/risk-halted runs).
+	// Phase 4: Risk-control-safe bottom-up empty folder cleanup (moved/trashed sub-folders & old date shells).
 	cleanedEmptyDirs := 0
-	if rulesCfg.ShouldAutoCleanEmptyDateShells() && !canaryPaused && !req.Canary && !riskHalted && failed == 0 && ctx.Err() == nil && s.gov.CircuitErr(time.Now()) == nil {
+	if ctx.Err() == nil && !riskHalted && rulesCfg.ShouldAutoCleanEmptyDateShells() && len(doneIDs) > 0 {
 		doneSet := make(map[string]bool, len(doneIDs))
 		for _, id := range doneIDs {
 			doneSet[id] = true
 		}
-		touchedDirs := make(map[string]bool)
-		for src, list := range trashBySrc {
-			for _, it := range list {
-				if doneSet[it.FID] {
-					if sc := strings.TrimSpace(src); sc != "" {
-						touchedDirs[sc] = true
-					}
-					break
-				}
+		touchedDirs := map[string]bool{}
+		for _, it := range toRun {
+			if !doneSet[it.FID] {
+				continue
 			}
-		}
-		for key, list := range moveGroups {
-			for _, it := range list {
-				if doneSet[it.FID] {
-					if sc := strings.TrimSpace(key.srcCID); sc != "" {
-						touchedDirs[sc] = true
-					}
-					break
-				}
+			src := strings.TrimSpace(it.SourceCID)
+			if src != "" {
+				touchedDirs[src] = true
 			}
 		}
 		for dateCID := range touchedDateShells {
@@ -1185,7 +1221,12 @@ moveLoop:
 	if len(rollbackItems) > 0 {
 		baseRoot := strings.TrimSpace(req.SourceCID)
 		if baseRoot == "" {
-			baseRoot = outputRoot
+			s.mu.RLock()
+			baseRoot = strings.TrimSpace(s.p115.CloudRootCID)
+			s.mu.RUnlock()
+		}
+		if baseRoot == "" {
+			baseRoot = "0"
 		}
 		rbSummary := fmt.Sprintf("整理撤回（共 %d 项，%s）", len(rollbackItems), time.Now().Format("01-02 15:04"))
 		undoRunID = s.appendUndoRun(ctx, req.RunID, baseRoot, rbSummary, rollbackItems)
@@ -1227,16 +1268,16 @@ moveLoop:
 		s.notifyEvent(ctx, "archive", "Loom 归档完成", msg)
 	}
 	return map[string]any{
-		"ok":                failed == 0 && !riskHalted,
-		"risk_halted":       riskHalted,
-		"succeeded":         succeeded,
-		"failed":            failed,
-		"canary_paused":     canaryPaused,
-		"remaining_count":   remainingCount,
-		"done_ids":          doneIDs,
-		"failed_ids":        failedIDs,
-		"moved_cid_updates": movedCIDUpdates,
-		"rollback_plan":     rollbackEncoded,
+		"ok":                 failed == 0 && !riskHalted && ctx.Err() == nil,
+		"risk_halted":        riskHalted,
+		"succeeded":          succeeded,
+		"failed":             failed,
+		"canary_paused":      canaryPaused,
+		"remaining_count":    remainingCount,
+		"done_ids":           doneIDs,
+		"failed_ids":         failedIDs,
+		"moved_cid_updates":  movedCIDUpdates,
+		"rollback_plan":      rollbackEncoded,
 		"undo_run_id":        undoRunID,
 		"cleaned_empty_dirs": cleanedEmptyDirs,
 		"errors":             errs,

@@ -3,6 +3,7 @@ import { ref, computed, watch, onMounted, onUnmounted, onActivated } from 'vue'
 import { api } from '../api/client'
 import { displayCIDName } from '../api/cidNames'
 import PluginIcon from './PluginIcon.vue'
+import { pushOverlay, popOverlay } from '../utils/overlayStack'
 
 const props = defineProps({
   defaultCloudCid: { type: String, default: '' },
@@ -109,7 +110,6 @@ async function loadQuickSources() {
     quickSources.value = Array.isArray(res.items) ? res.items : []
   } catch {}
 }
-onMounted(loadQuickSources)
 onActivated(loadQuickSources)
 
 const scanning = ref(false)
@@ -135,7 +135,6 @@ const peekPassword = ref('')
 
 let scanReqSeq = 0
 let peekReqSeq = 0
-let prevBodyOverflow = ''
 
 watch(
   () => props.defaultLocalRoot,
@@ -146,27 +145,13 @@ watch(
   }
 )
 
-function onPeekKeydown(e) {
-  if (e.key === 'Escape' && peekOpen.value) {
-    e.stopImmediatePropagation()
-    peekOpen.value = false
-  }
-}
-
 watch(peekOpen, (v) => {
-  if (v) {
-    prevBodyOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    window.addEventListener('keydown', onPeekKeydown, true)
-  } else {
-    document.body.style.overflow = prevBodyOverflow
-    window.removeEventListener('keydown', onPeekKeydown, true)
-  }
+  if (v) pushOverlay('extract-peek', () => { peekOpen.value = false })
+  else popOverlay('extract-peek')
 })
 
 onUnmounted(() => {
-  if (peekOpen.value) document.body.style.overflow = prevBodyOverflow
-  window.removeEventListener('keydown', onPeekKeydown, true)
+  popOverlay('extract-peek')
 })
 
 const ROUTE_META = {
@@ -418,7 +403,13 @@ async function submitSingle(it, forceRoute = '', explicitPwd = '') {
   if (route === 'local_7zz') {
     await api('/api/v1/extract/local', {
       method: 'POST',
-      body: { pickcode: it.pickcode, file_name: it.name, password: pwd },
+      body: {
+        pickcode: it.pickcode,
+        fid: it.fid || '',
+        source_cid: it.cid || '',
+        file_name: it.name,
+        password: pwd
+      },
       timeoutMs: 30000
     })
     return
@@ -460,6 +451,7 @@ async function handleRowExtract(it) {
 }
 
 async function submitSelected() {
+  if (submitting.value) return
   const chosen = selectedVisibleItems.value
   if (!chosen.length) {
     emit('toast', '请先勾选至少一个可解压的压缩包')
@@ -502,6 +494,9 @@ async function triggerFromPeek(route) {
     const nextSel = new Set(selectedIds.value)
     nextSel.delete(peekItem.value.id)
     selectedIds.value = nextSel
+    const nextSub = new Set(submittedIds.value)
+    nextSub.add(peekItem.value.id)
+    submittedIds.value = nextSub
     const name = peekItem.value.name
     peekOpen.value = false
     emit('toast', `已提交解压任务: ${name}`)

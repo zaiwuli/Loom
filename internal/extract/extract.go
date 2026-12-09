@@ -209,13 +209,17 @@ func runSevenZipSingleShot(ctx context.Context, opt Options, staging string) (st
 		}
 	}
 
+	var matchedIdx int
 	var matchedPwd string
+	var hasEncrypted bool
 	var preflightOK bool
 	var lastErr error
-	for _, pwd := range candidates {
-		err := sevenZipPreflight(ctx, opt, pwd)
+	for i, pwd := range candidates {
+		enc, err := sevenZipPreflight(ctx, opt, pwd)
 		if err == nil {
+			matchedIdx = i
 			matchedPwd = pwd
+			hasEncrypted = enc
 			preflightOK = true
 			break
 		}
@@ -234,26 +238,58 @@ func runSevenZipSingleShot(ctx context.Context, opt Options, staging string) (st
 		return "", ErrPasswordOrCorrupt
 	}
 
-	// Single-shot single-threaded extraction into isolated staging directory.
-	pArg := "-p__no_password__"
-	if matchedPwd != "" {
-		pArg = "-p" + matchedPwd
-	}
-	args := []string{"x", "-mmt=1", "-y", "-spd", "-sccUTF-8", pArg, "-o" + staging, "--", opt.Source}
-	cmd := exec.CommandContext(ctx, opt.Binary, args...)
-	cmd.Stdin = nil
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
+	// For archives with unencrypted headers but encrypted entries (common for ZIP and non-mhe 7z/RAR),
+	// `7zz l -slt` succeeds with an empty password; retry configured passwords during `7zz x`.
+	extractCandidates := []string{matchedPwd}
+	if hasEncrypted {
+		if matchedIdx == 0 && len(candidates) > 1 {
+			extractCandidates = candidates[1:]
+		} else {
+			extractCandidates = candidates[matchedIdx:]
 		}
-		return "", ErrPasswordOrCorrupt
 	}
-	return matchedPwd, nil
+
+	// Single-shot single-threaded extraction into isolated staging directory.
+	for attempt, pwd := range extractCandidates {
+		if attempt > 0 {
+			if err := cleanDirContents(staging); err != nil {
+				return "", err
+			}
+		}
+		pArg := "-p__no_password__"
+		if pwd != "" {
+			pArg = "-p" + pwd
+		}
+		args := []string{"x", "-mmt=1", "-y", "-spd", "-sccUTF-8", pArg, "-o" + staging, "--", opt.Source}
+		cmd := exec.CommandContext(ctx, opt.Binary, args...)
+		cmd.Stdin = nil
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			continue
+		}
+		return pwd, nil
+	}
+	return "", ErrPasswordOrCorrupt
 }
 
-func sevenZipPreflight(ctx context.Context, opt Options, password string) error {
+func cleanDirContents(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sevenZipPreflight(ctx context.Context, opt Options, password string) (bool, error) {
 	pArg := "-p__no_password__"
 	if password != "" {
 		pArg = "-p" + password
@@ -265,24 +301,25 @@ func sevenZipPreflight(ctx context.Context, opt Options, password string) error 
 	cmd.Stdin = nil
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := cmd.Start(); err != nil {
-		return ErrExtractorUnavailable
+		return false, ErrExtractorUnavailable
 	}
 
 	limited := io.LimitReader(stdout, maxMetadataBytes+1)
 	raw, readErr := io.ReadAll(limited)
 	waitErr := cmd.Wait()
 	if readErr != nil || waitErr != nil {
-		return ErrPasswordOrCorrupt
+		return false, ErrPasswordOrCorrupt
 	}
 	if len(raw) > maxMetadataBytes {
-		return ErrSizeLimit
+		return false, ErrSizeLimit
 	}
 
 	var totalBytes int64
 	var entryCount int
+	var hasEncrypted bool
 	seen := make(map[string]bool)
 
 	sc := bufio.NewScanner(bytes.NewReader(raw))
@@ -295,6 +332,9 @@ func sevenZipPreflight(ctx context.Context, opt Options, password string) error 
 		}
 		defer func() { clear(block) }()
 
+		if block["Encrypted"] == "+" {
+			hasEncrypted = true
+		}
 		if block["Symbolic Link"] != "" || block["Hard Link"] != "" || block["Reparse Point"] != "" {
 			return ErrSpecialFileRejected
 		}
@@ -346,7 +386,7 @@ func sevenZipPreflight(ctx context.Context, opt Options, password string) error 
 		line := strings.TrimRight(sc.Text(), "\r")
 		if line == "" {
 			if err := flush(); err != nil {
-				return err
+				return false, err
 			}
 			continue
 		}
@@ -355,12 +395,12 @@ func sevenZipPreflight(ctx context.Context, opt Options, password string) error 
 		}
 	}
 	if err := flush(); err != nil {
-		return err
+		return false, err
 	}
 	if entryCount == 0 {
-		return ErrEmptyArchive
+		return false, ErrEmptyArchive
 	}
-	return nil
+	return hasEncrypted, nil
 }
 
 var (

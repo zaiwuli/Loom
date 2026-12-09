@@ -214,14 +214,20 @@ func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID s
 				rawLinks = append(rawLinks, t.SourceURI)
 			}
 			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-				for _, t := range batch {
+				for _, t := range toSubmit[start:] {
 					_ = s.store.UpdateTaskStatus(ctx, t.ID, "paused", "offline_submit", "网关冷却中，请稍后点击续跑："+err.Error())
 				}
-				continue
+				break
 			}
 			if err := client.SubmitOffline(ctx, rawLinks, targetCID); err != nil {
 				for _, t := range batch {
 					_ = s.store.UpdateTaskStatus(ctx, t.ID, "failed", "offline_submit", "115 离线提交失败："+err.Error())
+				}
+				if p115.IsFatalRiskError(err) {
+					for _, t := range toSubmit[end:] {
+						_ = s.store.UpdateTaskStatus(ctx, t.ID, "paused", "offline_submit", "115 触发防风控保护，已暂停剩余提交")
+					}
+					break
 				}
 				continue
 			}
@@ -392,7 +398,7 @@ func (s *Server) retryFailedTasks(ctx context.Context) (retried int, failed int,
 		if gerr := s.gateway.Acquire(ctx, p115.P1ActiveTask); gerr != nil {
 			_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "paused", "offline_submit", "网关冷却中："+gerr.Error())
 			failed++
-			continue
+			break
 		}
 		if serr := client.SubmitOffline(ctx, []string{t.SourceURI}, t.TargetCID); serr != nil {
 			_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "failed", "offline_submit", "重试提交失败："+serr.Error())

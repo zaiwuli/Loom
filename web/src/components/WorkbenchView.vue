@@ -6,6 +6,7 @@ import SimplePlanList from './SimplePlanList.vue'
 import DualTreePreview from './DualTreePreview.vue'
 import PluginIcon from './PluginIcon.vue'
 import ToggleSwitch from './ToggleSwitch.vue'
+import { pushOverlay, popOverlay } from '../utils/overlayStack'
 
 const props = defineProps({
   rules: { type: Object, default: null },
@@ -468,15 +469,22 @@ async function openExternalPlanModal() {
 }
 
 async function saveGitPlanCfg(silentToast = false) {
+  if (gitLoading.value) return
+  gitLoading.value = true
   try {
     const res = await api('/api/v1/settings/gitplan', { method: 'PUT', body: props.gitPlanCfg })
     if (res.config) emit('update:gitPlanCfg', { ...res.config, token: '' })
     else emit('update:gitPlanCfg', { ...props.gitPlanCfg, token: '' })
     gitConfigExpanded.value = false
     if (!silentToast) emit('toast', 'Git 仓库配置已保存')
-    if (externalPlanModalOpen.value && !silentToast) await loadGitPlanList()
+    if (externalPlanModalOpen.value && !silentToast) {
+      gitLoading.value = false
+      await loadGitPlanList()
+    }
   } catch (e) {
     emit('toast', e.message)
+  } finally {
+    gitLoading.value = false
   }
 }
 
@@ -743,7 +751,8 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
   execProgress.value = { done: 0, total: runCanary ? Math.min(chosen.length, canaryLimit.value) : chosen.length }
 
   const srcRoot = scanCid.value || props.p115RootCid || '0'
-  const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+  const reuseCanaryRun = !retryFailedOnly && !runCanary && canaryPausedCount.value > 0 && lastUndoRunId.value
+  const runId = reuseCanaryRun ? lastUndoRunId.value : `run_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   try {
     if (runCanary && chosen.length > canaryLimit.value) {
       const res = await api('/api/v1/workbench/execute', {
@@ -767,6 +776,14 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
       failedIds.value = res.failed_ids || []
       if (res.rollback_plan) rollbackPlan.value = res.rollback_plan
       if (res.undo_run_id) lastUndoRunId.value = res.undo_run_id
+      if (res.risk_halted) {
+        canaryPausedCount.value = 0
+        canaryHadFailed.value = false
+        riskHaltedRemaining.value = items.value.filter((x) => x.selected && x.fid && !x.locked).length
+        errors.value = [...errors.value, '115 接口触发防风控保护，已自动暂停试跑，建议等待 1~2 分钟后点「继续整理」']
+        emit('toast', '115 接口触发防风控保护，已暂停剩余批次')
+        return
+      }
       canaryPausedCount.value = items.value.filter((x) => x.selected && x.fid && !x.locked).length
       canaryHadFailed.value = (res.failed || 0) > 0
       emit('toast', `已先整理 ${res.succeeded || 0} 个文件，核对满意后可继续整理剩下的 ${canaryPausedCount.value} 个`)
@@ -841,6 +858,7 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
     }
   } catch (e) {
     errors.value = [...errors.value, e.message]
+    riskHaltedRemaining.value = items.value.filter((x) => x.selected && x.fid && !x.locked).length
     emit('toast', e.message)
   } finally {
     executing.value = false
@@ -886,16 +904,24 @@ async function triggerCloudExtract(item, pwd = '') {
 }
 
 async function triggerLocalExtract(item) {
-  if (!item.pickcode) return
+  if (!item.pickcode || extractingPickcode.value) return
+  extractingPickcode.value = item.pickcode
   try {
     await api('/api/v1/extract/local', {
       method: 'POST',
-      body: { pickcode: item.pickcode, file_name: item.original_name || '' }
+      body: {
+        pickcode: item.pickcode,
+        fid: item.fid || '',
+        source_cid: item.source_cid || '',
+        file_name: item.original_name || ''
+      }
     })
     emit('toast', '已开始解压，可在「任务中心」查看进度')
     emit('refresh-tasks')
   } catch (e) {
     emit('toast', e.message)
+  } finally {
+    extractingPickcode.value = ''
   }
 }
 
@@ -935,12 +961,22 @@ function onDocClick(e) {
   }
 }
 
+watch(confirmExecOpen, (v) => {
+  if (v) pushOverlay('wb-confirm-exec', () => { confirmExecOpen.value = false })
+  else popOverlay('wb-confirm-exec')
+})
+watch(externalPlanModalOpen, (v) => {
+  if (v) pushOverlay('wb-ext-plan', () => { externalPlanModalOpen.value = false })
+  else popOverlay('wb-ext-plan')
+})
+watch(pwdModalItem, (v) => {
+  if (v) pushOverlay('wb-pwd-modal', () => { pwdModalItem.value = null })
+  else popOverlay('wb-pwd-modal')
+})
+
 function onKeydown(e) {
-  if (e.key === 'Escape') {
-    if (pwdModalItem.value) { e.stopImmediatePropagation(); pwdModalItem.value = null; return }
-    if (externalPlanModalOpen.value) { e.stopImmediatePropagation(); externalPlanModalOpen.value = false; return }
-    if (confirmExecOpen.value) { e.stopImmediatePropagation(); confirmExecOpen.value = false; return }
-    if (toolsMenuOpen.value) { toolsMenuOpen.value = false }
+  if (e.key === 'Escape' && toolsMenuOpen.value) {
+    toolsMenuOpen.value = false
   }
 }
 
@@ -959,7 +995,12 @@ onMounted(() => {
 })
 onActivated(bindWorkbenchListeners)
 onDeactivated(unbindWorkbenchListeners)
-onUnmounted(unbindWorkbenchListeners)
+onUnmounted(() => {
+  unbindWorkbenchListeners()
+  popOverlay('wb-confirm-exec')
+  popOverlay('wb-ext-plan')
+  popOverlay('wb-pwd-modal')
+})
 
 defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
 </script>
@@ -1845,7 +1886,7 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
               type="text"
               placeholder="请输入密码，按回车重试"
               class="w-full h-9 px-3 rounded-lg text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent text-ink"
-              @keyup.enter="triggerCloudExtract(pwdModalItem, pwdModalInput)"
+              @keyup.enter="!extractingPickcode && triggerCloudExtract(pwdModalItem, pwdModalInput)"
             />
           </div>
         </div>
@@ -1853,8 +1894,8 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
           <button type="button" class="h-8 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary" @click="pwdModalItem = null">
             取消
           </button>
-          <button type="button" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold transition-colors" @click="triggerCloudExtract(pwdModalItem, pwdModalInput)">
-            重试解压
+          <button type="button" :disabled="!!extractingPickcode" class="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold disabled:opacity-50 transition-colors" @click="triggerCloudExtract(pwdModalItem, pwdModalInput)">
+            {{ extractingPickcode ? '提交中...' : '重试解压' }}
           </button>
         </div>
       </div>

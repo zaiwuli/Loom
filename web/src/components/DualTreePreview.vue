@@ -126,7 +126,7 @@ const collisionKeys = computed(() => {
   const seen = new Map()
   const bad = new Set()
   props.items.forEach((it, idx) => {
-    if (!it.selected) return
+    if (!it.selected || it.action_type === 'trash') return
     const k = `${targetDirOf(it).toLowerCase()}::${(it.proposed_name || it.original_name || '').trim().toLowerCase()}`
     const ik = itemKey(it, idx)
     if (seen.has(k)) {
@@ -1185,7 +1185,7 @@ function confirmReset() {
     <!-- Sticky Bottom Clipboard Bar -->
     <div
       v-if="clipboardKeys.length"
-      class="loom-overlay fixed bottom-[calc(4.4rem+env(safe-area-inset-bottom))] md:bottom-5 inset-x-4 md:left-1/2 md:-translate-x-1/2 md:inset-x-auto md:min-w-[380px] z-40 rounded-lg bg-accent text-accent-fg px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
+      class="loom-overlay fixed bottom-[calc(7.3rem+env(safe-area-inset-bottom))] md:bottom-5 inset-x-4 md:left-1/2 md:-translate-x-1/2 md:inset-x-auto md:min-w-[380px] z-40 rounded-lg bg-accent text-accent-fg px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
     >
       <span>已剪贴 <strong>{{ clipboardKeys.length }}</strong> 项，进入目标目录后点击「粘贴到此」</span>
       <button type="button" class="shrink-0 px-2.5 py-1 rounded-md bg-white/20 hover:bg-white/30 font-semibold" @click="clipboardKeys = []">

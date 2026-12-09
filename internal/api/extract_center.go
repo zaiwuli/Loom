@@ -651,6 +651,8 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		s.localExtractMu.Lock()
 		defer s.localExtractMu.Unlock()
 		if bgCtx.Err() != nil {
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"queued", "running"}, "failed", "local_extract", "本地解压排队超时或已取消")
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "本地解压排队超时或已取消：" + filepath.Base(origRawPath)})
 			return
 		}
 
@@ -724,6 +726,8 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		})
 		if exErr != nil {
 			if bgCtx.Err() != nil {
+				_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"queued", "running"}, "failed", "local_extract", "NAS 本地 7zz 解压超时或已取消")
+				s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "NAS 本地 7zz 解压超时或已取消：" + filepath.Base(srcFile)})
 				return
 			}
 			msg := "NAS 本地 7zz 解压失败：" + exErr.Error()

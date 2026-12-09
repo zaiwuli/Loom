@@ -135,7 +135,7 @@ func TestHandleTelegramBotCommand(t *testing.T) {
 	if menu := srv.handleTelegramBotReply(context.Background(), "/menu"); menu.ReplyMarkup == nil || !strings.Contains(menu.Text, "快捷控制面板") {
 		t.Fatalf("expected /menu with inline keyboard, got %+v", menu)
 	}
-	if reply := srv.handleTelegramBotCommand(context.Background(), "/status@mybot"); !strings.Contains(reply, "织机运行状态") || !strings.Contains(reply, "日期折叠") {
+	if reply := srv.handleTelegramBotCommand(context.Background(), "/status@mybot"); !strings.Contains(reply, "云锦运行状态") || !strings.Contains(reply, "日期折叠") {
 		t.Fatalf("unexpected /status reply: %q", reply)
 	}
 	if reply := srv.handleTelegramBotCommand(context.Background(), "/bark"); !strings.Contains(reply, "Bark 联动状态") {

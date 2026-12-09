@@ -299,7 +299,7 @@ type ScheduleConfig struct {
 // SnapshotExport mirrors Ark's /api/v1/organizer/center/snapshot/export?format=json payload.
 // Normalize ensures backward compatibility for legacy RuleConfig records without categories/ai_assist.
 func (cfg *RuleConfig) Normalize() {
-	if cfg.DeleteBeforeYear < 1990 || cfg.DeleteBeforeYear > 2099 {
+	if cfg.DeleteBeforeYear < 0 || (cfg.DeleteBeforeYear > 0 && cfg.DeleteBeforeYear < 1990) || cfg.DeleteBeforeYear > 2099 {
 		cfg.DeleteBeforeYear = 2020
 	}
 	if len(cfg.Categories) == 0 {

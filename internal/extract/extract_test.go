@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -97,5 +98,69 @@ func TestDictParserAndLongNameAndVolumes(t *testing.T) {
 	}
 	if stPart2 := InspectVolume(filepath.Join(vdir, "movie.part2.rar")); stPart2.IsPrimary {
 		t.Fatalf("part2 must not be primary")
+	}
+}
+
+func TestSevenZipEncryptedHeaderlessRetriesPasswordBook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell mock requires unix")
+	}
+	dir := t.TempDir()
+	fake7z := filepath.Join(dir, "fake7zz")
+	script := `#!/bin/sh
+mode="$1"
+pwd=""
+out=""
+for arg in "$@"; do
+  case "$arg" in
+    -p*) pwd="${arg#-p}" ;;
+    -o*) out="${arg#-o}" ;;
+  esac
+done
+if [ "$mode" = "l" ]; then
+  printf "Path = secret.txt\nSize = 5\nEncrypted = +\n\n"
+  exit 0
+fi
+if [ "$mode" = "x" ]; then
+  if [ "$pwd" = "rightpass" ]; then
+    printf "hello" > "$out/secret.txt"
+    exit 0
+  fi
+  printf "corrupt" > "$out/partial.tmp"
+  exit 2
+fi
+exit 1
+`
+	if err := os.WriteFile(fake7z, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(dir, "locked.zip")
+	if err := os.WriteFile(archivePath, []byte("dummy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	staging := filepath.Join(dir, "staging")
+	if err := os.MkdirAll(staging, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	usedPwd, err := runSevenZipSingleShot(t.Context(), Options{
+		Binary:    fake7z,
+		Source:    archivePath,
+		Passwords: []string{"wrong1", "rightpass", "wrong2"},
+		MaxBytes:  1024 * 1024,
+		MaxFiles:  10,
+	}, staging)
+	if err != nil {
+		t.Fatalf("runSevenZipSingleShot failed: %v", err)
+	}
+	if usedPwd != "rightpass" {
+		t.Fatalf("usedPwd = %q, want rightpass", usedPwd)
+	}
+	if _, err := os.Stat(filepath.Join(staging, "partial.tmp")); !os.IsNotExist(err) {
+		t.Fatalf("expected failed attempt artifact partial.tmp to be cleaned")
+	}
+	data, err := os.ReadFile(filepath.Join(staging, "secret.txt"))
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("expected secret.txt=hello, got %q err=%v", string(data), err)
 	}
 }

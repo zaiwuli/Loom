@@ -181,3 +181,28 @@ func TestIsSameHostHeaderReverseProxyAndPWA(t *testing.T) {
 		t.Fatal("expected bare external request to be rejected")
 	}
 }
+
+func TestNormalizeGitHubRepo(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"zaiwuli/loom-plans", "zaiwuli/loom-plans", false},
+		{"https://github.com/zaiwuli/loom-plans.git", "zaiwuli/loom-plans", false},
+		{"https://github.com/zaiwuli/loom-plans/", "zaiwuli/loom-plans", false},
+		{"", "", false},
+		{"https://gitlab.com/zaiwuli/loom-plans", "", true},
+		{"zaiwuli/loom-plans/extra", "", true},
+		{"not-a-repo", "", true},
+	}
+	for _, tc := range cases {
+		got, err := normalizeGitHubRepo(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("normalizeGitHubRepo(%q) err=%v wantErr=%v", tc.in, err, tc.wantErr)
+		}
+		if got != tc.want {
+			t.Fatalf("normalizeGitHubRepo(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

@@ -117,7 +117,7 @@ function syncFromRules() {
   const r = props.rules
   if (!r) return
   yearForm.value = {
-    delete_before_year: r.delete_before_year || 2020,
+    delete_before_year: r.delete_before_year ?? 2020,
     overridesText: (r.folder_year_overrides || []).map((x) => `${x.keyword || x.folder}=${x.year}`).join('\n')
   }
   junkForm.value = {
@@ -192,7 +192,8 @@ watch(() => props.rules, () => syncFromRules(), { deep: true })
 function saveYearRules() {
   if (!props.rules) return
   const next = JSON.parse(JSON.stringify(props.rules))
-  next.delete_before_year = Number(yearForm.value.delete_before_year) || 2020
+  const parsedYear = Number(yearForm.value.delete_before_year)
+  next.delete_before_year = Number.isFinite(parsedYear) && parsedYear >= 0 ? parsedYear : 2020
   next.folder_year_overrides = yearForm.value.overridesText
     .split('\n')
     .map((l) => l.trim())
@@ -365,13 +366,18 @@ async function createToken() {
   finally { saving.value = false }
 }
 
+const deletingTokenId = ref('')
 async function deleteToken(id) {
+  if (!id || deletingTokenId.value) return
+  if (!window.confirm('确认吊销该外部 API 访问令牌？吊销后使用该令牌的脚本将无法访问。')) return
+  deletingTokenId.value = id
   try {
     await api(`/api/v1/settings/tokens/${id}`, { method: 'DELETE' })
     tokens.value = tokens.value.filter((t) => t.id !== id)
     emit('saved')
     emit('toast', '令牌已吊销')
   } catch (e) { emit('toast', e.message) }
+  finally { deletingTokenId.value = '' }
 }
 
 function formatTimeShort(ts) {
@@ -471,8 +477,8 @@ defineExpose({ save, saving })
   <div v-if="pluginId === 'year_rules'" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
     <div class="lg:col-span-4 space-y-1.5">
       <label class="block text-sm font-semibold text-ink-secondary">旧资源年份阈值</label>
-      <input v-model.number="yearForm.delete_before_year" type="number" min="1990" max="2035" class="w-full sm:w-48 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
-      <p class="text-xs text-ink-muted">早于该年份的资源在整理工作台归入待删除/旧资源桶</p>
+      <input v-model.number="yearForm.delete_before_year" type="number" min="0" max="2035" class="w-full sm:w-48 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
+      <p class="text-xs text-ink-muted">早于该年份的资源归入待删除/旧资源桶；填 0 可关闭旧年份隔离</p>
     </div>
     <div class="lg:col-span-8">
       <label class="block text-sm font-semibold text-ink-secondary mb-1.5">指定目录强制年份映射（每行一条，格式：目录名=年份，如 2024合集=2024）</label>
@@ -899,7 +905,7 @@ defineExpose({ save, saving })
             <div class="text-sm font-semibold">{{ t.name }}</div>
             <div class="text-xs font-mono text-ink-muted">{{ t.prefix }}</div>
           </div>
-          <button class="text-xs text-rose-500 font-semibold" @click="deleteToken(t.id)">吊销</button>
+          <button type="button" :disabled="deletingTokenId === t.id" class="text-xs text-rose-500 font-semibold disabled:opacity-50" @click="deleteToken(t.id)">{{ deletingTokenId === t.id ? '吊销中...' : '吊销' }}</button>
         </div>
       </div>
     </div>
