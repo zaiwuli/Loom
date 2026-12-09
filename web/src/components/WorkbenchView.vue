@@ -85,6 +85,8 @@ const lastCompletionReceipt = ref(null) // { succeeded, failed, undoRunId, targe
 const planSummary = ref('')
 const pendingRulePatch = ref(null)
 const applyingRulePatch = ref(false)
+const resolvingIndex = ref(false)
+const lastIndexMeta = ref(null)
 const truncateWarn = ref('')
 const errors = ref([])
 const failedIds = ref([])
@@ -133,7 +135,12 @@ watch(
   { immediate: true }
 )
 
-const selectedCount = computed(() => items.value.filter((x) => x.selected && x.fid && !x.locked).length)
+function isActionableItem(x) {
+  return Boolean(x && !x.locked && (x.fid || x.deferred_fid))
+}
+
+const deferredFidCount = computed(() => items.value.filter((x) => !x.fid && x.deferred_fid).length)
+const selectedCount = computed(() => items.value.filter((x) => x.selected && isActionableItem(x)).length)
 const collisionCount = computed(() => activePreviewRef.value?.collisionCount || 0)
 const outputDisplayLabel = computed(() =>
   displayCIDName(outputCid.value || props.rules?.default_output_root_cid, outputName.value, '原文件夹内分类')
@@ -143,7 +150,7 @@ const sourceDisplayLabel = computed(() =>
 )
 
 const selectedTrashItems = computed(() =>
-  items.value.filter((x) => x.selected && x.fid && !x.locked && x.action_type === 'trash')
+  items.value.filter((x) => x.selected && isActionableItem(x) && x.action_type === 'trash')
 )
 
 const execStats = computed(() => {
@@ -154,7 +161,7 @@ const execStats = computed(() => {
   let reviewCount = 0
   const dirs = new Set()
   for (const it of items.value) {
-    if (!it.selected || !it.fid || it.locked) continue
+    if (!it.selected || !isActionableItem(it)) continue
     if (it.review_required) reviewCount++
     if (it.action_type === 'trash') {
       trashCount++
@@ -291,7 +298,7 @@ async function recompute(preserveManual = true) {
 
 function setAllSelected(flag) {
   for (const it of items.value) {
-    if (flag && (!it.fid || it.locked)) continue
+    if (flag && !isActionableItem(it)) continue
     it.selected = flag
   }
 }
@@ -381,6 +388,7 @@ function applyImportedPlan(res, label) {
   }
   planSummary.value = res.summary || ''
   pendingRulePatch.value = res.rule_patch || null
+  lastIndexMeta.value = res.index_cached ? { method: 'cache', from_cache: true, api_calls: 0 } : null
   truncateWarn.value = res.truncated ? res.truncate_reason || '方案内容因安全上限被截断' : ''
   errors.value = []
   failedIds.value = []
@@ -391,10 +399,118 @@ function applyImportedPlan(res, label) {
   lastCompletionReceipt.value = null
   externalPlanModalOpen.value = false
   const unmatched = res.unmatched_count || 0
+  const deferred = res.deferred_fid_count || 0
   if (items.value.length === 0 && pendingRulePatch.value) {
     emit('toast', `${label}（发现新的自动分类建议，可点击上方按钮合并）`)
+  } else if (deferred > 0) {
+    emit('toast', `${label}（共 ${items.value.length} 项，已秒开预览，执行时自动批量同步 115 ID）`)
+  } else if (res.index_cached) {
+    emit('toast', `${label}（共 ${items.value.length} 项，已命中本地 115 索引缓存）`)
   } else {
     emit('toast', unmatched > 0 ? `${label}（共 ${items.value.length} 项，${unmatched} 项未找到已跳过）` : `${label}（共 ${items.value.length} 项）`)
+  }
+}
+
+function normalizeLookupPath(p) {
+  return String(p || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+}
+
+async function resolveDeferredItems(priorityItems = [], forceRefresh = false) {
+  const pendingPaths = []
+  const seen = new Set()
+  for (const it of items.value) {
+    if (!it.fid && (it.deferred_fid || forceRefresh) && it.original_path) {
+      const n = normalizeLookupPath(it.original_path)
+      if (n && !seen.has(n)) {
+        seen.add(n)
+        pendingPaths.push(n)
+      }
+    }
+  }
+  const priorityPaths = []
+  const prioSeen = new Set()
+  for (const it of priorityItems || []) {
+    if (!it.fid && it.original_path) {
+      const n = normalizeLookupPath(it.original_path)
+      if (n && !prioSeen.has(n)) {
+        prioSeen.add(n)
+        priorityPaths.push(n)
+      }
+    }
+  }
+  if (!pendingPaths.length && !priorityPaths.length) {
+    return { matched: 0, method: 'cache', apiCalls: 0, fromCache: true }
+  }
+  resolvingIndex.value = true
+  try {
+    const srcRoot = scanCid.value || props.p115RootCid || '0'
+    const res = await api('/api/v1/plans/resolve-items', {
+      method: 'POST',
+      body: {
+        source_cid: srcRoot,
+        paths: pendingPaths,
+        priority_paths: priorityPaths,
+        force_refresh: forceRefresh
+      },
+      timeoutMs: 180000
+    })
+    const resolvedMap = res.resolved || {}
+    const checkedSet = new Set((res.checked_paths || []).map(normalizeLookupPath))
+    const isComplete = !!res.complete
+    const applyResolved = (list) => {
+      for (const it of list) {
+        if (it.fid || !it.original_path) continue
+        const n = normalizeLookupPath(it.original_path)
+        const hit = resolvedMap[n]
+        if (hit && hit.fid) {
+          it.fid = hit.fid
+          it.cid = hit.fid
+          if (hit.source_cid) it.source_cid = hit.source_cid
+          if (hit.size > 0) it.size = hit.size
+          it.deferred_fid = false
+        } else if (isComplete || checkedSet.has(n)) {
+          it.deferred_fid = false
+          if (it.selected) {
+            it.selected = false
+            it.reason = '在当前 115 源目录中未找到此文件（请确认源目录是否选对，已自动跳过）'
+          }
+        }
+      }
+    }
+    applyResolved(items.value)
+    applyResolved(originalSnapshot.value)
+    lastIndexMeta.value = {
+      method: res.method || '',
+      from_cache: !!res.from_cache,
+      api_calls: res.api_calls || 0,
+      complete: isComplete
+    }
+    if (res.truncated && res.truncate_reason) {
+      truncateWarn.value = res.truncate_reason
+    }
+    return {
+      matched: res.matched_count || 0,
+      method: res.method || '',
+      apiCalls: res.api_calls || 0,
+      fromCache: !!res.from_cache
+    }
+  } finally {
+    resolvingIndex.value = false
+  }
+}
+
+async function syncDeferredIndexManual() {
+  if (resolvingIndex.value || executing.value) return
+  try {
+    const info = await resolveDeferredItems([], false)
+    const modeText = info.fromCache
+      ? '命中本地缓存'
+      : info.method === 'search_recursive'
+        ? `批量跨层 ${info.apiCalls} 次请求`
+        : `按批降级 ${info.apiCalls} 次请求`
+    emit('toast', `115 索引同步完成（${modeText}，已匹配 ${info.matched} 项）`)
+  } catch (e) {
+    emit('toast', e.message)
   }
 }
 
@@ -742,19 +858,44 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
     return
   }
   const failedFilter = new Set(failedIds.value)
-  const chosen = items.value.filter((x) => x.selected && x.fid && !x.locked && (!retryFailedOnly || failedFilter.has(x.fid)))
-  if (!chosen.length || executing.value) return
+  const initialChosen = items.value.filter(
+    (x) => x.selected && isActionableItem(x) && (!retryFailedOnly || (x.fid && failedFilter.has(x.fid)))
+  )
+  if (!initialChosen.length || executing.value || resolvingIndex.value) return
   executing.value = true
   errors.value = []
   riskHaltedRemaining.value = 0
   lastCompletionReceipt.value = null
-  execProgress.value = { done: 0, total: runCanary ? Math.min(chosen.length, canaryLimit.value) : chosen.length }
+  execProgress.value = { done: 0, total: runCanary ? Math.min(initialChosen.length, canaryLimit.value) : initialChosen.length }
 
   const srcRoot = scanCid.value || props.p115RootCid || '0'
   const reuseCanaryRun = !retryFailedOnly && !runCanary && canaryPausedCount.value > 0 && lastUndoRunId.value
   const runId = reuseCanaryRun ? lastUndoRunId.value : `run_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   try {
+    if (initialChosen.some((x) => !x.fid && x.deferred_fid)) {
+      const priorityBatch = runCanary ? initialChosen.slice(0, canaryLimit.value) : initialChosen.slice(0, 50)
+      const info = await resolveDeferredItems(priorityBatch, false)
+      if (!info.fromCache) {
+        const modeText = info.method === 'search_recursive' ? `批量索引 ${info.apiCalls} 次请求` : `按批索引 ${info.apiCalls} 次请求`
+        emit('toast', `已完成 115 ID 同步（${modeText}，匹配 ${info.matched} 项），开始执行整理...`)
+      }
+    }
+
+    const chosen = items.value.filter(
+      (x) => x.selected && isActionableItem(x) && (!retryFailedOnly || (x.fid && failedFilter.has(x.fid)))
+    )
+    if (!chosen.length) {
+      emit('toast', '所选文件在 115 源目录中未找到，已自动跳过')
+      return
+    }
+    execProgress.value = { done: 0, total: runCanary ? Math.min(chosen.length, canaryLimit.value) : chosen.length }
+
     if (runCanary && chosen.length > canaryLimit.value) {
+      const canaryReady = chosen.filter((x) => x.fid)
+      if (!canaryReady.length) {
+        emit('toast', '试跑批次文件未找到 115 ID，已跳过')
+        return
+      }
       const res = await api('/api/v1/workbench/execute', {
         method: 'POST',
         body: {
@@ -764,7 +905,7 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
           canary: true,
           canary_limit: canaryLimit.value,
           confirm_trash: confirmTrash.value,
-          items: chosen
+          items: canaryReady
         },
         timeoutMs: 120000
       })
@@ -779,12 +920,12 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
       if (res.risk_halted) {
         canaryPausedCount.value = 0
         canaryHadFailed.value = false
-        riskHaltedRemaining.value = items.value.filter((x) => x.selected && x.fid && !x.locked).length
+        riskHaltedRemaining.value = items.value.filter((x) => x.selected && isActionableItem(x)).length
         errors.value = [...errors.value, '115 接口触发防风控保护，已自动暂停试跑，建议等待 1~2 分钟后点「继续整理」']
         emit('toast', '115 接口触发防风控保护，已暂停剩余批次')
         return
       }
-      canaryPausedCount.value = items.value.filter((x) => x.selected && x.fid && !x.locked).length
+      canaryPausedCount.value = items.value.filter((x) => x.selected && isActionableItem(x)).length
       canaryHadFailed.value = (res.failed || 0) > 0
       emit('toast', `已先整理 ${res.succeeded || 0} 个文件，核对满意后可继续整理剩下的 ${canaryPausedCount.value} 个`)
       return
@@ -797,7 +938,15 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
     const allFailedIds = []
     let halted = false
     for (let i = 0; i < chosen.length; i += chunkSize) {
-      const chunk = chosen.slice(i, i + chunkSize)
+      const rawChunk = chosen.slice(i, i + chunkSize)
+      if (rawChunk.some((x) => !x.fid && x.deferred_fid)) {
+        await resolveDeferredItems(rawChunk, false)
+      }
+      const chunk = rawChunk.filter((x) => x.selected && x.fid)
+      if (!chunk.length) {
+        execProgress.value = { done: Math.min(i + rawChunk.length, chosen.length), total: chosen.length }
+        continue
+      }
       const res = await api('/api/v1/workbench/execute', {
         method: 'POST',
         body: {
@@ -820,10 +969,10 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
       if (res.failed_ids?.length) allFailedIds.push(...res.failed_ids)
       if (res.rollback_plan) rollbackPlan.value = res.rollback_plan
       if (res.undo_run_id) lastUndoRunId.value = res.undo_run_id
-      execProgress.value = { done: Math.min(i + chunk.length, chosen.length), total: chosen.length }
+      execProgress.value = { done: Math.min(i + rawChunk.length, chosen.length), total: chosen.length }
       if (res.risk_halted) {
         halted = true
-        riskHaltedRemaining.value = items.value.filter((x) => x.selected && x.fid && !x.locked).length
+        riskHaltedRemaining.value = items.value.filter((x) => x.selected && isActionableItem(x)).length
         allErrors.push('115 接口触发防风控保护，已自动暂停剩余批次，建议等待 1~2 分钟后点「继续整理」')
         break
       }
@@ -858,7 +1007,7 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
     }
   } catch (e) {
     errors.value = [...errors.value, e.message]
-    riskHaltedRemaining.value = items.value.filter((x) => x.selected && x.fid && !x.locked).length
+    riskHaltedRemaining.value = items.value.filter((x) => x.selected && isActionableItem(x)).length
     emit('toast', e.message)
   } finally {
     executing.value = false
@@ -1338,6 +1487,23 @@ defineExpose({ scan, openAiTools, setOutputRoot, loadSnapshotIfEmpty })
 
     <div v-else-if="planSummary" class="rounded-xl bg-accent/10 border border-accent/25 px-3.5 py-2 text-xs text-accent">
       <strong>方案说明：</strong>{{ planSummary }}
+    </div>
+
+    <div
+      v-if="deferredFidCount > 0"
+      class="rounded-xl bg-sky-500/8 border border-sky-500/25 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap text-xs"
+    >
+      <div class="text-sky-800 dark:text-sky-200 leading-relaxed">
+        ⚡ 已秒开预览（<strong>{{ deferredFidCount }}</strong> 项尚未向 115 查 ID，零风控消耗）· 可先审阅或合并分类规则，点击试跑/开始整理时会自动批量同步并缓存
+      </div>
+      <button
+        type="button"
+        :disabled="resolvingIndex || executing"
+        class="h-7 px-3 rounded-md bg-sky-600 hover:bg-sky-700 text-white font-semibold shrink-0 disabled:opacity-50"
+        @click="syncDeferredIndexManual"
+      >
+        {{ resolvingIndex ? '批量同步中...' : '批量同步 115 ID' }}
+      </button>
     </div>
 
     <!-- Completion Receipt Card (replaces blank jump after finishing) -->

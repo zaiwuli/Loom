@@ -139,7 +139,7 @@ const collisionKeys = computed(() => {
   return bad
 })
 
-const unmatchedCount = computed(() => props.items.filter((it) => !it.fid).length)
+const unmatchedCount = computed(() => props.items.filter((it) => !it.fid && !it.deferred_fid).length)
 const manualCount = computed(() => props.items.filter((it) => it._manual).length)
 const reviewCount = computed(() => props.items.filter((it) => it.review_required).length)
 const trashCount = computed(() => props.items.filter((it) => it.action_type === 'trash').length)
@@ -164,7 +164,7 @@ const filteredEntries = computed(() => {
   props.items.forEach((it, idx) => {
     const key = itemKey(it, idx)
     if (f === 'conflict' && !collisionKeys.value.has(key)) return
-    if (f === 'unmatched' && it.fid) return
+    if (f === 'unmatched' && (it.fid || it.deferred_fid)) return
     if (f === 'manual' && !it._manual) return
     if (f === 'review' && !it.review_required) return
     if (f === 'trash' && it.action_type !== 'trash') return
@@ -425,7 +425,9 @@ function cancelRename() {
   editingDraft.value = ''
 }
 
-const selectableFiltered = computed(() => filteredEntries.value.filter((e) => e.item.fid && !e.item.locked))
+const selectableFiltered = computed(() =>
+  filteredEntries.value.filter((e) => (e.item.fid || e.item.deferred_fid) && !e.item.locked)
+)
 const allFilteredSelected = computed(() => selectableFiltered.value.length > 0 && selectableFiltered.value.every((e) => e.item.selected))
 const selectedItems = computed(() => selectableFiltered.value.filter((e) => e.item.selected).map((e) => e.item))
 
@@ -962,7 +964,7 @@ function confirmReset() {
               <input
                 type="checkbox"
                 v-model="e.item.selected"
-                :disabled="!e.item.fid || e.item.locked"
+                :disabled="(!e.item.fid && !e.item.deferred_fid) || e.item.locked"
                 class="w-3.5 h-3.5 shrink-0 disabled:opacity-40"
               />
               <PluginIcon :icon="fileIconName(e.item)" class="w-4 h-4 shrink-0" :class="fileIconColor(e.item)" />
@@ -1053,7 +1055,11 @@ function confirmReset() {
             <div v-if="isFlatFilter && targetDirOf(e.item)" class="pl-11 pt-0.5 text-xs text-ink-muted truncate">
               目标目录: {{ targetDirOf(e.item) }}
             </div>
-            <div v-if="e.item.reason" class="pl-11 pt-0.5 text-xs" :class="!e.item.fid ? 'text-red-600 dark:text-red-400' : 'text-amber-700 dark:text-amber-300'">
+            <div
+              v-if="e.item.reason"
+              class="pl-11 pt-0.5 text-xs"
+              :class="!e.item.fid && !e.item.deferred_fid ? 'text-red-600 dark:text-red-400' : 'text-amber-700 dark:text-amber-300'"
+            >
               {{ e.item.reason }}
             </div>
           </div>
@@ -1114,7 +1120,7 @@ function confirmReset() {
             <input
               type="checkbox"
               v-model="e.item.selected"
-              :disabled="!e.item.fid || e.item.locked"
+              :disabled="(!e.item.fid && !e.item.deferred_fid) || e.item.locked"
               class="absolute top-2 left-2 w-3.5 h-3.5 transition-opacity"
               :class="e.item.selected ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'"
             />
@@ -1172,7 +1178,8 @@ function confirmReset() {
               >
                 解压
               </button>
-              <span v-if="!e.item.fid" class="text-[11px] text-red-600 dark:text-red-400 font-medium">未匹配</span>
+              <span v-if="!e.item.fid && e.item.deferred_fid" class="text-[11px] text-sky-600 dark:text-sky-400 font-medium">待同步 ID</span>
+              <span v-else-if="!e.item.fid" class="text-[11px] text-red-600 dark:text-red-400 font-medium">未匹配</span>
             </div>
           </div>
           <div v-if="!dstViewData.folders.length && !dstViewData.files.length" class="col-span-full py-12 text-center text-xs text-ink-muted">

@@ -563,7 +563,7 @@ func resolvePlanPathsOn115(
 	return pathToFID, pathToSize, pathToParent, truncated, truncReason, nil
 }
 
-func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDocument, chosenRootCID string) ([]WorkbenchPlanItem, string, bool, string, int, error) {
+func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDocument, chosenRootCID string) ([]WorkbenchPlanItem, string, bool, string, int, int, bool, error) {
 	// Prefer the plan's own RootCID so pulling a plan exported from another folder matches the right 115 tree.
 	rootCID := strings.TrimSpace(doc.RootCID)
 	if rootCID == "" {
@@ -584,76 +584,46 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 		previewLimit = previewCap
 	}
 
-	// Bind exact relPath -> FID/parentCID (targeted lookup for cloud-exported/txt plans)
-	// and FID -> real parentCID (when items already carry FIDs without ParentCID).
-	pathToFID := make(map[string]string)
-	pathToSize := make(map[string]int64)
-	pathToParent := make(map[string]string)
-	fidToParent := make(map[string]string)
-	truncated := false
-	truncReason := ""
+	// Instant preview: NEVER block git-pull/import on 115 network traversal.
+	// Bind immediately from L0 local SQLite path index cache when available; otherwise mark
+	// items with DeferredFID=true so users get an instant preview and resolve FIDs in bulk
+	// (~15 requests via /files/search + FilesRecursive) on sync or execute.
+	pathToEntry := make(map[string]planPathEntry)
+	indexCached := false
+	cacheComplete := false
 	var lookupPaths []string
-	needParentWalk := false
 	for _, it := range doc.Items[:previewLimit] {
 		if strings.TrimSpace(it.FID) == "" {
-			if p := strings.Trim(strings.ReplaceAll(strings.TrimSpace(it.OriginalPath), "\\", "/"), "/"); p != "" {
+			if p := normalizePlanLookupPath(it.OriginalPath); p != "" {
 				lookupPaths = append(lookupPaths, p)
 			}
-		} else if strings.TrimSpace(it.ParentCID) == "" {
-			needParentWalk = true
 		}
 	}
-	s.mu.RLock()
-	client := s.client
-	s.mu.RUnlock()
-	if client != nil {
-		if len(lookupPaths) > 0 {
-			p2f, p2s, p2p, tr, trReason, resolveErr := resolvePlanPathsOn115(
-				ctx,
-				func(c context.Context, dirCID string) ([]p115.CloudFile, error) {
-					return s.listAll115DirItems(c, client, dirCID)
-				},
-				rootCID,
-				lookupPaths,
-			)
-			if resolveErr != nil && len(p2f) == 0 {
-				return nil, rootCID, truncated, truncReason, 0, fmt.Errorf("遍历 115 源目录（CID %s）失败，无法匹配方案文件：%w", rootCID, resolveErr)
-			}
-			pathToFID = p2f
-			pathToSize = p2s
-			pathToParent = p2p
-			if tr {
-				truncated = true
-				truncReason = trReason
-			}
-		}
-		if needParentWalk {
-			_, _, f2p, tr, trReason, _ := s.walk115Tree(ctx, client, rootCID, 4)
-			fidToParent = f2p
-			if tr && !truncated {
-				truncated = true
-				truncReason = trReason
-			}
+	if len(lookupPaths) > 0 {
+		if cachedIdx, ok := s.loadPlanPathIndex(ctx, rootCID); ok {
+			indexCached = true
+			cacheComplete = cachedIdx.Complete
+			matched, _, _ := matchPathsFromIndex(cachedIdx, lookupPaths)
+			pathToEntry = matched
 		}
 	}
 
+	truncated := false
+	truncReason := ""
 	unmatched := 0
+	deferred := 0
 	out := make([]WorkbenchPlanItem, 0, previewLimit)
 	for _, it := range doc.Items {
 		if len(out) >= previewCap {
 			truncated = true
-			if truncReason == "" {
-				truncReason = fmt.Sprintf("方案包含 %d 项，已按单次 %d 项安全上限截断预览", len(doc.Items), previewCap)
-			} else {
-				truncReason = fmt.Sprintf("方案包含 %d 项，已按单次 %d 项安全上限截断预览；%s", len(doc.Items), previewCap, truncReason)
-			}
+			truncReason = fmt.Sprintf("方案包含 %d 项，已按单次 %d 项安全上限截断预览", len(doc.Items), previewCap)
 			break
 		}
 		targetDir, err := plan.SanitizeRelPath(it.TargetDir)
 		if err != nil {
-			return nil, rootCID, truncated, truncReason, unmatched, err
+			return nil, rootCID, truncated, truncReason, unmatched, deferred, indexCached, err
 		}
-		origPath := strings.Trim(strings.ReplaceAll(strings.TrimSpace(it.OriginalPath), "\\", "/"), "/")
+		origPath := normalizePlanLookupPath(it.OriginalPath)
 		origName := path.Base(origPath)
 		if origName == "." || origName == "/" {
 			origName = origPath
@@ -664,7 +634,7 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 		}
 		targetName = archive.SafeTruncateFilename(targetName, archive.DefaultMaxFilenameBytes)
 		if err := plan.ValidateBasename(targetName); err != nil {
-			return nil, rootCID, truncated, truncReason, unmatched, err
+			return nil, rootCID, truncated, truncReason, unmatched, deferred, indexCached, err
 		}
 
 		fid := strings.TrimSpace(it.FID)
@@ -672,15 +642,15 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 		if srcCID == "" {
 			srcCID = rootCID
 		}
+		var fileSize int64
 		if fid == "" {
-			if matched, ok := pathToFID[origPath]; ok && matched != "" {
-				fid = matched
-				if p, hasP := pathToParent[origPath]; hasP && p != "" {
-					srcCID = p
+			if matched, ok := pathToEntry[origPath]; ok && matched.FID != "" {
+				fid = matched.FID
+				fileSize = matched.Size
+				if matched.ParentCID != "" {
+					srcCID = matched.ParentCID
 				}
 			}
-		} else if p, hasP := fidToParent[fid]; hasP && p != "" {
-			srcCID = p
 		}
 
 		kind := archive.BundleSingleVideo
@@ -689,10 +659,19 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 		}
 		selected := it.Action != "skip"
 		reason := it.Reason
+		deferredFID := false
 		if fid == "" {
-			unmatched++
-			if selected {
-				reason = "在当前 115 源目录中未找到此文件（请确认源目录是否选对，已自动跳过）"
+			if cacheComplete {
+				unmatched++
+				if selected {
+					reason = "在当前 115 源目录中未找到此文件（请确认源目录是否选对，已自动跳过）"
+					selected = false
+				}
+			} else if origPath != "" {
+				deferredFID = true
+				deferred++
+			} else {
+				unmatched++
 				selected = false
 			}
 		}
@@ -712,17 +691,18 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 			OriginalPath: origPath,
 			OriginalName: origName,
 			ProposedName: targetName,
-			Size:         pathToSize[origPath],
+			Size:         fileSize,
 			BundleKind:   kind,
 			Atomic:       it.IsDir,
 			ActionType:   actType,
 			Category:     "AI 方案",
 			TargetSubdir: targetDir,
 			Reason:       reason,
+			DeferredFID:  deferredFID,
 			Selected:     selected,
 		})
 	}
-	return out, rootCID, truncated, truncReason, unmatched, nil
+	return out, rootCID, truncated, truncReason, unmatched, deferred, indexCached, nil
 }
 
 func (s *Server) handleImportPlan(w http.ResponseWriter, r *http.Request) {
@@ -744,24 +724,28 @@ func (s *Server) handleImportPlan(w http.ResponseWriter, r *http.Request) {
 	var truncated bool
 	var truncReason string
 	var unmatched int
+	var deferred int
+	var indexCached bool
 	if len(doc.Items) > 0 || doc.RulePatch == nil || doc.RulePatch.IsEmpty() {
 		var err error
-		items, rootCID, truncated, truncReason, unmatched, err = s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
+		items, rootCID, truncated, truncReason, unmatched, deferred, indexCached, err = s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 	}
-	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导入执行方案（共 %d 项，未匹配 %d 项，含规则补丁=%v，根目录 CID %s）", len(items), unmatched, doc.RulePatch != nil && !doc.RulePatch.IsEmpty(), rootCID))
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导入执行方案（共 %d 项，待同步 ID %d 项，未匹配 %d 项，含规则补丁=%v，根目录 CID %s）", len(items), deferred, unmatched, doc.RulePatch != nil && !doc.RulePatch.IsEmpty(), rootCID))
 	s.bus.Publish(events.Event{Type: "plan_imported", Topic: "workbench", Message: fmt.Sprintf("已导入 %d 项整理方案", len(items))})
 	resp := map[string]any{
-		"ok":              true,
-		"source_cid":      rootCID,
-		"summary":         doc.Summary,
-		"truncated":       truncated,
-		"truncate_reason": truncReason,
-		"unmatched_count": unmatched,
-		"items":           items,
+		"ok":                 true,
+		"source_cid":         rootCID,
+		"summary":            doc.Summary,
+		"truncated":          truncated,
+		"truncate_reason":    truncReason,
+		"unmatched_count":    unmatched,
+		"deferred_fid_count": deferred,
+		"index_cached":       indexCached,
+		"items":              items,
 	}
 	if doc.RulePatch != nil && !doc.RulePatch.IsEmpty() {
 		resp["rule_patch"] = doc.RulePatch
@@ -1001,23 +985,27 @@ func (s *Server) handleGitPlanPull(w http.ResponseWriter, r *http.Request) {
 	var truncated bool
 	var truncReason string
 	var unmatched int
+	var deferred int
+	var indexCached bool
 	if len(doc.Items) > 0 || doc.RulePatch == nil || doc.RulePatch.IsEmpty() {
 		var err error
-		items, rootCID, truncated, truncReason, unmatched, err = s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
+		items, rootCID, truncated, truncReason, unmatched, deferred, indexCached, err = s.convertPlanDocToWorkbench(r.Context(), doc, req.RootCID)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 	}
-	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已从 Git 拉取方案 %s（共 %d 项，未匹配 %d 项，含规则补丁=%v）", relPath, len(items), unmatched, doc.RulePatch != nil && !doc.RulePatch.IsEmpty()))
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已从 Git 拉取方案 %s（共 %d 项，待同步 ID %d 项，未匹配 %d 项，含规则补丁=%v）", relPath, len(items), deferred, unmatched, doc.RulePatch != nil && !doc.RulePatch.IsEmpty()))
 	resp := map[string]any{
-		"ok":              true,
-		"source_cid":      rootCID,
-		"summary":         doc.Summary,
-		"truncated":       truncated,
-		"truncate_reason": truncReason,
-		"unmatched_count": unmatched,
-		"items":           items,
+		"ok":                 true,
+		"source_cid":         rootCID,
+		"summary":            doc.Summary,
+		"truncated":          truncated,
+		"truncate_reason":    truncReason,
+		"unmatched_count":    unmatched,
+		"deferred_fid_count": deferred,
+		"index_cached":       indexCached,
+		"items":              items,
 	}
 	if doc.RulePatch != nil && !doc.RulePatch.IsEmpty() {
 		resp["rule_patch"] = doc.RulePatch

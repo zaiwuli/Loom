@@ -56,6 +56,7 @@ type WorkbenchPlanItem struct {
 	Reason         string             `json:"reason"`
 	ReviewRequired bool               `json:"review_required,omitempty"`
 	Locked         bool               `json:"locked,omitempty"`
+	DeferredFID    bool               `json:"deferred_fid,omitempty"`
 	ExtractRoute   extract.RouteKind  `json:"extract_route,omitempty"`
 	Selected       bool               `json:"selected"`
 }
@@ -744,6 +745,37 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 	if outputRoot == "" {
 		outputRoot = strings.TrimSpace(rulesCfg.DefaultOutputRootCID)
 	}
+
+	// Backend fallback: if any selected item arrives with deferred/empty FID, resolve via batch index cache first.
+	var missingPaths []string
+	for _, it := range req.Items {
+		if it.Selected && strings.TrimSpace(it.FID) == "" && strings.TrimSpace(it.OriginalPath) != "" {
+			missingPaths = append(missingPaths, it.OriginalPath)
+		}
+	}
+	if len(missingPaths) > 0 {
+		resolveRes, rerr := s.resolvePlanItemsBatch(ctx, req.SourceCID, missingPaths, missingPaths, false)
+		if rerr != nil {
+			return nil, http.StatusBadGateway, fmt.Errorf("自动批量同步 115 文件 ID 失败：%w", rerr)
+		}
+		for i := range req.Items {
+			if req.Items[i].Selected && strings.TrimSpace(req.Items[i].FID) == "" {
+				norm := normalizePlanLookupPath(req.Items[i].OriginalPath)
+				if hit, ok := resolveRes.Resolved[norm]; ok && hit.FID != "" {
+					req.Items[i].FID = hit.FID
+					req.Items[i].CID = hit.FID
+					if hit.ParentCID != "" {
+						req.Items[i].SourceCID = hit.ParentCID
+					}
+					if hit.Size > 0 {
+						req.Items[i].Size = hit.Size
+					}
+					req.Items[i].DeferredFID = false
+				}
+			}
+		}
+	}
+
 	selected := make([]WorkbenchPlanItem, 0, len(req.Items))
 	destSeen := make(map[string]string, len(req.Items))
 	for _, it := range req.Items {
@@ -1187,6 +1219,15 @@ moveLoop:
 				}
 			}
 		}
+	}
+
+	// Invalidate moved/deleted FIDs from the local plan path index cache so subsequent pulls stay fresh.
+	if len(doneIDs) > 0 {
+		movedSet := make(map[string]bool, len(doneIDs))
+		for _, id := range doneIDs {
+			movedSet[id] = true
+		}
+		s.invalidatePlanPathIndexPaths(ctx, req.SourceCID, movedSet)
 	}
 
 	// Phase 4: Risk-control-safe bottom-up empty folder cleanup (moved/trashed sub-folders & old date shells).

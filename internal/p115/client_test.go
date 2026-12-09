@@ -408,3 +408,44 @@ func TestExportDirStartStatusAndDownload(t *testing.T) {
 		t.Fatalf("DownloadFileBytes failed: raw=%q err=%v", string(raw), err)
 	}
 }
+
+func TestSearchFolders(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/files/search" {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if q.Get("cid") != "3576444501838792228" || q.Get("fc") != "1" {
+			t.Errorf("unexpected search query: %s", r.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(`{
+			"state": true,
+			"count": 2,
+			"data": [
+				{"cid": "dir_1", "pid": "3576444501838792228", "n": "离线下载"},
+				{"cid": "dir_2", "pid": "dir_1", "n": "2026年"},
+				{"fid": "file_should_skip", "cid": "dir_2", "n": "skip.mp4"}
+			]
+		}`))
+	}))
+	defer ts.Close()
+
+	c, err := NewClient("UID=12345_A1_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.webAPIBase = ts.URL
+	c.minInterval = 0
+
+	page, err := c.SearchFolders(t.Context(), "3576444501838792228", 0, 10000)
+	if err != nil {
+		t.Fatalf("SearchFolders failed: %v", err)
+	}
+	if len(page.Folders) != 2 || page.TotalCount != 2 {
+		t.Fatalf("unexpected search folders: %+v", page)
+	}
+	if page.Folders[0].CID != "dir_1" || page.Folders[0].ParentCID != "3576444501838792228" || page.Folders[1].CID != "dir_2" || page.Folders[1].ParentCID != "dir_1" {
+		t.Fatalf("unexpected folder links: %+v", page.Folders)
+	}
+}

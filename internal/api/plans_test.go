@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -143,20 +144,48 @@ func TestGitPlanProxyFallbackAndOverride(t *testing.T) {
 }
 
 func TestConvertPlanPrefersDocRootCID(t *testing.T) {
-	s := &Server{}
+	st, err := storage.Open(filepath.Join(t.TempDir(), "loom.db"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer st.Close()
+	s := &Server{store: st}
+
 	doc := plan.PlanDocument{
 		Version: 1,
 		RootCID: "3578717068381390032",
 		Items: []plan.PlanItem{
 			{FID: "f1", OriginalPath: "demo.mp4", TargetDir: "国产", TargetName: "demo.mp4", Action: "move"},
+			{FID: "", OriginalPath: "123/离线下载/clip.mp4", TargetDir: "国产", TargetName: "clip.mp4", Action: "move"},
 		},
 	}
-	_, rootCID, _, _, _, err := s.convertPlanDocToWorkbench(t.Context(), doc, "3578717223914571707")
+	items, rootCID, _, _, unmatched, deferred, cached, err := s.convertPlanDocToWorkbench(t.Context(), doc, "3578717223914571707")
 	if err != nil {
 		t.Fatalf("convertPlanDocToWorkbench: %v", err)
 	}
 	if rootCID != "3578717068381390032" {
 		t.Fatalf("expected doc.RootCID to win over workbench default scanCid, got %q", rootCID)
+	}
+	if cached || unmatched != 0 || deferred != 1 || !items[1].DeferredFID || !items[1].Selected {
+		t.Fatalf("expected instant preview deferred FID without cache, got unmatched=%d deferred=%d cached=%v item=%+v", unmatched, deferred, cached, items[1])
+	}
+
+	// Populate local L0 SQLite path index cache and verify instant cache-backed FID binding (0 115 requests).
+	s.savePlanPathIndex(t.Context(), &planPathIndex{
+		RootCID:      rootCID,
+		Method:       "search_recursive",
+		Complete:     true,
+		RootChildren: map[string]bool{"离线下载": true},
+		Entries: map[string]planPathEntry{
+			"离线下载/clip.mp4": {FID: "fid_clip_99", ParentCID: "cid_off", Size: 4096},
+		},
+	})
+	items2, _, _, _, unmatched2, deferred2, cached2, err := s.convertPlanDocToWorkbench(t.Context(), doc, "")
+	if err != nil {
+		t.Fatalf("convertPlanDocToWorkbench cached: %v", err)
+	}
+	if !cached2 || unmatched2 != 0 || deferred2 != 0 || items2[1].FID != "fid_clip_99" || items2[1].SourceCID != "cid_off" || items2[1].DeferredFID {
+		t.Fatalf("expected cached instant bind, got cached=%v unmatched=%d deferred=%d item=%+v", cached2, unmatched2, deferred2, items2[1])
 	}
 }
 
@@ -280,5 +309,138 @@ func TestDetectPlanWrapperPrefix(t *testing.T) {
 	}
 	if got := detectPlanWrapperPrefix([]string{"别的目录/不存在/a.mp4"}, rootChildren); got != "" {
 		t.Fatalf("unrelated path must not strip, got %q", got)
+	}
+}
+
+type fakePlanIndexFetcher struct {
+	dirs      map[string][]p115.CloudFile
+	folders   []p115.SearchFolderItem
+	searchErr error
+	recFiles  []p115.CloudFile
+	listCalls map[string]int
+}
+
+func (f *fakePlanIndexFetcher) ListDir(_ context.Context, cid string) ([]p115.CloudFile, int, error) {
+	if f.listCalls == nil {
+		f.listCalls = make(map[string]int)
+	}
+	f.listCalls[cid]++
+	return f.dirs[cid], 1, nil
+}
+
+func (f *fakePlanIndexFetcher) SearchFolders(_ context.Context, _ string, _ int, _ int) (p115.SearchFolderPage, error) {
+	if f.searchErr != nil {
+		return p115.SearchFolderPage{}, f.searchErr
+	}
+	return p115.SearchFolderPage{Folders: f.folders, TotalCount: len(f.folders)}, nil
+}
+
+func (f *fakePlanIndexFetcher) FilesRecursive(_ context.Context, _ string, _ int) (p115.FilePage, error) {
+	return p115.FilePage{Files: f.recFiles}, nil
+}
+
+func TestResolvePlanItemsBulkSearchAndCache(t *testing.T) {
+	fetcher := &fakePlanIndexFetcher{
+		dirs: map[string][]p115.CloudFile{
+			"cid_123": {
+				{FID: "cid_off", Name: "离线下载", IsDir: true},
+				{FID: "cid_ext", Name: "解压输出", IsDir: true},
+			},
+		},
+		folders: []p115.SearchFolderItem{
+			{CID: "cid_off", ParentCID: "cid_123", Name: "离线下载"},
+			{CID: "cid_2026", ParentCID: "cid_off", Name: "2026年"},
+			{CID: "cid_10", ParentCID: "cid_2026", Name: "2026-10"},
+			{CID: "cid_23", ParentCID: "cid_10", Name: "2026-10-23"},
+			{CID: "dir_atomic", ParentCID: "cid_23", Name: "原子目录A"},
+			{CID: "cid_ext", ParentCID: "cid_123", Name: "解压输出"},
+		},
+		recFiles: []p115.CloudFile{
+			{FID: "file_deep", CID: "cid_23", Name: "深层视频.mp4", Size: 8192},
+			{FID: "file_ext", CID: "cid_ext", Name: "解压片.mkv", Size: 4096},
+		},
+	}
+
+	paths := []string{
+		"123/离线下载/2026年/2026-10/2026-10-23/原子目录A",
+		"123/离线下载/2026年/2026-10/2026-10-23/深层视频.mp4",
+		"123/解压输出/解压片.mkv",
+	}
+
+	idx, res, err := resolvePlanItemsWithFetcher(t.Context(), fetcher, nil, "cid_123", paths, nil, false)
+	if err != nil {
+		t.Fatalf("resolvePlanItemsWithFetcher: %v", err)
+	}
+	// Only 3 total API calls: 1 root ListDir + 1 SearchFolders + 1 FilesRecursive!
+	if res.Method != "search_recursive" || res.APICalls != 3 || !res.Complete || res.MatchedCount != 3 {
+		t.Fatalf("unexpected L1 bulk resolve result: %+v", res)
+	}
+	if res.Resolved[paths[0]].FID != "dir_atomic" || res.Resolved[paths[0]].ParentCID != "cid_23" {
+		t.Fatalf("atomic dir mismatch: %+v", res.Resolved[paths[0]])
+	}
+	if res.Resolved[paths[1]].FID != "file_deep" || res.Resolved[paths[1]].Size != 8192 {
+		t.Fatalf("deep file mismatch: %+v", res.Resolved[paths[1]])
+	}
+
+	// Second call using the cached index must make 0 API calls.
+	_, res2, err := resolvePlanItemsWithFetcher(t.Context(), fetcher, idx, "cid_123", paths, nil, false)
+	if err != nil {
+		t.Fatalf("cached resolve failed: %v", err)
+	}
+	if !res2.FromCache || res2.APICalls != 0 || res2.MatchedCount != 3 {
+		t.Fatalf("expected 0-call cache hit, got %+v", res2)
+	}
+}
+
+func TestResolvePlanItemsAutoFallbackOnSearchFailure(t *testing.T) {
+	fetcher := &fakePlanIndexFetcher{
+		searchErr: errors.New("search disabled"),
+		dirs: map[string][]p115.CloudFile{
+			"cid_123": {
+				{FID: "cid_off", Name: "离线下载", IsDir: true},
+				{FID: "cid_other", Name: "无关目录", IsDir: true},
+			},
+			"cid_off": {
+				{FID: "cid_day", Name: "2026-10-23", IsDir: true},
+			},
+			"cid_day": {
+				{FID: "file_1", Name: "片1.mp4", Size: 1024},
+			},
+		},
+	}
+
+	allPaths := []string{
+		"123/离线下载/2026-10-23/片1.mp4",
+		"123/无关目录/深层/片2.mp4",
+	}
+	prioPaths := []string{"123/离线下载/2026-10-23/片1.mp4"}
+
+	idx, res, err := resolvePlanItemsWithFetcher(t.Context(), fetcher, nil, "cid_123", allPaths, prioPaths, false)
+	if err != nil {
+		t.Fatalf("fallback resolve failed: %v", err)
+	}
+	if res.Method != "targeted_fallback" || res.Resolved[prioPaths[0]].FID != "file_1" {
+		t.Fatalf("unexpected fallback result: %+v", res)
+	}
+	if fetcher.listCalls["cid_other"] != 0 {
+		t.Fatalf("fallback must only list priority batch dirs, got %d calls to cid_other", fetcher.listCalls["cid_other"])
+	}
+
+	// Verify SQLite cache compression round-trip + invalidation on moved FID.
+	st, err := storage.Open(filepath.Join(t.TempDir(), "loom.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &Server{store: st}
+	s.savePlanPathIndex(t.Context(), idx)
+	loaded, ok := s.loadPlanPathIndex(t.Context(), "cid_123")
+	if !ok || loaded.Entries["离线下载/2026-10-23/片1.mp4"].FID != "file_1" {
+		t.Fatalf("SQLite cache roundtrip failed: ok=%v entries=%+v", ok, loaded)
+	}
+	s.invalidatePlanPathIndexPaths(t.Context(), "cid_123", map[string]bool{"file_1": true})
+	loaded2, ok := s.loadPlanPathIndex(t.Context(), "cid_123")
+	if !ok || loaded2.Entries["离线下载/2026-10-23/片1.mp4"].FID != "" {
+		t.Fatalf("expected moved FID to be invalidated from cache, got %+v", loaded2.Entries)
 	}
 }

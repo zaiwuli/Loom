@@ -88,7 +88,7 @@ function isRenameOnly(it) {
 function isAttention(it, key) {
   return (
     collisionKeys.value.has(key) ||
-    !it.fid ||
+    (!it.fid && !it.deferred_fid) ||
     it.locked ||
     !!it.review_required ||
     (it.fid && failedSet.value.has(it.fid))
@@ -172,7 +172,9 @@ const existingFolders = computed(() => {
   return Array.from(set).sort((a, b) => a.localeCompare(b, 'zh-CN'))
 })
 
-const selectableFiltered = computed(() => filteredEntries.value.filter((e) => e.item.fid && !e.item.locked))
+const selectableFiltered = computed(() =>
+  filteredEntries.value.filter((e) => (e.item.fid || e.item.deferred_fid) && !e.item.locked)
+)
 const allFilteredSelected = computed(
   () => selectableFiltered.value.length > 0 && selectableFiltered.value.every((e) => e.item.selected)
 )
@@ -320,6 +322,7 @@ function primaryBadge(entry) {
   const it = entry.item
   if (collisionKeys.value.has(entry.key)) return { text: '重名冲突', cls: 'bg-red-500/12 text-red-700 dark:text-red-300' }
   if (it.fid && failedSet.value.has(it.fid)) return { text: '执行失败', cls: 'bg-red-500/12 text-red-700 dark:text-red-300' }
+  if (!it.fid && it.deferred_fid) return { text: '待同步 ID', cls: 'bg-sky-500/10 text-sky-700 dark:text-sky-300' }
   if (!it.fid) return { text: '未找到', cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-300' }
   if (it.locked) return { text: '使用中', cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-300' }
   if (it.review_required) return { text: '需确认', cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-300' }
@@ -336,7 +339,7 @@ function triggerExtract(item) {
 
 defineExpose({
   collisionCount: computed(() => collisionKeys.value.size),
-  unmatchedCount: computed(() => props.items.filter((it) => !it.fid).length),
+  unmatchedCount: computed(() => props.items.filter((it) => !it.fid && !it.deferred_fid).length),
   resolveConflictsAuto
 })
 </script>
@@ -518,7 +521,7 @@ defineExpose({
             <input
               type="checkbox"
               v-model="e.item.selected"
-              :disabled="!e.item.fid || e.item.locked"
+              :disabled="(!e.item.fid && !e.item.deferred_fid) || e.item.locked"
               class="w-4 h-4 shrink-0 disabled:opacity-40"
             />
             <PluginIcon :icon="fileIconName(e.item)" class="w-4 h-4 shrink-0 text-ink-muted" />

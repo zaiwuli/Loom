@@ -705,6 +705,85 @@ func (c *Client) FilesRecursive(ctx context.Context, cid string, offset int) (Fi
 	return FilePage{Files: files, NextOffset: nextOffset}, nil
 }
 
+// SearchFolderItem represents a single descendant directory returned by 115 /files/search (fc=1).
+type SearchFolderItem struct {
+	CID       string
+	ParentCID string
+	Name      string
+}
+
+// SearchFolderPage holds one page of folder search results.
+type SearchFolderPage struct {
+	Folders    []SearchFolderItem
+	TotalCount int
+	NextOffset *int
+}
+
+// SearchFolders lists descendant folders under cid in bulk via /files/search (fc=1, folders only).
+// A single request can return up to 10,000 folders with each folder's own CID and parent PID,
+// avoiding hundreds of per-directory /files round-trips.
+func (c *Client) SearchFolders(ctx context.Context, cid string, offset, limit int) (SearchFolderPage, error) {
+	if err := c.gov.CircuitErr(time.Now()); err != nil {
+		return SearchFolderPage{}, err
+	}
+	if limit <= 0 || limit > 10000 {
+		limit = 10000
+	}
+	q := url.Values{
+		"aid":          {"1"},
+		"cid":          {cid},
+		"search_value": {""},
+		"fc":           {"1"},
+		"offset":       {strconv.Itoa(offset)},
+		"limit":        {strconv.Itoa(limit)},
+		"format":       {"json"},
+	}
+	resp, err := c.doJSON(ctx, http.MethodGet, c.webAPIBase+"/files/search?"+q.Encode(), nil, false)
+	if err != nil {
+		return SearchFolderPage{}, err
+	}
+	rawList, ok := resp["data"].([]any)
+	if !ok {
+		return SearchFolderPage{}, &AdapterError{Code: "INVALID_SEARCH_LIST"}
+	}
+	folders := make([]SearchFolderItem, 0, len(rawList))
+	for _, entry := range rawList {
+		m, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		// fc=1 should only return folders, but skip any file entry defensively.
+		if firstString(m, "fid") != "" {
+			continue
+		}
+		dirCID := firstString(m, "cid", "id", "category_id")
+		parentCID := firstString(m, "pid", "parent_id")
+		name := firstString(m, "n", "name")
+		if dirCID == "" || name == "" {
+			continue
+		}
+		folders = append(folders, SearchFolderItem{
+			CID:       dirCID,
+			ParentCID: parentCID,
+			Name:      name,
+		})
+	}
+	count := int(asInt64(resp["count"]))
+	if count <= 0 {
+		count = int(asInt64(resp["folder_total"]))
+	}
+	var nextOffset *int
+	if len(rawList) > 0 && offset+len(rawList) < count {
+		n := offset + len(rawList)
+		nextOffset = &n
+	}
+	return SearchFolderPage{
+		Folders:    folders,
+		TotalCount: count,
+		NextOffset: nextOffset,
+	}, nil
+}
+
 func (c *Client) DirectoryPath(ctx context.Context, cid string) ([]string, error) {
 	if err := c.gov.CircuitErr(time.Now()); err != nil {
 		return nil, err
