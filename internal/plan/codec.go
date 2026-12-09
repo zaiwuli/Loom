@@ -28,12 +28,32 @@ type TreeNode struct {
 	Size      int64  `json:"size,omitempty"`
 }
 
+type ResolvedYearOverride struct {
+	CID     string `json:"cid,omitempty"`
+	RelPath string `json:"rel_path"`          // "" means applies to the entire exported root_cid tree
+	Scope   string `json:"scope,omitempty"`   // "root" | "subdir" | "keyword"
+	Keyword string `json:"keyword,omitempty"` // legacy keyword rule when no CID
+	Year    int    `json:"year"`
+}
+
+type DuplicateGroup struct {
+	SHA1          string   `json:"sha1"`
+	Size          int64    `json:"size,omitempty"`
+	ExistsInLib   string   `json:"exists_in_lib,omitempty"` // matched file name in output archive library, if any
+	Paths         []string `json:"paths"`                   // relative paths in this exported tree
+	UnmappedNames []string `json:"unmapped_names,omitempty"`
+}
+
 type TreeExport struct {
-	Version       int                 `json:"version"`
-	RootCID       string              `json:"root_cid,omitempty"`
-	Source        string              `json:"source"` // loom_115 | external_txt
-	RulesSnapshot *archive.RuleConfig `json:"rules_snapshot,omitempty"`
-	Nodes         []TreeNode          `json:"nodes"`
+	Version       int                    `json:"version"`
+	RootCID       string                 `json:"root_cid,omitempty"`
+	RootPath      string                 `json:"root_path,omitempty"`
+	Source        string                 `json:"source"` // loom_115 | loom_115_cloud_export | external_txt
+	RulesSnapshot *archive.RuleConfig    `json:"rules_snapshot,omitempty"`
+	YearOverrides []ResolvedYearOverride `json:"year_overrides,omitempty"`
+	EmptyDirs     []string               `json:"empty_dirs,omitempty"`
+	Duplicates    []DuplicateGroup       `json:"duplicates,omitempty"`
+	Nodes         []TreeNode             `json:"nodes"`
 }
 
 type PlanItem struct {

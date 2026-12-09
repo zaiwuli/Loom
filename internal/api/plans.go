@@ -312,22 +312,13 @@ func (s *Server) handleExport115Tree(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	var rulesSnap *archive.RuleConfig
-	if rc, rerr := s.store.LoadRules(r.Context()); rerr == nil {
-		rulesSnap = &rc
-	}
-	encoded, err := plan.Encode(plan.TreeExport{
-		Version:       1,
-		RootCID:       cid,
-		Source:        "loom_115",
-		RulesSnapshot: rulesSnap,
-		Nodes:         nodes,
-	})
+	treeDoc := s.buildEnrichedTreeExport(r.Context(), client, cid, "loom_115", nodes)
+	encoded, err := plan.Encode(treeDoc)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导出脱敏目录清单（CID %s，共 %d 项，截断=%v）", cid, len(nodes), truncated))
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已导出脱敏目录清单（CID %s，共 %d 项，定年规则 %d 条，空目录 %d 个，重复组 %d 组，截断=%v）", cid, len(nodes), len(treeDoc.YearOverrides), len(treeDoc.EmptyDirs), len(treeDoc.Duplicates), truncated))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
 		"mode":            "walk",
@@ -348,22 +339,13 @@ func (s *Server) export115TreeCloudFull(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	var rulesSnap *archive.RuleConfig
-	if rc, rerr := s.store.LoadRules(ctx); rerr == nil {
-		rulesSnap = &rc
-	}
-	encoded, err := plan.Encode(plan.TreeExport{
-		Version:       1,
-		RootCID:       cid,
-		Source:        "loom_115_cloud_export",
-		RulesSnapshot: rulesSnap,
-		Nodes:         nodes,
-	})
+	treeDoc := s.buildEnrichedTreeExport(ctx, client, cid, "loom_115_cloud_export", nodes)
+	encoded, err := plan.Encode(treeDoc)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	s.store.AppendLog(ctx, "workbench", "info", fmt.Sprintf("已通过 115 云端导出全部层级目录清单（CID %s，共 %d 项）", cid, len(nodes)))
+	s.store.AppendLog(ctx, "workbench", "info", fmt.Sprintf("已通过 115 云端导出全部层级目录清单（CID %s，共 %d 项，定年规则 %d 条，空目录 %d 个，重复组 %d 组）", cid, len(nodes), len(treeDoc.YearOverrides), len(treeDoc.EmptyDirs), len(treeDoc.Duplicates)))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
 		"mode":            "cloud_full",
@@ -1229,6 +1211,7 @@ func (s *Server) handleGitPushTree(w http.ResponseWriter, r *http.Request) {
 	truncReason := ""
 	cid := strings.TrimSpace(req.CID)
 
+	var pushClient *p115.Client
 	if strings.TrimSpace(req.Text) != "" {
 		nodes = plan.Parse115TextTree(req.Text)
 		if len(nodes) == 0 {
@@ -1246,6 +1229,7 @@ func (s *Server) handleGitPushTree(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
 			return
 		}
+		pushClient = client
 		if cid == "" {
 			cid = strings.TrimSpace(rootCID)
 		}
@@ -1280,17 +1264,8 @@ func (s *Server) handleGitPushTree(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var rulesSnap *archive.RuleConfig
-	if rc, rerr := s.store.LoadRules(r.Context()); rerr == nil {
-		rulesSnap = &rc
-	}
-	encoded, err := plan.Encode(plan.TreeExport{
-		Version:       1,
-		RootCID:       cid,
-		Source:        sourceTag,
-		RulesSnapshot: rulesSnap,
-		Nodes:         nodes,
-	})
+	treeDoc := s.buildEnrichedTreeExport(r.Context(), pushClient, cid, sourceTag, nodes)
+	encoded, err := plan.Encode(treeDoc)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1309,19 +1284,22 @@ func (s *Server) handleGitPushTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已一键推送目录清单至 Git 仓库：%s/%s（共 %d 项）", cfg.Repo, relPath, len(nodes)))
-	aiPrompt := fmt.Sprintf("请完整阅读仓库 %s 中的 %s（禁止抽样），严格按照 PROMPT.md 完成语义分类、同名散装建夹，并生成整理方案与分类/规则补充（rule_patch）推送到 %s/ 目录。", cfg.Repo, relPath, strings.Trim(cfg.PlansDir, "/"))
+	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("已一键推送目录清单至 Git 仓库：%s/%s（共 %d 项，定年规则 %d 条，空目录 %d 个，重复组 %d 组）", cfg.Repo, relPath, len(nodes), len(treeDoc.YearOverrides), len(treeDoc.EmptyDirs), len(treeDoc.Duplicates)))
+	aiPrompt := fmt.Sprintf("请完整阅读仓库 %s 中的 %s（禁止抽样），严格按照 PROMPT.md 完成语义分类、按 year_overrides 定年（不借外层下载日期）、同名散装建夹、重复文件隔离至「待删除/重复文件」、空文件夹标 trash 清理，并生成整理方案与分类/规则补充（rule_patch）推送到 %s/ 目录。", cfg.Repo, relPath, strings.Trim(cfg.PlansDir, "/"))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":              true,
-		"repo":            cfg.Repo,
-		"branch":          cfg.Branch,
-		"path":            relPath,
-		"filename":        filename,
-		"count":           len(nodes),
-		"truncated":       truncated,
-		"truncate_reason": truncReason,
-		"html_url":        htmlURL,
-		"ai_prompt":       aiPrompt,
+		"ok":                   true,
+		"repo":                 cfg.Repo,
+		"branch":               cfg.Branch,
+		"path":                 relPath,
+		"filename":             filename,
+		"count":                len(nodes),
+		"year_overrides_count": len(treeDoc.YearOverrides),
+		"empty_dirs_count":     len(treeDoc.EmptyDirs),
+		"duplicate_groups":     len(treeDoc.Duplicates),
+		"truncated":            truncated,
+		"truncate_reason":      truncReason,
+		"html_url":             htmlURL,
+		"ai_prompt":            aiPrompt,
 	})
 }
 

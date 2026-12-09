@@ -483,11 +483,23 @@ func (s *Server) scanWorkbenchWithBudget(ctx context.Context, rawCID string, pri
 		parentCID  string
 		relPrefix  string
 		subEntries []archive.BundleEntry
+		emptyDir   bool
 	}
 	type dirTask struct {
 		cid       string
 		relPrefix string
 		depth     int
+	}
+	todayStr := time.Now().Format("2006-01-02")
+	isProtectedEmptyDir := func(cid, name string) bool {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" || trimmed == todayStr {
+			return true
+		}
+		if sysDrillCIDs[cid] || sysDrillNames[trimmed] || archiveRootNames[trimmed] || (outputRootCID != "" && cid == outputRootCID) {
+			return true
+		}
+		return false
 	}
 
 	isOpticalDiscSub := func(files []p115.CloudFile) bool {
@@ -558,6 +570,26 @@ func (s *Server) scanWorkbenchWithBudget(ctx context.Context, rawCID string, pri
 			}
 			continue
 		}
+		if cur.depth > 0 && len(files) == 0 {
+			if node, ok := dirNodes[cur.cid]; ok && !node.Protected && !isProtectedEmptyDir(cur.cid, node.Name) {
+				parentRel := ""
+				if idx := strings.LastIndex(cur.relPrefix, "/"); idx >= 0 {
+					parentRel = cur.relPrefix[:idx]
+				}
+				entries = append(entries, scannedEntry{
+					file: p115.CloudFile{
+						FID:   cur.cid,
+						CID:   node.ParentCID,
+						Name:  node.Name,
+						IsDir: true,
+					},
+					parentCID: node.ParentCID,
+					relPrefix: parentRel,
+					emptyDir:  true,
+				})
+			}
+			continue
+		}
 
 		for _, f := range files {
 			if len(entries) >= maxScannedItems || ctx.Err() != nil {
@@ -604,6 +636,7 @@ func (s *Server) scanWorkbenchWithBudget(ctx context.Context, rawCID string, pri
 
 			// Peek folder children once to decide: penetrate container/category folders OR keep as leaf media bundle.
 			var subEntries []archive.BundleEntry
+			isEmptyDir := false
 			if f.FID != "" && cur.depth+1 <= maxDepth {
 				if expandedDirs >= maxExpandedDirs || (len(entries) > 0 && budgetExceeded()) {
 					truncated = true
@@ -611,6 +644,9 @@ func (s *Server) scanWorkbenchWithBudget(ctx context.Context, rawCID string, pri
 				}
 				expandedDirs++
 				if subFiles, serr := listDir(f.FID); serr == nil {
+					if len(subFiles) == 0 && !isProtectedEmptyDir(f.FID, f.Name) {
+						isEmptyDir = true
+					}
 					if isContainerFolder(f.Name, subFiles) {
 						recordDir(f.FID, cur.cid, f.Name, cur.depth+1)
 						for _, sf := range subFiles {
@@ -642,9 +678,13 @@ func (s *Server) scanWorkbenchWithBudget(ctx context.Context, rawCID string, pri
 									continue
 								}
 								var sfSubEntries []archive.BundleEntry
+								sfEmpty := false
 								if cur.depth+2 <= maxDepth && expandedDirs < maxExpandedDirs && !budgetExceeded() {
 									expandedDirs++
 									if sfFiles, sfErr := listDir(sf.FID); sfErr == nil {
+										if len(sfFiles) == 0 && !isProtectedEmptyDir(sf.FID, sf.Name) {
+											sfEmpty = true
+										}
 										if isContainerFolder(sf.Name, sfFiles) {
 											recordDir(sf.FID, f.FID, sf.Name, cur.depth+2)
 											queue = append(queue, dirTask{cid: sf.FID, relPrefix: subPfx, depth: cur.depth + 2})
@@ -666,6 +706,7 @@ func (s *Server) scanWorkbenchWithBudget(ctx context.Context, rawCID string, pri
 									parentCID:  f.FID,
 									relPrefix:  nextPrefix,
 									subEntries: sfSubEntries,
+									emptyDir:   sfEmpty,
 								})
 							}
 						}
@@ -686,6 +727,7 @@ func (s *Server) scanWorkbenchWithBudget(ctx context.Context, rawCID string, pri
 				parentCID:  cur.cid,
 				relPrefix:  cur.relPrefix,
 				subEntries: subEntries,
+				emptyDir:   isEmptyDir,
 			})
 		}
 	}
@@ -717,6 +759,7 @@ func (s *Server) scanWorkbenchWithBudget(ctx context.Context, rawCID string, pri
 			SHA1:       f.SHA1,
 			Pickcode:   f.Pickcode,
 			SubEntries: ent.subEntries,
+			EmptyDir:   ent.emptyDir,
 		}
 		if !f.IsDir && extract.IsArchiveExt(f.Name) {
 			rec.SiblingNames = siblingsByParent[ent.parentCID]

@@ -614,3 +614,112 @@ func TestCIDFolderYearOverrideInSnapshot(t *testing.T) {
 		t.Fatalf("unrelated CID item mismatch: name=%q dir=%q", items[2].ProposedName, items[2].TargetSubdir)
 	}
 }
+
+func TestEmptyFolderDetectedInSnapshot(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "loom.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &Server{store: st}
+	snap := WorkbenchSnapshot{
+		SourceCID: "3578717223914571707",
+		Entries: []SnapshotRawEntry{
+			{
+				FID:       "dir_empty_1",
+				ParentCID: "3578717223914571707",
+				IsDir:     true,
+				Name:      "历史空壳目录",
+				OrigPath:  "历史空壳目录",
+				EmptyDir:  true,
+			},
+		},
+	}
+	items, err := s.computeItemsFromSnapshot(t.Context(), snap)
+	if err != nil {
+		t.Fatalf("computeItemsFromSnapshot: %v", err)
+	}
+	if len(items) != 1 || items[0].ActionType != "trash" || items[0].Category != archive.CatCleanup || items[0].TargetSubdir != "待清理/空文件夹" {
+		t.Fatalf("expected empty dir marked as trash/待清理/空文件夹, got %+v", items)
+	}
+}
+
+func TestEnrichTreeExportYearOverridesEmptyDirsAndDuplicates(t *testing.T) {
+	// 1. Year override CID -> relative path resolution (subdir prioritized ahead of root)
+	rulesSnap := archive.DefaultRuleConfig()
+	rulesSnap.FolderYearOverrides = []archive.FolderYearOverride{
+		{CID: "cid_root", Year: 2025},
+		{CID: "cid_sub_2026", Year: 2026},
+		{CID: "cid_outside", Year: 2024},
+	}
+	dirPaths := map[string][]string{
+		"cid_root":     {"123"},
+		"cid_sub_2026": {"123", "待整理2026"},
+		"cid_outside":  {"其他库", "旧片"},
+	}
+	rootPath, overrides := resolveYearOverridesForExport(
+		t.Context(),
+		func(_ context.Context, cid string) ([]string, error) { return dirPaths[cid], nil },
+		"cid_root",
+		&rulesSnap,
+	)
+	if rootPath != "123" {
+		t.Fatalf("rootPath = %q, want 123", rootPath)
+	}
+	if len(overrides) != 2 {
+		t.Fatalf("expected 2 active overrides (outside excluded), got %+v", overrides)
+	}
+	if overrides[0].Scope != "subdir" || overrides[0].RelPath != "待整理2026" || overrides[0].Year != 2026 {
+		t.Fatalf("expected subdir override first, got %+v", overrides[0])
+	}
+	if overrides[1].Scope != "root" || overrides[1].RelPath != "" || overrides[1].Year != 2025 {
+		t.Fatalf("expected root override second, got %+v", overrides[1])
+	}
+
+	// 2. Empty directory detection (ignores non-empty, protected system dirs, and today's date dir)
+	nodes := []plan.TreeNode{
+		{Path: "离线下载", IsDir: true},
+		{Path: "2026-12-09", IsDir: true},
+		{Path: "2026-10-13", IsDir: true},
+		{Path: "待整理2026", IsDir: true},
+		{Path: "待整理2026/空子目录", IsDir: true},
+		{Path: "待整理2026/a.mp4", IsDir: false, FID: "f1"},
+		{Path: "待整理2026/dup/a_copy.mp4", IsDir: false, FID: "f2"},
+		{Path: "待整理2026/in_lib.mp4", IsDir: false, FID: "f3"},
+	}
+	emptyDirs := detectEmptyDirsInTree(nodes, "2026-12-09")
+	if len(emptyDirs) != 2 || emptyDirs[0] != "2026-10-13" || emptyDirs[1] != "待整理2026/空子目录" {
+		t.Fatalf("unexpected emptyDirs: %+v", emptyDirs)
+	}
+
+	// 3. SHA1 duplicate detection (intra-tree + cross output library)
+	outIdx := OutputSHA1Index{
+		Entries: map[string]string{
+			"sha_lib": "归档旧片.mp4",
+		},
+	}
+	dups := collectTreeDuplicates(
+		t.Context(),
+		func(_ context.Context, _ int) (p115.FilePage, error) {
+			return p115.FilePage{
+				Files: []p115.CloudFile{
+					{FID: "f1", Name: "a.mp4", SHA1: "sha_dup", Size: 2048},
+					{FID: "f2", Name: "a_copy.mp4", SHA1: "sha_dup", Size: 2048},
+					{FID: "f3", Name: "in_lib.mp4", SHA1: "sha_lib", Size: 4096},
+				},
+			}, nil
+		},
+		nodes,
+		outIdx,
+		nil,
+	)
+	if len(dups) != 2 {
+		t.Fatalf("expected 2 duplicate groups, got %+v", dups)
+	}
+	if dups[0].SHA1 != "sha_lib" || dups[0].ExistsInLib != "归档旧片.mp4" || len(dups[0].Paths) != 1 || dups[0].Paths[0] != "待整理2026/in_lib.mp4" {
+		t.Fatalf("unexpected lib duplicate group: %+v", dups[0])
+	}
+	if dups[1].SHA1 != "sha_dup" || len(dups[1].Paths) != 2 {
+		t.Fatalf("unexpected intra-tree duplicate group: %+v", dups[1])
+	}
+}

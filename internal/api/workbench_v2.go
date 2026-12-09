@@ -24,8 +24,9 @@ type SnapshotRawEntry struct {
 	Size        int64                `json:"size"`
 	SHA1        string               `json:"sha1,omitempty"`
 	Pickcode    string               `json:"pickcode,omitempty"`
-	SubEntries  []archive.BundleEntry `json:"sub_entries,omitempty"`
-	SiblingNames []string            `json:"sibling_names,omitempty"`
+	SubEntries   []archive.BundleEntry `json:"sub_entries,omitempty"`
+	SiblingNames []string              `json:"sibling_names,omitempty"`
+	EmptyDir     bool                  `json:"empty_dir,omitempty"`
 }
 
 type SnapshotDirNode struct {
@@ -274,6 +275,13 @@ func (s *Server) computeItemsFromSnapshot(ctx context.Context, snap WorkbenchSna
 		cleanName = archive.SafeTruncateFilename(cleanName, archive.DefaultMaxFilenameBytes)
 		catName, targetSub, actType, revReq := matchCategoryWithCIDs(ent.Name, ent.OrigPath, ent.SHA1, ent.Size, ent.IsDir, rulesCfg, junkSHA1, ancestorCIDs)
 		reason := ""
+		if ent.IsDir && ent.EmptyDir {
+			catName = archive.CatCleanup
+			targetSub = archive.CatCleanup + "/空文件夹"
+			actType = "trash"
+			revReq = false
+			reason = "空文件夹（执行清理后移入 115 回收站）"
+		}
 
 		// Cross-library & intra-batch SHA1 deduplication (zero extra 115 API calls!)
 		if !ent.IsDir && actType != "trash" {
