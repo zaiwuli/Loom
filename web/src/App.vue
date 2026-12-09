@@ -344,12 +344,12 @@ async function organizeTaskFolder(t) {
   if (!/^[1-9]\d*$/.test(cid) || organizingTaskIds.value[t.id] || t?.stage === 'archived') return
   organizingTaskIds.value = { ...organizingTaskIds.value, [t.id]: true }
   try {
-    const scanRes = await api('/api/v1/workbench/scan', { method: 'POST', body: { cid }, timeoutMs: 60000 })
+    const scanRes = await api('/api/v1/workbench/scan', { method: 'POST', body: { cid }, timeoutMs: 180000 })
     const allSelected = (scanRes.items || []).filter((it) => it.selected && it.fid)
     const items = allSelected.filter((it) => it.action_type !== 'trash')
     const skippedTrash = allSelected.length - items.length
     if (!items.length) {
-      if (skippedTrash === 0) {
+      if (skippedTrash === 0 && !scanRes.truncated) {
         await api(`/api/v1/tasks/${t.id}/mark-organized`, { method: 'POST', body: { archived_count: 0 } }).catch(() => {})
         await refreshTasks()
       }
@@ -359,21 +359,22 @@ async function organizeTaskFolder(t) {
     const outCid = rules.value?.default_output_root_cid || ''
     let okCnt = 0
     let failCnt = 0
-    for (let i = 0; i < items.length; i += 50) {
-      const chunk = items.slice(i, i + 50)
+    for (let i = 0; i < items.length; i += 25) {
+      const chunk = items.slice(i, i + 25)
       const execRes = await api('/api/v1/workbench/execute', {
         method: 'POST',
         body: { source_cid: cid, output_cid: outCid, canary: false, confirm_trash: false, items: chunk },
-        timeoutMs: 120000
+        timeoutMs: 240000
       })
       okCnt += execRes.succeeded || 0
       failCnt += execRes.failed || 0
     }
-    if (failCnt === 0 && okCnt > 0) {
+    if (failCnt === 0 && okCnt > 0 && !scanRes.truncated) {
       await api(`/api/v1/tasks/${t.id}/mark-organized`, { method: 'POST', body: { archived_count: okCnt } }).catch(() => {})
     }
     const trashHint = skippedTrash > 0 ? `（另有 ${skippedTrash} 项垃圾文件未自动删除，可在工作台确认）` : ''
-    showToast(failCnt > 0 ? `目录整理部分完成: 成功 ${okCnt} 项，失败 ${failCnt} 项${trashHint}` : `已直接整理该目录: 共归档 ${okCnt} 项${trashHint}`)
+    const moreHint = scanRes.truncated ? '（大目录已先整理本批，可再次点整理继续剩余批次）' : ''
+    showToast(failCnt > 0 ? `目录整理部分完成: 成功 ${okCnt} 项，失败 ${failCnt} 项${trashHint}` : `已直接整理该目录: 共归档 ${okCnt} 项${trashHint}${moreHint}`)
     if (detailTask.value?.id === t.id) detailTask.value = null
     await refreshTasks()
   } catch (e) {

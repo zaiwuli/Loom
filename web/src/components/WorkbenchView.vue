@@ -233,15 +233,18 @@ async function scan(overrideCid = null) {
     const res = await api('/api/v1/workbench/scan', {
       method: 'POST',
       body: { cid: scanCid.value },
-      timeoutMs: 60000
+      timeoutMs: 180000
     })
     items.value = tagItems(res.items)
     originalSnapshot.value = JSON.parse(JSON.stringify(items.value))
     sessionKey.value++
     canaryPausedCount.value = 0
     canaryHadFailed.value = false
+    truncateWarn.value = res.truncated ? res.truncate_reason || '该目录较大，本次已按安全上限分批扫描，整理完当前批次后再点扫描即可继续' : ''
     if (items.value.length === 0) {
-      emit('toast', '该文件夹下暂无可整理的文件')
+      emit('toast', res.truncated ? '当前扫描批次未发现可整理文件，可缩小子目录后重试' : '该文件夹下暂无可整理的文件')
+    } else if (res.truncated) {
+      emit('toast', `已安全分批扫描出 ${items.value.length} 项（大目录防超时/防风控保护）`)
     } else {
       emit('toast', `预览已生成，共 ${items.value.length} 项`)
     }
@@ -907,7 +910,7 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
           confirm_trash: confirmTrash.value,
           items: canaryReady
         },
-        timeoutMs: 120000
+        timeoutMs: 240000
       })
       applyMovedCidUpdates(res.moved_cid_updates)
       const doneSet = new Set(res.done_ids || [])
@@ -931,7 +934,7 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
       return
     }
 
-    const chunkSize = 50
+    const chunkSize = 25
     let totalSucceeded = 0
     let totalFailed = 0
     const allErrors = []
@@ -957,7 +960,7 @@ async function execute(runCanary = canaryMode.value, retryFailedOnly = false) {
           confirm_trash: confirmTrash.value,
           items: chunk
         },
-        timeoutMs: 120000
+        timeoutMs: 240000
       })
       applyMovedCidUpdates(res.moved_cid_updates)
       const doneSet = new Set(res.done_ids || [])

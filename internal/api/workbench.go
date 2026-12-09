@@ -347,17 +347,31 @@ func hasExtMatch(ext string, list []string) bool {
 	return false
 }
 
+type workbenchScanResult struct {
+	Items          []WorkbenchPlanItem
+	Truncated      bool
+	TruncateReason string
+	ExpandedDirs   int
+}
+
+const defaultWorkbenchScanBudget = 45 * time.Second
+
 func (s *Server) scanWorkbenchItems(ctx context.Context, rawCID string) ([]WorkbenchPlanItem, error) {
 	return s.scanWorkbenchItemsWithPriority(ctx, rawCID, p115.P0Interactive)
 }
 
 func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID string, prio p115.Priority) ([]WorkbenchPlanItem, error) {
+	res, err := s.scanWorkbenchWithBudget(ctx, rawCID, prio, defaultWorkbenchScanBudget)
+	return res.Items, err
+}
+
+func (s *Server) scanWorkbenchWithBudget(ctx context.Context, rawCID string, prio p115.Priority, timeBudget time.Duration) (workbenchScanResult, error) {
 	s.mu.RLock()
 	client := s.client
 	rootCID := s.p115.CloudRootCID
 	s.mu.RUnlock()
 	if client == nil {
-		return nil, fmt.Errorf("请先配置 115 Cookie")
+		return workbenchScanResult{}, fmt.Errorf("请先配置 115 Cookie")
 	}
 
 	scanCID := strings.TrimSpace(rawCID)
@@ -370,7 +384,7 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 
 	rulesCfg, err := s.store.LoadRules(ctx)
 	if err != nil {
-		return nil, err
+		return workbenchScanResult{}, err
 	}
 	unpackCfg := s.loadUnpackConfig(ctx)
 	junkSHA1 := map[string]string{}
@@ -384,7 +398,11 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 		}
 	}
 
+	dirListCache := make(map[string][]p115.CloudFile, 32)
 	listDir := func(dirCID string) ([]p115.CloudFile, error) {
+		if cached, ok := dirListCache[dirCID]; ok {
+			return cached, nil
+		}
 		var out []p115.CloudFile
 		offset := 0
 		for pageNum := 0; pageNum < 5; pageNum++ {
@@ -404,6 +422,7 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 			}
 			offset = *page.NextOffset
 		}
+		dirListCache[dirCID] = out
 		return out, nil
 	}
 
@@ -507,6 +526,15 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 
 	const maxExpandedDirs = 80
 	const maxScannedItems = 1500
+	scanStart := time.Now()
+	budgetExceeded := func() bool {
+		return timeBudget > 0 && time.Since(scanStart) >= timeBudget
+	}
+	hardBudgetExceeded := func() bool {
+		return timeBudget > 0 && time.Since(scanStart) >= timeBudget*2
+	}
+	truncated := false
+	truncReason := ""
 	expandedDirs := 0
 	entries := make([]scannedEntry, 0, 64)
 	queue := []dirTask{{cid: scanCID, relPrefix: "", depth: 0}}
@@ -515,19 +543,28 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 		if ctx.Err() != nil {
 			break
 		}
+		if (len(entries) > 0 && budgetExceeded()) || hardBudgetExceeded() {
+			truncated = true
+			truncReason = fmt.Sprintf("该目录较大，本次已安全扫描前 %d 个子目录（共 %d 项）；整理完当前批次后再点扫描即可继续下一批，避免超时与触发 115 风控", expandedDirs, len(entries))
+			break
+		}
 		cur := queue[0]
 		queue = queue[1:]
 
 		files, err := listDir(cur.cid)
 		if err != nil {
 			if cur.depth == 0 {
-				return nil, err
+				return workbenchScanResult{}, err
 			}
 			continue
 		}
 
 		for _, f := range files {
 			if len(entries) >= maxScannedItems || ctx.Err() != nil {
+				if len(entries) >= maxScannedItems {
+					truncated = true
+					truncReason = fmt.Sprintf("目录条目较多，已按单次 %d 项安全上限截断预览；整理完当前批次后再点扫描即可继续", maxScannedItems)
+				}
 				break
 			}
 			if !f.IsDir {
@@ -553,7 +590,11 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 
 			isForceDrill := reStrictDateDir.MatchString(trimmedName) || sysDrillCIDs[f.FID] || (cur.depth == 0 && sysDrillNames[trimmedName])
 			if isForceDrill {
-				if f.FID != "" && cur.depth+1 <= maxDepth && expandedDirs < maxExpandedDirs {
+				if f.FID != "" && cur.depth+1 <= maxDepth {
+					if expandedDirs >= maxExpandedDirs || budgetExceeded() {
+						truncated = true
+						continue
+					}
 					expandedDirs++
 					recordDir(f.FID, cur.cid, f.Name, cur.depth+1)
 					queue = append(queue, dirTask{cid: f.FID, relPrefix: nextPrefix, depth: cur.depth + 1})
@@ -563,13 +604,18 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 
 			// Peek folder children once to decide: penetrate container/category folders OR keep as leaf media bundle.
 			var subEntries []archive.BundleEntry
-			if f.FID != "" && cur.depth+1 <= maxDepth && expandedDirs < maxExpandedDirs {
+			if f.FID != "" && cur.depth+1 <= maxDepth {
+				if expandedDirs >= maxExpandedDirs || (len(entries) > 0 && budgetExceeded()) {
+					truncated = true
+					break
+				}
 				expandedDirs++
 				if subFiles, serr := listDir(f.FID); serr == nil {
 					if isContainerFolder(f.Name, subFiles) {
 						recordDir(f.FID, cur.cid, f.Name, cur.depth+1)
 						for _, sf := range subFiles {
 							if len(entries) >= maxScannedItems {
+								truncated = true
 								break
 							}
 							if !sf.IsDir {
@@ -585,14 +631,18 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 								}
 								subPfx := nextPrefix + "/" + sf.Name
 								sfDrill := reStrictDateDir.MatchString(sfTrimmed) || sysDrillCIDs[sf.FID]
-								if sfDrill && cur.depth+2 <= maxDepth && expandedDirs < maxExpandedDirs {
+								if sfDrill && cur.depth+2 <= maxDepth {
+									if expandedDirs >= maxExpandedDirs || budgetExceeded() {
+										truncated = true
+										continue
+									}
 									expandedDirs++
 									recordDir(sf.FID, f.FID, sf.Name, cur.depth+2)
 									queue = append(queue, dirTask{cid: sf.FID, relPrefix: subPfx, depth: cur.depth + 2})
 									continue
 								}
 								var sfSubEntries []archive.BundleEntry
-								if cur.depth+2 <= maxDepth && expandedDirs < maxExpandedDirs {
+								if cur.depth+2 <= maxDepth && expandedDirs < maxExpandedDirs && !budgetExceeded() {
 									expandedDirs++
 									if sfFiles, sfErr := listDir(sf.FID); sfErr == nil {
 										if isContainerFolder(sf.Name, sfFiles) {
@@ -608,6 +658,8 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 											})
 										}
 									}
+								} else if cur.depth+2 <= maxDepth {
+									truncated = true
 								}
 								entries = append(entries, scannedEntry{
 									file:       sf,
@@ -636,6 +688,9 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 				subEntries: subEntries,
 			})
 		}
+	}
+	if truncated && truncReason == "" {
+		truncReason = fmt.Sprintf("该目录较大，本次已安全扫描前 %d 个子目录（共 %d 项）；整理完当前批次后再点扫描即可继续下一批，避免超时与触发 115 风控", expandedDirs, len(entries))
 	}
 
 	siblingsByParent := map[string][]string{}
@@ -680,7 +735,16 @@ func (s *Server) scanWorkbenchItemsWithPriority(ctx context.Context, rawCID stri
 		DirNodes:  dirNodes,
 	}
 	_ = s.store.SetJSON(ctx, "workbench_last_snapshot", snap)
-	return s.computeItemsFromSnapshot(ctx, snap)
+	items, cerr := s.computeItemsFromSnapshot(ctx, snap)
+	if cerr != nil {
+		return workbenchScanResult{}, cerr
+	}
+	return workbenchScanResult{
+		Items:          items,
+		Truncated:      truncated,
+		TruncateReason: truncReason,
+		ExpandedDirs:   expandedDirs,
+	}, nil
 }
 
 func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
@@ -691,7 +755,7 @@ func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	items, err := s.scanWorkbenchItems(r.Context(), req.CID)
+	scanRes, err := s.scanWorkbenchWithBudget(r.Context(), req.CID, p115.P0Interactive, defaultWorkbenchScanBudget)
 	if err != nil {
 		code := http.StatusBadGateway
 		if strings.Contains(err.Error(), "Cookie") {
@@ -709,11 +773,17 @@ func (s *Server) handleWorkbenchScan(w http.ResponseWriter, r *http.Request) {
 	if scanCID == "" {
 		scanCID = "0"
 	}
-	s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("扫描目录 CID %s 完成，共 %d 项待预览", scanCID, len(items)))
+	logMsg := fmt.Sprintf("扫描目录 CID %s 完成，共 %d 项待预览", scanCID, len(scanRes.Items))
+	if scanRes.Truncated {
+		logMsg += fmt.Sprintf("（大目录已按安全预算分批扫描前 %d 个子目录）", scanRes.ExpandedDirs)
+	}
+	s.store.AppendLog(r.Context(), "workbench", "info", logMsg)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"source_cid": scanCID,
-		"items":      items,
+		"ok":              true,
+		"source_cid":      scanCID,
+		"items":           scanRes.Items,
+		"truncated":       scanRes.Truncated,
+		"truncate_reason": scanRes.TruncateReason,
 	})
 }
 
