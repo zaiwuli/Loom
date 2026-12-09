@@ -21,14 +21,16 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
 # Stage 3: Minimal low-memory NAS runtime with official static 7zzs (RAR5 support)
 FROM alpine:3.21
 ARG TARGETARCH
+ARG LOOM_VERSION=v0.1.0
 RUN apk add --no-cache ca-certificates tzdata xz wget
 COPY scripts/install_7zip.sh /tmp/install_7zip.sh
 RUN chmod +x /tmp/install_7zip.sh && /tmp/install_7zip.sh "${TARGETARCH:-amd64}" && \
-    rm -f /tmp/install_7zip.sh && apk del xz wget
+    rm -f /tmp/install_7zip.sh && apk del xz
 WORKDIR /app
 COPY --from=go-builder /out/loom /usr/local/bin/loom
 ENV LOOM_LISTEN=:5656 \
     LOOM_DATA_DIR=/data \
+    LOOM_VERSION=${LOOM_VERSION} \
     GOMEMLIMIT=256MiB \
     GOGC=50
 VOLUME ["/data"]
