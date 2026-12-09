@@ -275,6 +275,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/115/offline/import", s.handleSubmitMagnets)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.handleCancelTask)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/resume", s.handleResumeTask)
+	s.mux.HandleFunc("POST /api/v1/tasks/{id}/mark-organized", s.handleMarkTaskOrganized)
 	s.mux.HandleFunc("GET /api/v1/settings/unpack", s.handleGetUnpack)
 	s.mux.HandleFunc("PUT /api/v1/settings/unpack", s.handlePutUnpack)
 	s.mux.HandleFunc("POST /api/v1/workbench/scan", s.handleWorkbenchScan)

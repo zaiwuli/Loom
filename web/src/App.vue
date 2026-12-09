@@ -341,7 +341,7 @@ async function cancelTask(id) {
 
 async function organizeTaskFolder(t) {
   const cid = String(t?.target_cid || '').trim()
-  if (!/^[1-9]\d*$/.test(cid) || organizingTaskIds.value[t.id]) return
+  if (!/^[1-9]\d*$/.test(cid) || organizingTaskIds.value[t.id] || t?.stage === 'archived') return
   organizingTaskIds.value = { ...organizingTaskIds.value, [t.id]: true }
   try {
     const scanRes = await api('/api/v1/workbench/scan', { method: 'POST', body: { cid }, timeoutMs: 60000 })
@@ -349,7 +349,11 @@ async function organizeTaskFolder(t) {
     const items = allSelected.filter((it) => it.action_type !== 'trash')
     const skippedTrash = allSelected.length - items.length
     if (!items.length) {
-      showToast(skippedTrash > 0 ? `该目录仅含 ${skippedTrash} 项待清理垃圾文件，请到「整理工作台」确认删除` : '该目录暂无需要整理的待处理文件')
+      if (skippedTrash === 0) {
+        await api(`/api/v1/tasks/${t.id}/mark-organized`, { method: 'POST', body: { archived_count: 0 } }).catch(() => {})
+        await refreshTasks()
+      }
+      showToast(skippedTrash > 0 ? `该目录仅含 ${skippedTrash} 项待清理垃圾文件，请到「整理工作台」确认删除` : '该目录暂无需要整理的待处理文件，已标记为已整理')
       return
     }
     const outCid = rules.value?.default_output_root_cid || ''
@@ -364,6 +368,9 @@ async function organizeTaskFolder(t) {
       })
       okCnt += execRes.succeeded || 0
       failCnt += execRes.failed || 0
+    }
+    if (failCnt === 0 && okCnt > 0) {
+      await api(`/api/v1/tasks/${t.id}/mark-organized`, { method: 'POST', body: { archived_count: okCnt } }).catch(() => {})
     }
     const trashHint = skippedTrash > 0 ? `（另有 ${skippedTrash} 项垃圾文件未自动删除，可在工作台确认）` : ''
     showToast(failCnt > 0 ? `目录整理部分完成: 成功 ${okCnt} 项，失败 ${failCnt} 项${trashHint}` : `已直接整理该目录: 共归档 ${okCnt} 项${trashHint}`)

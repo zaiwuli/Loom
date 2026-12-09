@@ -35,6 +35,7 @@ const TASK_STAGE_LABELS = {
   extract: '压缩包解压',
   local_extract: '本地 7zz 解压',
   archive: '归档整理',
+  archived: '已整理',
   done: '流程完成'
 }
 
@@ -407,11 +408,16 @@ onUnmounted(() => {
               <button
                 v-if="t.status === 'done' && isValidCloudCID(t.target_cid)"
                 type="button"
-                :disabled="!!organizingTaskIds[t.id]"
-                class="h-7 px-2.5 rounded-md bg-accent hover:bg-accent-hover text-accent-fg text-xs font-medium whitespace-nowrap transition-colors disabled:opacity-45"
-                @click="emit('organize-task', t)"
+                :disabled="!!organizingTaskIds[t.id] || t.stage === 'archived'"
+                class="h-7 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
+                :class="
+                  t.stage === 'archived'
+                    ? 'border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 cursor-not-allowed opacity-75'
+                    : 'bg-accent hover:bg-accent-hover text-accent-fg disabled:opacity-45'
+                "
+                @click="t.stage !== 'archived' && emit('organize-task', t)"
               >
-                {{ organizingTaskIds[t.id] ? '整理中' : '整理' }}
+                {{ t.stage === 'archived' ? '已整理' : organizingTaskIds[t.id] ? '整理中' : '整理' }}
               </button>
               <button
                 v-else-if="t.status === 'paused' || t.status === 'failed'"

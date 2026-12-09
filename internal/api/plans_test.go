@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zaiwuli/Loom/internal/archive"
+	"github.com/zaiwuli/Loom/internal/events"
 	"github.com/zaiwuli/Loom/internal/p115"
 	"github.com/zaiwuli/Loom/internal/plan"
 	"github.com/zaiwuli/Loom/internal/storage"
@@ -481,5 +482,66 @@ func TestMatchCategoryHotelCamNoShellYearBorrow(t *testing.T) {
 	)
 	if cat3 != archive.CatAuthor || subdir3 != "大神约拍与私拍泄密/乐橙" {
 		t.Fatalf("named author got (%q, %q), want (大神约拍与私拍泄密, 大神约拍与私拍泄密/乐橙)", cat3, subdir3)
+	}
+}
+
+func TestHandleMarkTaskOrganized(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "loom.db"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer st.Close()
+	s := &Server{store: st, bus: events.NewBus()}
+
+	doneTask, err := st.CreateTask(t.Context(), storage.Task{
+		Kind:      "extract",
+		Title:     "云端解压：demo.zip",
+		Status:    "done",
+		Stage:     "done",
+		Detail:    "云端解压完成",
+		TargetCID: "3580023465454863623",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask done: %v", err)
+	}
+	runningTask, err := st.CreateTask(t.Context(), storage.Task{
+		Kind:   "magnet",
+		Title:  "运行中任务",
+		Status: "running",
+		Stage:  "offline_poll",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask running: %v", err)
+	}
+
+	// 1. Mark done task as organized -> stage becomes "archived"
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/1/mark-organized", bytes.NewReader([]byte(`{"archived_count":2}`)))
+	req.SetPathValue("id", "1")
+	rec := httptest.NewRecorder()
+	s.handleMarkTaskOrganized(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mark-organized status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	got, err := st.GetTask(t.Context(), doneTask.ID)
+	if err != nil || got == nil || got.Stage != "archived" || got.Status != "done" {
+		t.Fatalf("expected stage=archived status=done, got %+v err=%v", got, err)
+	}
+
+	// 2. Idempotent second call succeeds without duplicating detail note
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/1/mark-organized", bytes.NewReader([]byte(`{"archived_count":2}`)))
+	req2.SetPathValue("id", "1")
+	rec2 := httptest.NewRecorder()
+	s.handleMarkTaskOrganized(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("idempotent mark-organized status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+
+	// 3. Running task cannot be marked organized -> 409
+	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/2/mark-organized", nil)
+	req3.SetPathValue("id", "2")
+	rec3 := httptest.NewRecorder()
+	s.handleMarkTaskOrganized(rec3, req3)
+	if rec3.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for running task #%d, got %d body=%s", runningTask.ID, rec3.Code, rec3.Body.String())
 	}
 }
