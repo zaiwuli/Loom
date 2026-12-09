@@ -249,9 +249,23 @@ func (o CleanOptions) ShouldStripMeaningless() bool {
 }
 
 type FolderYearOverride struct {
-	Keyword string `json:"keyword"`
+	CID     string `json:"cid,omitempty"`
+	Keyword string `json:"keyword,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Year    int    `json:"year"`
+}
+
+func isNumericCID(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < 4 || s[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 type MediaExtensions struct {
@@ -564,11 +578,27 @@ func (cfg *RuleConfig) Normalize() {
 
 	validOverrides := make([]FolderYearOverride, 0)
 	for _, ov := range cfg.FolderYearOverrides {
-		kw := strings.TrimSpace(ov.Keyword)
-		if kw == "" {
-			kw = strings.TrimSpace(ov.Folder)
+		if ov.Year < 1990 || ov.Year > 2099 {
+			continue
 		}
-		if kw != "" && ov.Year >= 1990 && ov.Year <= 2099 {
+		cid := strings.TrimSpace(ov.CID)
+		kw := strings.TrimSpace(ov.Keyword)
+		folder := strings.TrimSpace(ov.Folder)
+		if cid == "" && isNumericCID(kw) {
+			cid = kw
+			kw = ""
+		} else if cid == "" && kw == "" && isNumericCID(folder) {
+			cid = folder
+			folder = ""
+		}
+		if cid != "" {
+			validOverrides = append(validOverrides, FolderYearOverride{CID: cid, Folder: folder, Year: ov.Year})
+			continue
+		}
+		if kw == "" {
+			kw = folder
+		}
+		if kw != "" {
 			validOverrides = append(validOverrides, FolderYearOverride{Keyword: kw, Year: ov.Year})
 		}
 	}
@@ -594,13 +624,49 @@ func (cfg RuleConfig) EffectiveArchiveExts() map[string]bool {
 }
 
 func (cfg RuleConfig) MatchFolderYearOverride(pathStr string) int {
-	if len(cfg.FolderYearOverrides) == 0 || pathStr == "" {
+	return cfg.MatchFolderYearOverrideWithCIDs(pathStr, nil)
+}
+
+// MatchFolderYearOverrideWithCIDs checks explicit CID=Year rules first (nearest ancestor CID wins),
+// then falls back to legacy folder keyword overrides for backward compatibility.
+func (cfg RuleConfig) MatchFolderYearOverrideWithCIDs(pathStr string, ancestorCIDs []string) int {
+	if len(cfg.FolderYearOverrides) == 0 {
+		return 0
+	}
+	if len(ancestorCIDs) > 0 {
+		cidYear := make(map[string]int, len(cfg.FolderYearOverrides))
+		for _, ov := range cfg.FolderYearOverrides {
+			if ov.Year < 1990 || ov.Year > 2099 {
+				continue
+			}
+			cid := strings.TrimSpace(ov.CID)
+			if cid == "" && isNumericCID(ov.Keyword) {
+				cid = strings.TrimSpace(ov.Keyword)
+			}
+			if cid != "" {
+				cidYear[cid] = ov.Year
+			}
+		}
+		for _, cid := range ancestorCIDs {
+			c := strings.TrimSpace(cid)
+			if y, ok := cidYear[c]; ok && y >= 1990 && y <= 2099 {
+				return y
+			}
+		}
+	}
+	if pathStr == "" {
 		return 0
 	}
 	lower := strings.ToLower(pathStr)
 	for _, ov := range cfg.FolderYearOverrides {
+		if ov.Year < 1990 || ov.Year > 2099 {
+			continue
+		}
+		if strings.TrimSpace(ov.CID) != "" || isNumericCID(ov.Keyword) {
+			continue
+		}
 		kw := strings.ToLower(strings.TrimSpace(ov.Keyword))
-		if kw != "" && ov.Year >= 1990 && ov.Year <= 2099 && strings.Contains(lower, kw) {
+		if kw != "" && strings.Contains(lower, kw) {
 			return ov.Year
 		}
 	}

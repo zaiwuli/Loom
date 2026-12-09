@@ -277,19 +277,40 @@ func MergeRulePatch(cfg *RuleConfig, patch RulePatch) RulePatchResult {
 	if len(patch.AddFolderYearOverrides) > 0 {
 		seenOv := make(map[string]bool, len(cfg.FolderYearOverrides))
 		for _, ov := range cfg.FolderYearOverrides {
-			seenOv[strings.ToLower(strings.TrimSpace(ov.Keyword))] = true
+			if c := strings.TrimSpace(ov.CID); c != "" {
+				seenOv["cid:"+c] = true
+			} else if k := strings.ToLower(strings.TrimSpace(ov.Keyword)); k != "" {
+				seenOv["kw:"+k] = true
+			}
 		}
 		for _, ov := range patch.AddFolderYearOverrides {
+			if ov.Year < 1990 || ov.Year > 2099 {
+				continue
+			}
+			cid := strings.TrimSpace(ov.CID)
 			kw := strings.TrimSpace(ov.Keyword)
+			if cid == "" && isNumericCID(kw) {
+				cid = kw
+				kw = ""
+			}
+			if cid != "" {
+				key := "cid:" + cid
+				if !seenOv[key] {
+					seenOv[key] = true
+					cfg.FolderYearOverrides = append(cfg.FolderYearOverrides, FolderYearOverride{CID: cid, Folder: strings.TrimSpace(ov.Folder), Year: ov.Year})
+					res.AddedYearOverrides++
+				}
+				continue
+			}
 			if kw == "" {
 				kw = strings.TrimSpace(ov.Folder)
 			}
-			if kw == "" || ov.Year < 1990 || ov.Year > 2099 {
+			if kw == "" {
 				continue
 			}
-			k := strings.ToLower(kw)
-			if !seenOv[k] {
-				seenOv[k] = true
+			key := "kw:" + strings.ToLower(kw)
+			if !seenOv[key] {
+				seenOv[key] = true
 				cfg.FolderYearOverrides = append(cfg.FolderYearOverrides, FolderYearOverride{Keyword: kw, Year: ov.Year})
 				res.AddedYearOverrides++
 			}

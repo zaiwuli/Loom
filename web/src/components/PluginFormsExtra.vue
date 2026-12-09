@@ -1,7 +1,7 @@
 <script setup>
 import { ref, watch, onMounted } from 'vue'
 import { api } from '../api/client'
-import { displayCIDName } from '../api/cidNames'
+import { displayCIDName, rememberCIDName } from '../api/cidNames'
 import ToggleSwitch from './ToggleSwitch.vue'
 
 const props = defineProps({
@@ -20,6 +20,46 @@ let loadSeq = 0
 
 // 2. Year rules (bound to props.rules)
 const yearForm = ref({ delete_before_year: 2020, overridesText: '' })
+const quickOverrideYear = ref(new Date().getFullYear())
+
+function parseYearOverrideLines(text) {
+  return String(text || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.includes('='))
+    .map((l) => {
+      const i = l.lastIndexOf('=')
+      const left = l.slice(0, i).trim()
+      const yr = Number(l.slice(i + 1).trim())
+      const isCid = /^[1-9]\d{3,}$/.test(left)
+      return { left, isCid, year: yr }
+    })
+    .filter((x) => x.left && Number.isFinite(x.year) && x.year >= 1990 && x.year <= 2099)
+}
+
+function pickYearOverrideFolder() {
+  emit('open-picker', (f) => {
+    if (!f?.cid) return
+    if (f.name) rememberCIDName(f.cid, f.name)
+    const yr = Number(quickOverrideYear.value)
+    const safeYear = Number.isFinite(yr) && yr >= 1990 && yr <= 2099 ? yr : new Date().getFullYear()
+    const lines = String(yearForm.value.overridesText || '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+    const idx = lines.findIndex((l) => l.split('=')[0].trim() === String(f.cid))
+    const entry = `${f.cid}=${safeYear}`
+    if (idx >= 0) lines[idx] = entry
+    else lines.push(entry)
+    yearForm.value.overridesText = lines.join('\n')
+  })
+}
+
+function removeYearOverrideAt(idx) {
+  const rows = parseYearOverrideLines(yearForm.value.overridesText)
+  rows.splice(idx, 1)
+  yearForm.value.overridesText = rows.map((x) => `${x.left}=${x.year}`).join('\n')
+}
 
 // 3. Junk & Dedup (bound to props.rules)
 const junkForm = ref({ small_video_mb: 100, ad_keyword_max_mb: 20, ad_exts_text: '', ad_keywords_text: '' })
@@ -118,7 +158,9 @@ function syncFromRules() {
   if (!r) return
   yearForm.value = {
     delete_before_year: r.delete_before_year ?? 2020,
-    overridesText: (r.folder_year_overrides || []).map((x) => `${x.keyword || x.folder}=${x.year}`).join('\n')
+    overridesText: (r.folder_year_overrides || [])
+      .map((x) => `${x.cid || x.keyword || x.folder}=${x.year}`)
+      .join('\n')
   }
   junkForm.value = {
     small_video_mb: r.small_video_mb ?? 100,
@@ -194,14 +236,9 @@ function saveYearRules() {
   const next = JSON.parse(JSON.stringify(props.rules))
   const parsedYear = Number(yearForm.value.delete_before_year)
   next.delete_before_year = Number.isFinite(parsedYear) && parsedYear >= 0 ? parsedYear : 2020
-  next.folder_year_overrides = yearForm.value.overridesText
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l.includes('='))
-    .map((l) => {
-      const i = l.lastIndexOf('=')
-      return { keyword: l.slice(0, i).trim(), year: Number(l.slice(i + 1).trim()) || 2025 }
-    })
+  next.folder_year_overrides = parseYearOverrideLines(yearForm.value.overridesText).map((x) =>
+    x.isCid ? { cid: x.left, year: x.year } : { keyword: x.left, year: x.year }
+  )
   emit('save-rules', next, '年份与日期规则已保存')
 }
 
@@ -480,9 +517,48 @@ defineExpose({ save, saving })
       <input v-model.number="yearForm.delete_before_year" type="number" min="0" max="2035" class="w-full sm:w-48 h-10 px-3 rounded-xl text-sm border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent" />
       <p class="text-xs text-ink-muted">早于该年份的资源归入待删除/旧资源桶；填 0 可关闭旧年份隔离</p>
     </div>
-    <div class="lg:col-span-8">
-      <label class="block text-sm font-semibold text-ink-secondary mb-1.5">指定目录强制年份映射（每行一条，格式：目录名=年份，如 2024合集=2024）</label>
-      <textarea v-model="yearForm.overridesText" rows="5" placeholder="经典收藏=2023&#10;年度精选=2025" class="w-full p-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"></textarea>
+    <div class="lg:col-span-8 space-y-3">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <label class="block text-sm font-semibold text-ink-secondary">指定目录强制年份映射（格式：<code class="font-mono text-xs px-1 py-0.5 rounded bg-subtle">CID=年份</code>，每行一条）</label>
+        <div class="flex items-center gap-1.5">
+          <input
+            v-model.number="quickOverrideYear"
+            type="number"
+            min="1990"
+            max="2099"
+            title="选目录时默认填入的年份"
+            class="w-20 h-8 px-2 rounded-lg text-xs font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"
+          />
+          <button
+            type="button"
+            class="h-8 px-3 rounded-lg bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-semibold transition-colors whitespace-nowrap"
+            @click="pickYearOverrideFolder"
+          >
+            + 选择 115 目录
+          </button>
+        </div>
+      </div>
+      <textarea
+        v-model="yearForm.overridesText"
+        rows="4"
+        placeholder="3580023465454863623=2026&#10;3578717223914571707=2025"
+        class="w-full p-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"
+      ></textarea>
+      <p class="text-xs text-ink-muted">
+        该 CID 及其子目录下的无年份文件会自动补全此年份并归入对应年份目录（不覆盖文件自身已标注的年份）；点「选择 115 目录」可自动填入 CID。
+      </p>
+      <div v-if="parseYearOverrideLines(yearForm.overridesText).length" class="flex flex-wrap gap-2 pt-0.5">
+        <span
+          v-for="(row, idx) in parseYearOverrideLines(yearForm.overridesText)"
+          :key="row.left + '_' + idx"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs border border-subtle bg-subtle/50 text-ink"
+        >
+          <span class="font-mono text-ink-secondary">{{ row.left }}</span>
+          <span v-if="row.isCid" class="text-ink-muted">({{ displayCIDName(row.left, '', '目录') }})</span>
+          <span class="font-semibold text-accent">→ {{ row.year }}年</span>
+          <button type="button" class="text-ink-muted hover:text-rose-500 text-sm leading-none ml-0.5" title="移除" @click="removeYearOverrideAt(idx)">×</button>
+        </span>
+      </div>
     </div>
   </div>
 

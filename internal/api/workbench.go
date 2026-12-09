@@ -180,6 +180,10 @@ func (s *Server) handlePutUnpack(w http.ResponseWriter, r *http.Request) {
 }
 
 func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archive.RuleConfig, junkSHA1 map[string]string) (string, string, string, bool) {
+	return matchCategoryWithCIDs(name, relPath, sha1, size, isDir, cfg, junkSHA1, nil)
+}
+
+func matchCategoryWithCIDs(name, relPath, sha1 string, size int64, isDir bool, cfg archive.RuleConfig, junkSHA1 map[string]string, ancestorCIDs []string) (string, string, string, bool) {
 	lower := strings.ToLower(name)
 	ext := strings.ToLower(filepath.Ext(name))
 
@@ -213,7 +217,7 @@ func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archi
 
 	// 2. Old year quarantine -> action_type="delete" (move to 待删除/)
 	if cfg.DeleteBeforeYear > 1990 {
-		yr := cfg.MatchFolderYearOverride(relPath)
+		yr := cfg.MatchFolderYearOverrideWithCIDs(relPath, ancestorCIDs)
 		if yr == 0 {
 			yr = archive.ExtractDate(name).Year
 		}
@@ -289,7 +293,7 @@ func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archi
 		dt := archive.ExtractDate(name)
 		yr, mo := dt.Year, dt.Month
 		if yr == 0 {
-			yr = cfg.MatchFolderYearOverride(relPath)
+			yr = cfg.MatchFolderYearOverrideWithCIDs(relPath, ancestorCIDs)
 		}
 		if yr > 1990 && mo >= 1 && mo <= 12 {
 			return dateTreeCat.Name, fmt.Sprintf("%s/%d年/%04d-%02d", baseTarget, yr, yr, mo), "move", false

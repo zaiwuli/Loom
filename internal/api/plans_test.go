@@ -545,3 +545,72 @@ func TestHandleMarkTaskOrganized(t *testing.T) {
 		t.Fatalf("expected 409 for running task #%d, got %d body=%s", runningTask.ID, rec3.Code, rec3.Body.String())
 	}
 }
+
+func TestCIDFolderYearOverrideInSnapshot(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "loom.db"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer st.Close()
+	cfg := archive.DefaultRuleConfig()
+	cfg.FolderYearOverrides = []archive.FolderYearOverride{
+		{Keyword: "3580023465454863623", Year: 2026}, // numeric keyword auto-normalizes into CID
+	}
+	if err := st.SaveRules(t.Context(), cfg); err != nil {
+		t.Fatalf("SaveRules: %v", err)
+	}
+	loaded, err := st.LoadRules(t.Context())
+	if err != nil || len(loaded.FolderYearOverrides) != 1 || loaded.FolderYearOverrides[0].CID != "3580023465454863623" {
+		t.Fatalf("expected normalized CID override, got %+v err=%v", loaded.FolderYearOverrides, err)
+	}
+
+	s := &Server{store: st}
+	snap := WorkbenchSnapshot{
+		SourceCID: "3578717223914571707",
+		DirNodes: map[string]SnapshotDirNode{
+			"3580023465454863623": {CID: "3580023465454863623", ParentCID: "3578717223914571707", Name: "待定2026"},
+			"3580099999999999999": {CID: "3580099999999999999", ParentCID: "3580023465454863623", Name: "子目录"},
+			"3580011111111111111": {CID: "3580011111111111111", ParentCID: "3578717223914571707", Name: "其他目录"},
+		},
+		Entries: []SnapshotRawEntry{
+			{
+				FID:       "f_nested_undated",
+				ParentCID: "3580099999999999999", // nested child under overridden CID 3580023465454863623
+				Name:      "www.98T.la@11-22流出酒店偷拍❤️测试.mp4",
+				OrigPath:  "待定2026/子目录/www.98T.la@11-22流出酒店偷拍❤️测试.mp4",
+				Size:      300 * 1024 * 1024,
+			},
+			{
+				FID:       "f_has_own_year",
+				ParentCID: "3580023465454863623", // own year 2024 must NOT be overwritten by 2026
+				Name:      "www.98T.la@2024-05-01酒店偷拍旧作.mp4",
+				OrigPath:  "待定2026/www.98T.la@2024-05-01酒店偷拍旧作.mp4",
+				Size:      300 * 1024 * 1024,
+			},
+			{
+				FID:       "f_other_dir",
+				ParentCID: "3580011111111111111", // unrelated CID -> stays undated month-day
+				Name:      "www.98T.la@11-22流出酒店偷拍❤️未定年.mp4",
+				OrigPath:  "其他目录/www.98T.la@11-22流出酒店偷拍❤️未定年.mp4",
+				Size:      300 * 1024 * 1024,
+			},
+		},
+	}
+
+	items, err := s.computeItemsFromSnapshot(t.Context(), snap)
+	if err != nil {
+		t.Fatalf("computeItemsFromSnapshot: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("expected 3 items, got %d", len(items))
+	}
+	if items[0].ProposedName != "2026-11-22 流出测试.mp4" || items[0].TargetSubdir != "酒店偷拍/2026年/2026-11" {
+		t.Fatalf("CID override nested item mismatch: name=%q dir=%q", items[0].ProposedName, items[0].TargetSubdir)
+	}
+	if items[1].ProposedName != "2024-05-01 旧作.mp4" || items[1].TargetSubdir != "酒店偷拍/2024年/2024-05" {
+		t.Fatalf("own-year item must keep 2024: name=%q dir=%q", items[1].ProposedName, items[1].TargetSubdir)
+	}
+	if items[2].ProposedName != "11-22 流出未定年.mp4" || items[2].TargetSubdir != "酒店偷拍/未标注日期/仅标注月日_无年份" {
+		t.Fatalf("unrelated CID item mismatch: name=%q dir=%q", items[2].ProposedName, items[2].TargetSubdir)
+	}
+}

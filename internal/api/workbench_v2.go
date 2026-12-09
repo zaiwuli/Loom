@@ -206,6 +206,37 @@ func (s *Server) handleSyncOutputIndex(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func collectSnapshotAncestorCIDs(snap WorkbenchSnapshot, ent SnapshotRawEntry) []string {
+	out := make([]string, 0, 6)
+	seen := make(map[string]bool, 6)
+	add := func(cid string) {
+		c := strings.TrimSpace(cid)
+		if c == "" || c == "0" || seen[c] {
+			return
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	if ent.IsDir {
+		add(ent.FID)
+	}
+	cur := strings.TrimSpace(ent.ParentCID)
+	for depth := 0; depth < 16 && cur != "" && cur != "0"; depth++ {
+		if seen[cur] {
+			break
+		}
+		seen[cur] = true
+		out = append(out, cur)
+		node, ok := snap.DirNodes[cur]
+		if !ok {
+			break
+		}
+		cur = strings.TrimSpace(node.ParentCID)
+	}
+	add(snap.SourceCID)
+	return out
+}
+
 func (s *Server) computeItemsFromSnapshot(ctx context.Context, snap WorkbenchSnapshot) ([]WorkbenchPlanItem, error) {
 	rulesCfg, err := s.store.LoadRules(ctx)
 	if err != nil {
@@ -229,12 +260,19 @@ func (s *Server) computeItemsFromSnapshot(ctx context.Context, snap WorkbenchSna
 	items := make([]WorkbenchPlanItem, 0, len(snap.Entries))
 
 	for _, ent := range snap.Entries {
-		cleanName := archive.CleanNameWithOptions(ent.Name, ent.IsDir, "", rulesCfg.StripPrefixes, rulesCfg.CleanOptions)
+		ancestorCIDs := collectSnapshotAncestorCIDs(snap, ent)
+		cleanOpts := rulesCfg.CleanOptions
+		if !archive.ExtractDate(ent.Name).HasYear() {
+			if overrideYr := rulesCfg.MatchFolderYearOverrideWithCIDs(ent.OrigPath, ancestorCIDs); overrideYr >= 1990 && overrideYr <= 2099 {
+				cleanOpts.ForcedYear = overrideYr
+			}
+		}
+		cleanName := archive.CleanNameWithOptions(ent.Name, ent.IsDir, "", rulesCfg.StripPrefixes, cleanOpts)
 		if cleanName == "" {
 			cleanName = ent.Name
 		}
 		cleanName = archive.SafeTruncateFilename(cleanName, archive.DefaultMaxFilenameBytes)
-		catName, targetSub, actType, revReq := matchCategory(ent.Name, ent.OrigPath, ent.SHA1, ent.Size, ent.IsDir, rulesCfg, junkSHA1)
+		catName, targetSub, actType, revReq := matchCategoryWithCIDs(ent.Name, ent.OrigPath, ent.SHA1, ent.Size, ent.IsDir, rulesCfg, junkSHA1, ancestorCIDs)
 		reason := ""
 
 		// Cross-library & intra-batch SHA1 deduplication (zero extra 115 API calls!)
