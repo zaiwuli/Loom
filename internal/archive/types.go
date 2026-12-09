@@ -1,6 +1,8 @@
 package archive
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -103,6 +105,31 @@ type AuthorRule struct {
 	Keywords []string `json:"keywords"`
 }
 
+// UnmarshalJSON allows AuthorRule to accept either a full object or a shorthand folder/keyword string.
+func (a *AuthorRule) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			*a = AuthorRule{}
+			return nil
+		}
+		*a = AuthorRule{Folder: s, Keywords: []string{s}}
+		return nil
+	}
+	type rawAuthorRule AuthorRule
+	var aux rawAuthorRule
+	if err := json.Unmarshal(trimmed, &aux); err != nil {
+		return err
+	}
+	*a = AuthorRule(aux)
+	return nil
+}
+
 type CategoryRule struct {
 	ID            string       `json:"id"`
 	Name          string       `json:"name"`
@@ -124,6 +151,38 @@ type RegexRule struct {
 	Mode        string `json:"mode,omitempty"` // strip | meaningless
 	Enabled     bool   `json:"enabled"`
 	Description string `json:"description,omitempty"`
+}
+
+// UnmarshalJSON allows RegexRule to accept either a full JSON object
+// or a plain regex pattern string (e.g. "^prefix\\d+@+") emitted by external AI rule patches.
+func (r *RegexRule) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		var pat string
+		if err := json.Unmarshal(trimmed, &pat); err != nil {
+			return err
+		}
+		*r = RegexRule{
+			Pattern: strings.TrimSpace(pat),
+			Mode:    "strip",
+			Enabled: true,
+		}
+		return nil
+	}
+	type rawRegexRule RegexRule
+	var aux struct {
+		rawRegexRule
+		Regex string `json:"regex,omitempty"`
+	}
+	if err := json.Unmarshal(trimmed, &aux); err != nil {
+		return err
+	}
+	out := RegexRule(aux.rawRegexRule)
+	if strings.TrimSpace(out.Pattern) == "" && strings.TrimSpace(aux.Regex) != "" {
+		out.Pattern = strings.TrimSpace(aux.Regex)
+	}
+	*r = out
+	return nil
 }
 
 func DefaultRegexRules() []RegexRule {

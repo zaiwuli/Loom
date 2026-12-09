@@ -407,7 +407,7 @@ async function onUploadPlanFile(ev) {
     const res = await api('/api/v1/plans/import', {
       method: 'POST',
       body: { payload, root_cid: scanCid.value || '' },
-      timeoutMs: 60000
+      timeoutMs: 180000
     })
     activeGitPlanPath.value = ''
     applyImportedPlan(res, '已导入整理方案')
@@ -604,7 +604,7 @@ async function pullGitPlan(filePath) {
     const res = await api('/api/v1/plans/git-pull', {
       method: 'POST',
       body: { path: filePath, root_cid: scanCid.value || '' },
-      timeoutMs: 60000
+      timeoutMs: 180000
     })
     activeGitPlanPath.value = filePath
     applyImportedPlan(res, '已从 Git 拉取方案')

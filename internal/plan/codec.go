@@ -281,22 +281,31 @@ func DecodeTextBytes(raw []byte) string {
 	return string(raw)
 }
 
-// StripSingleRoot removes the single top-level wrapper folder emitted by 115 Web's export_dir
-// (e.g. "|——待整理" wrapping all children) so every path is cleanly relative to the exported CID.
+// StripSingleRoot removes the top-level wrapper folder(s) emitted by 115 Web's export_dir
+// (e.g. "|——待整理" or "|——根目录" -> "|  |——123" wrapping all children) so every path is
+// cleanly relative to the exported CID.
 func StripSingleRoot(nodes []TreeNode) []TreeNode {
-	if len(nodes) <= 1 || !nodes[0].IsDir || strings.Contains(nodes[0].Path, "/") {
-		return nodes
-	}
-	prefix := nodes[0].Path + "/"
-	for _, n := range nodes[1:] {
-		if !strings.HasPrefix(n.Path, prefix) {
-			return nodes
+	stripOnce := func(in []TreeNode) ([]TreeNode, string, bool) {
+		if len(in) <= 1 || !in[0].IsDir || strings.Contains(in[0].Path, "/") {
+			return in, "", false
 		}
+		rootName := in[0].Path
+		prefix := rootName + "/"
+		for _, n := range in[1:] {
+			if !strings.HasPrefix(n.Path, prefix) {
+				return in, "", false
+			}
+		}
+		out := make([]TreeNode, 0, len(in)-1)
+		for _, n := range in[1:] {
+			n.Path = strings.TrimPrefix(n.Path, prefix)
+			out = append(out, n)
+		}
+		return out, rootName, true
 	}
-	out := make([]TreeNode, 0, len(nodes)-1)
-	for _, n := range nodes[1:] {
-		n.Path = strings.TrimPrefix(n.Path, prefix)
-		out = append(out, n)
+	out, stripped, ok := stripOnce(nodes)
+	if ok && (stripped == "根目录" || stripped == "115 根目录") {
+		out, _, _ = stripOnce(out)
 	}
 	return out
 }

@@ -2,12 +2,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
+	"github.com/zaiwuli/Loom/internal/p115"
 	"github.com/zaiwuli/Loom/internal/plan"
 	"github.com/zaiwuli/Loom/internal/storage"
 )
@@ -204,5 +206,79 @@ func TestNormalizeGitHubRepo(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("normalizeGitHubRepo(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestResolvePlanPathsOn115DeepAndWrapperStrip(t *testing.T) {
+	tree := map[string][]p115.CloudFile{
+		"cid_123": {
+			{FID: "cid_off", Name: "离线下载", IsDir: true},
+			{FID: "cid_ext", Name: "解压输出", IsDir: true},
+			{FID: "cid_unused", Name: "无关目录", IsDir: true},
+		},
+		"cid_off": {
+			{FID: "cid_2026", Name: "2026年", IsDir: true},
+		},
+		"cid_2026": {
+			{FID: "cid_10", Name: "2026-10", IsDir: true},
+		},
+		"cid_10": {
+			{FID: "cid_23", Name: "2026-10-23", IsDir: true},
+		},
+		"cid_23": {
+			{FID: "dir_bundle", Name: "原子目录A", IsDir: true},
+			{FID: "file_vid", Name: "测试视频.mp4", IsDir: false, Size: 2048},
+		},
+		"cid_ext": {
+			{FID: "file_ext", Name: "解压片.mkv", IsDir: false, Size: 4096},
+		},
+	}
+
+	visited := make(map[string]int)
+	listDir := func(_ context.Context, cid string) ([]p115.CloudFile, error) {
+		visited[cid]++
+		return tree[cid], nil
+	}
+
+	origPaths := []string{
+		"123/离线下载/2026年/2026-10/2026-10-23/原子目录A",
+		"123/离线下载/2026年/2026-10/2026-10-23/测试视频.mp4",
+		"123/解压输出/解压片.mkv",
+	}
+
+	p2f, p2s, p2p, truncated, _, err := resolvePlanPathsOn115(t.Context(), listDir, "cid_123", origPaths)
+	if err != nil {
+		t.Fatalf("resolvePlanPathsOn115: %v", err)
+	}
+	if truncated {
+		t.Fatalf("expected truncated=false")
+	}
+	if p2f[origPaths[0]] != "dir_bundle" || p2p[origPaths[0]] != "cid_23" {
+		t.Fatalf("deep dir mismatch: fid=%q parent=%q", p2f[origPaths[0]], p2p[origPaths[0]])
+	}
+	if p2f[origPaths[1]] != "file_vid" || p2s[origPaths[1]] != 2048 || p2p[origPaths[1]] != "cid_23" {
+		t.Fatalf("deep file mismatch: fid=%q size=%d parent=%q", p2f[origPaths[1]], p2s[origPaths[1]], p2p[origPaths[1]])
+	}
+	if p2f[origPaths[2]] != "file_ext" || p2p[origPaths[2]] != "cid_ext" {
+		t.Fatalf("second branch mismatch: fid=%q parent=%q", p2f[origPaths[2]], p2p[origPaths[2]])
+	}
+	if visited["cid_unused"] != 0 {
+		t.Fatalf("expected unrelated dir cid_unused not to be listed, got %d calls", visited["cid_unused"])
+	}
+}
+
+func TestDetectPlanWrapperPrefix(t *testing.T) {
+	rootChildren := map[string]bool{"离线下载": true, "解压输出": true}
+	if got := detectPlanWrapperPrefix([]string{"123/离线下载/a.mp4", "123/解压输出/b.mp4"}, rootChildren); got != "123/" {
+		t.Fatalf("single wrapper = %q, want 123/", got)
+	}
+	if got := detectPlanWrapperPrefix([]string{"根目录/123/离线下载/a.mp4"}, rootChildren); got != "根目录/123/" {
+		t.Fatalf("double wrapper = %q, want 根目录/123/", got)
+	}
+	if got := detectPlanWrapperPrefix([]string{"离线下载/a.mp4"}, rootChildren); got != "" {
+		t.Fatalf("no wrapper = %q, want empty", got)
+	}
+	if got := detectPlanWrapperPrefix([]string{"别的目录/不存在/a.mp4"}, rootChildren); got != "" {
+		t.Fatalf("unrelated path must not strip, got %q", got)
 	}
 }

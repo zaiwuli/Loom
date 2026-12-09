@@ -87,6 +87,20 @@ func TestParse115WebExportDirAndStripSingleRoot(t *testing.T) {
 	if nodes[0].Path != "电影A.mkv" || nodes[1].Path != "子目录" || !nodes[1].IsDir || nodes[3].Path != "子目录/深层目录/花絮.mp4" {
 		t.Fatalf("unexpected 115 web tree parse result: %+v", nodes)
 	}
+
+	// Subfolder export wrapped in synthetic "根目录" -> "123" -> children should strip both wrappers.
+	nestedRaw := "|——根目录\r\n|  |——123\r\n|  |  |——离线下载\r\n|  |  |  |——demo.mp4\r\n|  |  |——解压输出\r\n|  |  |  |——clip.mp4"
+	nested := StripSingleRoot(Parse115TextTree(nestedRaw))
+	if len(nested) != 4 || nested[0].Path != "离线下载" || nested[1].Path != "离线下载/demo.mp4" || nested[2].Path != "解压输出" {
+		t.Fatalf("expected double wrapper 根目录/123 to be stripped, got: %+v", nested)
+	}
+
+	// Root export ("根目录" -> multiple top folders) must only strip "根目录" once.
+	rootRaw := "|——根目录\r\n|  |——目录A\r\n|  |  |——a.mp4\r\n|  |——目录B\r\n|  |  |——b.mp4"
+	rootNodes := StripSingleRoot(Parse115TextTree(rootRaw))
+	if len(rootNodes) != 4 || rootNodes[0].Path != "目录A" || rootNodes[2].Path != "目录B" {
+		t.Fatalf("expected root export to keep top folders, got: %+v", rootNodes)
+	}
 }
 
 func TestDecodeTextBytesUTF16LE(t *testing.T) {

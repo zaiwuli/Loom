@@ -1,6 +1,9 @@
 package archive
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestMergeRulePatchCategoriesAndRules(t *testing.T) {
 	cfg := DefaultRuleConfig()
@@ -92,5 +95,50 @@ func TestExtractSeriesKeyAndGuardrails(t *testing.T) {
 		if bk, bf := ExtractSeriesKey(bad, prefixes); bk != "" || bf != "" {
 			t.Fatalf("ExtractSeriesKey(%q) should be rejected by guardrail, got (%q, %q)", bad, bk, bf)
 		}
+	}
+}
+
+func TestRulePatchUnmarshalStringRegexAndAuthorShorthand(t *testing.T) {
+	raw := `{
+		"summary": "AI string regex shorthand",
+		"category_patches": [
+			{
+				"category_name": "大神约拍与私拍泄密",
+				"add_sub_rules": ["乐橙", {"folder": "杏吧", "keywords": ["杏吧"]}]
+			}
+		],
+		"add_regex_rules": [
+			"^苹果原相机\\d+@+",
+			{"name": "别名正则", "regex": "^www\\.demo\\.cc@"},
+			{"id": "keep_disabled", "name": "保留禁用态", "pattern": "^foo_", "enabled": false}
+		]
+	}`
+	var patch RulePatch
+	if err := json.Unmarshal([]byte(raw), &patch); err != nil {
+		t.Fatalf("json.Unmarshal RulePatch failed: %v", err)
+	}
+	if len(patch.AddRegexRules) != 3 {
+		t.Fatalf("AddRegexRules len = %d, want 3", len(patch.AddRegexRules))
+	}
+	if patch.AddRegexRules[0].Pattern != `^苹果原相机\d+@+` || patch.AddRegexRules[0].Mode != "strip" || !patch.AddRegexRules[0].Enabled {
+		t.Fatalf("unexpected string RegexRule: %+v", patch.AddRegexRules[0])
+	}
+	if patch.AddRegexRules[1].Pattern != `^www\.demo\.cc@` || patch.AddRegexRules[1].Name != "别名正则" {
+		t.Fatalf("unexpected regex-alias RegexRule: %+v", patch.AddRegexRules[1])
+	}
+	if patch.AddRegexRules[2].Enabled {
+		t.Fatalf("explicit enabled:false must be preserved on object RegexRule: %+v", patch.AddRegexRules[2])
+	}
+	if len(patch.CategoryPatches) != 1 || len(patch.CategoryPatches[0].AddSubRules) != 2 {
+		t.Fatalf("unexpected category patches: %+v", patch.CategoryPatches)
+	}
+	if sr := patch.CategoryPatches[0].AddSubRules[0]; sr.Folder != "乐橙" || len(sr.Keywords) != 1 || sr.Keywords[0] != "乐橙" {
+		t.Fatalf("unexpected shorthand AuthorRule: %+v", sr)
+	}
+
+	cfg := DefaultRuleConfig()
+	res := MergeRulePatch(&cfg, patch)
+	if res.AddedRegexes != 3 {
+		t.Fatalf("AddedRegexes = %d, want 3", res.AddedRegexes)
 	}
 }

@@ -376,6 +376,193 @@ func (s *Server) export115TreeCloudFull(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
+// detectPlanWrapperPrefix detects a redundant outer wrapper prefix (e.g. "123/" or "根目录/123/")
+// emitted by 115 cloud dir export when every lookup path starts with that prefix, the first segment
+// does NOT exist directly under rootCID, and stripping the prefix matches at least one real child of rootCID.
+func detectPlanWrapperPrefix(paths []string, rootChildren map[string]bool) string {
+	if len(paths) == 0 || len(rootChildren) == 0 {
+		return ""
+	}
+	sample := make([]string, 0, len(paths))
+	for _, p := range paths {
+		p = strings.Trim(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "/")
+		if p != "" {
+			sample = append(sample, p)
+		}
+	}
+	if len(sample) == 0 {
+		return ""
+	}
+	firstSeg := strings.SplitN(sample[0], "/", 2)[0]
+	if rootChildren[firstSeg] {
+		return ""
+	}
+	for depth := 1; depth <= 2; depth++ {
+		parts0 := strings.Split(sample[0], "/")
+		if len(parts0) <= depth {
+			continue
+		}
+		candPrefix := strings.Join(parts0[:depth], "/") + "/"
+		allMatch := true
+		hitChild := false
+		for _, p := range sample {
+			if !strings.HasPrefix(p, candPrefix) {
+				allMatch = false
+				break
+			}
+			rest := strings.TrimPrefix(p, candPrefix)
+			nextSeg := strings.SplitN(rest, "/", 2)[0]
+			if rootChildren[nextSeg] {
+				hitChild = true
+			}
+		}
+		if allMatch && hitChild {
+			return candPrefix
+		}
+	}
+	return ""
+}
+
+func (s *Server) listAll115DirItems(ctx context.Context, client *p115.Client, cid string) ([]p115.CloudFile, error) {
+	const maxPages = 10
+	var out []p115.CloudFile
+	offset := 0
+	for pageNum := 0; pageNum < maxPages; pageNum++ {
+		if err := s.gateway.Acquire(ctx, p115.P0Interactive); err != nil {
+			return out, err
+		}
+		page, err := client.Files(ctx, cid, offset)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, page.Files...)
+		if page.NextOffset == nil || *page.NextOffset <= offset {
+			break
+		}
+		offset = *page.NextOffset
+	}
+	return out, nil
+}
+
+// resolvePlanPathsOn115 resolves exact relative paths from a plan against 115 by listing only
+// the ancestor directories referenced by the plan items (supporting arbitrary depth and auto-stripping
+// redundant export wrapper root prefixes like "123/" or "根目录/123/").
+func resolvePlanPathsOn115(
+	ctx context.Context,
+	listDir func(ctx context.Context, cid string) ([]p115.CloudFile, error),
+	rootCID string,
+	origPaths []string,
+) (map[string]string, map[string]int64, map[string]string, bool, string, error) {
+	pathToFID := make(map[string]string, len(origPaths))
+	pathToSize := make(map[string]int64, len(origPaths))
+	pathToParent := make(map[string]string, len(origPaths))
+
+	rootFiles, err := listDir(ctx, rootCID)
+	if err != nil {
+		return pathToFID, pathToSize, pathToParent, false, "", err
+	}
+
+	entryByRel := make(map[string]p115.CloudFile, len(rootFiles))
+	parentByRel := make(map[string]string, len(rootFiles))
+	dirCID := make(map[string]string, 64)
+	rootChildren := make(map[string]bool, len(rootFiles))
+	for _, f := range rootFiles {
+		entryByRel[f.Name] = f
+		parentByRel[f.Name] = rootCID
+		rootChildren[f.Name] = true
+		if f.IsDir && f.FID != "" {
+			dirCID[f.Name] = f.FID
+		}
+	}
+
+	stripPrefix := detectPlanWrapperPrefix(origPaths, rootChildren)
+
+	normToRel := make(map[string]string, len(origPaths))
+	neededDirSet := make(map[string]bool)
+	for _, raw := range origPaths {
+		norm := strings.Trim(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+		if norm == "" {
+			continue
+		}
+		if _, seen := normToRel[norm]; seen {
+			continue
+		}
+		rel := norm
+		if stripPrefix != "" {
+			rel = strings.TrimPrefix(norm, stripPrefix)
+		}
+		normToRel[norm] = rel
+		parts := strings.Split(rel, "/")
+		for depth := 1; depth < len(parts); depth++ {
+			neededDirSet[strings.Join(parts[:depth], "/")] = true
+		}
+	}
+
+	neededDirs := make([]string, 0, len(neededDirSet))
+	for d := range neededDirSet {
+		neededDirs = append(neededDirs, d)
+	}
+	sort.Slice(neededDirs, func(i, j int) bool {
+		di := strings.Count(neededDirs[i], "/")
+		dj := strings.Count(neededDirs[j], "/")
+		if di != dj {
+			return di < dj
+		}
+		return neededDirs[i] < neededDirs[j]
+	})
+
+	const maxDirs = 300
+	visited := 0
+	truncated := false
+	truncReason := ""
+	for _, dir := range neededDirs {
+		if ctx.Err() != nil {
+			return pathToFID, pathToSize, pathToParent, truncated, truncReason, ctx.Err()
+		}
+		cid := dirCID[dir]
+		if cid == "" {
+			continue
+		}
+		if visited >= maxDirs {
+			truncated = true
+			truncReason = fmt.Sprintf("方案涉及的子目录超过单次 %d 个安全上限，已匹配前 %d 个目录内的条目", maxDirs, maxDirs)
+			break
+		}
+		visited++
+		children, listErr := listDir(ctx, cid)
+		if listErr != nil {
+			if ctx.Err() != nil {
+				return pathToFID, pathToSize, pathToParent, truncated, truncReason, ctx.Err()
+			}
+			truncated = true
+			truncReason = fmt.Sprintf("匹配深层目录时暂停（已扫描 %d 个目录）：%v", visited, listErr)
+			break
+		}
+		for _, f := range children {
+			childRel := dir + "/" + f.Name
+			entryByRel[childRel] = f
+			parentByRel[childRel] = cid
+			if f.IsDir && f.FID != "" {
+				dirCID[childRel] = f.FID
+			}
+		}
+	}
+
+	for norm, rel := range normToRel {
+		if f, ok := entryByRel[rel]; ok && f.FID != "" {
+			pathToFID[norm] = f.FID
+			if f.Size > 0 {
+				pathToSize[norm] = f.Size
+			}
+			if p := parentByRel[rel]; p != "" {
+				pathToParent[norm] = p
+			}
+		}
+	}
+
+	return pathToFID, pathToSize, pathToParent, truncated, truncReason, nil
+}
+
 func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDocument, chosenRootCID string) ([]WorkbenchPlanItem, string, bool, string, int, error) {
 	// Prefer the plan's own RootCID so pulling a plan exported from another folder matches the right 115 tree.
 	rootCID := strings.TrimSpace(doc.RootCID)
@@ -391,48 +578,75 @@ func (s *Server) convertPlanDocToWorkbench(ctx context.Context, doc plan.PlanDoc
 		rootCID = "0"
 	}
 
-	// Walk rootCID (BFS) to bind exact relPath -> FID/parentCID and FID -> real parentCID (no fuzzy basename match!).
+	const previewCap = 2000
+	previewLimit := len(doc.Items)
+	if previewLimit > previewCap {
+		previewLimit = previewCap
+	}
+
+	// Bind exact relPath -> FID/parentCID (targeted lookup for cloud-exported/txt plans)
+	// and FID -> real parentCID (when items already carry FIDs without ParentCID).
 	pathToFID := make(map[string]string)
 	pathToSize := make(map[string]int64)
 	pathToParent := make(map[string]string)
 	fidToParent := make(map[string]string)
 	truncated := false
 	truncReason := ""
-	needPathLookup := false
-	for _, it := range doc.Items {
+	var lookupPaths []string
+	needParentWalk := false
+	for _, it := range doc.Items[:previewLimit] {
 		if strings.TrimSpace(it.FID) == "" {
-			needPathLookup = true
-			break
+			if p := strings.Trim(strings.ReplaceAll(strings.TrimSpace(it.OriginalPath), "\\", "/"), "/"); p != "" {
+				lookupPaths = append(lookupPaths, p)
+			}
+		} else if strings.TrimSpace(it.ParentCID) == "" {
+			needParentWalk = true
 		}
 	}
 	s.mu.RLock()
 	client := s.client
 	s.mu.RUnlock()
 	if client != nil {
-		nodes, p2p, f2p, tr, trReason, walkErr := s.walk115Tree(ctx, client, rootCID, 4)
-		if walkErr != nil && len(nodes) == 0 && needPathLookup {
-			return nil, rootCID, truncated, truncReason, 0, fmt.Errorf("遍历 115 源目录（CID %s）失败，无法匹配方案文件：%w", rootCID, walkErr)
-		}
-		for _, n := range nodes {
-			pathToFID[n.Path] = n.FID
-			if n.Size > 0 {
-				pathToSize[n.Path] = n.Size
+		if len(lookupPaths) > 0 {
+			p2f, p2s, p2p, tr, trReason, resolveErr := resolvePlanPathsOn115(
+				ctx,
+				func(c context.Context, dirCID string) ([]p115.CloudFile, error) {
+					return s.listAll115DirItems(c, client, dirCID)
+				},
+				rootCID,
+				lookupPaths,
+			)
+			if resolveErr != nil && len(p2f) == 0 {
+				return nil, rootCID, truncated, truncReason, 0, fmt.Errorf("遍历 115 源目录（CID %s）失败，无法匹配方案文件：%w", rootCID, resolveErr)
+			}
+			pathToFID = p2f
+			pathToSize = p2s
+			pathToParent = p2p
+			if tr {
+				truncated = true
+				truncReason = trReason
 			}
 		}
-		pathToParent = p2p
-		fidToParent = f2p
-		if tr {
-			truncated = true
-			truncReason = trReason
+		if needParentWalk {
+			_, _, f2p, tr, trReason, _ := s.walk115Tree(ctx, client, rootCID, 4)
+			fidToParent = f2p
+			if tr && !truncated {
+				truncated = true
+				truncReason = trReason
+			}
 		}
 	}
 
 	unmatched := 0
-	out := make([]WorkbenchPlanItem, 0, len(doc.Items))
+	out := make([]WorkbenchPlanItem, 0, previewLimit)
 	for _, it := range doc.Items {
-		if len(out) >= 2000 {
+		if len(out) >= previewCap {
 			truncated = true
-			truncReason = fmt.Sprintf("方案包含 %d 项，已按单次 2000 项安全上限截断预览", len(doc.Items))
+			if truncReason == "" {
+				truncReason = fmt.Sprintf("方案包含 %d 项，已按单次 %d 项安全上限截断预览", len(doc.Items), previewCap)
+			} else {
+				truncReason = fmt.Sprintf("方案包含 %d 项，已按单次 %d 项安全上限截断预览；%s", len(doc.Items), previewCap, truncReason)
+			}
 			break
 		}
 		targetDir, err := plan.SanitizeRelPath(it.TargetDir)
