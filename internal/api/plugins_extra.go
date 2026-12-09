@@ -218,7 +218,10 @@ func (s *Server) handlePutSchedules(w http.ResponseWriter, r *http.Request) {
 		}
 		clean = append(clean, sc)
 	}
-	if err := s.store.SetJSON(r.Context(), "schedules_config", clean); err != nil {
+	s.schedulesMu.Lock()
+	err := s.store.SetJSON(r.Context(), "schedules_config", clean)
+	s.schedulesMu.Unlock()
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -538,11 +541,10 @@ func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) notifyEvent(ctx context.Context, category, title, text string) {
 	go func() {
 		defer func() { _ = recover() }()
-		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-
-		// 1. Telegram
-		tgCfg, tgToken := s.loadTelegramConfig(bgCtx)
+		// 1. Telegram (uses its own context so slow retries never starve Webhook)
+		tgCtx, tgCancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer tgCancel()
+		tgCfg, tgToken := s.loadTelegramConfig(tgCtx)
 		tgAllow := tgCfg.Enabled && tgToken != "" && tgCfg.ChatID != "" &&
 			((category == "done" && tgCfg.NotifyDone) ||
 				(category == "failed" && tgCfg.NotifyFailed) ||
@@ -576,8 +578,10 @@ func (s *Server) notifyEvent(ctx context.Context, category, title, text string) 
 			}
 		}
 
-		// 2. Webhook
-		whCfg, whSec := s.loadWebhookConfig(bgCtx)
+		// 2. Webhook (independent 15s context)
+		whCtx, whCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer whCancel()
+		whCfg, whSec := s.loadWebhookConfig(whCtx)
 		whAllow := whCfg.Enabled && whCfg.URL != "" &&
 			((category == "done" && whCfg.NotifyDone) ||
 				(category == "failed" && whCfg.NotifyFailed) ||
@@ -595,7 +599,7 @@ func (s *Server) notifyEvent(ctx context.Context, category, title, text string) 
 			default:
 				body, _ = json.Marshal(map[string]any{"title": title, "body": text, "source": "Loom"})
 			}
-			req, err := http.NewRequestWithContext(bgCtx, http.MethodPost, whCfg.URL, bytes.NewReader(body))
+			req, err := http.NewRequestWithContext(whCtx, http.MethodPost, whCfg.URL, bytes.NewReader(body))
 			if err == nil {
 				req.Header.Set("Content-Type", "application/json")
 				if whSec != "" {

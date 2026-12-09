@@ -416,7 +416,11 @@ func (s *Server) fireBarkWindow(winID string) {
 	s.barkWin.timer = nil
 	s.barkWin.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	parentCtx := s.bgCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 2*time.Minute)
 	defer cancel()
 
 	// Anti-risk-control (aligned with Ark): NEVER fall back to full scan when no Bark path matched prefix.
@@ -545,6 +549,26 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 					if !f.IsDir && (f.Name == comp || strings.EqualFold(f.Name, comp)) {
 						if extract.IsPrimaryArchiveName(f.Name) && f.Pickcode != "" {
 							if autoExtract {
+								siblings := make([]string, 0, len(files))
+								for _, sf := range files {
+									if !sf.IsDir {
+										siblings = append(siblings, sf.Name)
+									}
+								}
+								unpackCfg := s.loadUnpackConfig(ctx)
+								isSplit, missWarn := checkCloudSplitVolume(f.Name, siblings)
+								dec := extract.DecideRoute(extract.RouteInput{
+									Filename:            f.Name,
+									SizeBytes:           f.Size,
+									IsSplitVolume:       isSplit,
+									MissingVolumeReason: missWarn,
+									PasswordCandidates:  len(unpackCfg.Passwords),
+									HasDirectURL:        false,
+								})
+								if dec.Route != extract.RouteCloud115 {
+									s.store.AppendLog(ctx, "bark", "info", fmt.Sprintf("Bark 跳过直指压缩包自动云解压（%s）：%s", f.Name, dec.Reason))
+									return 1, 0, nil
+								}
 								it := WorkbenchPlanItem{
 									FID:          f.FID,
 									Pickcode:     f.Pickcode,
