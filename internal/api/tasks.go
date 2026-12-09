@@ -284,57 +284,6 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) handleMarkTaskOrganized(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid task id"})
-		return
-	}
-	var req struct {
-		ArchivedCount int `json:"archived_count"`
-	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024)).Decode(&req)
-
-	t, err := s.store.GetTask(r.Context(), id)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	if t == nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "task not found"})
-		return
-	}
-	if t.Stage == "archived" {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stage": "archived"})
-		return
-	}
-	if t.Status != "done" {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "仅已完成的任务支持标记为已整理"})
-		return
-	}
-	note := "已通过任务中心整理"
-	if req.ArchivedCount > 0 {
-		note = fmt.Sprintf("已通过任务中心整理归档（共 %d 项）", req.ArchivedCount)
-	}
-	detail := strings.TrimSpace(t.Detail)
-	if detail == "" {
-		detail = note
-	} else if !strings.Contains(detail, "已通过任务中心整理") {
-		detail = detail + " · " + note
-	}
-	ok, err := s.store.TransitionTaskStatus(r.Context(), id, []string{"done"}, "done", "archived", detail)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	if !ok {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "任务状态已变化，无法标记为已整理"})
-		return
-	}
-	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: fmt.Sprintf("任务 #%d 已标记为已整理", id)})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stage": "archived"})
-}
-
 func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {

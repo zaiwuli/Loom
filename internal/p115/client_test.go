@@ -127,12 +127,12 @@ func TestClientLargeNumericCIDPrecision(t *testing.T) {
 	c.webAPIBase = ts.URL
 	c.minInterval = 0
 
-	parts, err := c.DirectoryPath(t.Context(), bigCID)
+	segs, err := c.DirectoryBreadcrumbs(t.Context(), bigCID)
 	if err != nil {
-		t.Fatalf("DirectoryPath failed on 19-digit numeric CID: %v", err)
+		t.Fatalf("DirectoryBreadcrumbs failed on 19-digit numeric CID: %v", err)
 	}
-	if len(parts) != 2 || parts[1] != bigCID {
-		t.Fatalf("CID precision corrupted: got %v want [%s]", parts, bigCID)
+	if len(segs) != 2 || segs[1].CID != bigCID {
+		t.Fatalf("CID precision corrupted: got %+v want %s", segs, bigCID)
 	}
 }
 
@@ -345,107 +345,11 @@ func TestClientWritesAreStrictlySingleFlight(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = c.BatchRename(t.Context(), "0", map[string]string{"1": "a.mp4"})
+			_ = c.BatchMove(t.Context(), "0", []string{"1"}, "2")
 		}()
 	}
 	wg.Wait()
 	if atomic.LoadInt32(&maxOverlap) > 1 {
 		t.Fatalf("expected strictly single-flight writes (maxOverlap=1), got %d", maxOverlap)
-	}
-}
-
-func TestExportDirStartStatusAndDownload(t *testing.T) {
-	var statusCalls int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/files/export_dir" && r.Method == http.MethodPost:
-			if err := r.ParseForm(); err != nil {
-				t.Errorf("parse form: %v", err)
-			}
-			if r.Form.Get("file_ids") != "998877" || r.Form.Get("target") != "U_1_0" {
-				t.Errorf("unexpected export_dir form: %v", r.Form)
-			}
-			_, _ = w.Write([]byte(`{"state":true,"data":{"export_id":556677}}`))
-		case r.URL.Path == "/files/export_dir" && r.Method == http.MethodGet:
-			if r.URL.Query().Get("export_id") != "556677" {
-				t.Errorf("unexpected export_id query: %s", r.URL.RawQuery)
-			}
-			n := atomic.AddInt32(&statusCalls, 1)
-			if n == 1 {
-				_, _ = w.Write([]byte(`{"state":true,"data":{}}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"state":true,"data":{"export_id":"556677","file_id":"112233","file_name":"目录树.txt","pick_code":"pc_tree_1"}}`))
-		case r.URL.Path == "/dl/tree.txt":
-			_, _ = w.Write([]byte("|——待整理\r\n|  |——测试.mkv"))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer ts.Close()
-
-	c, err := NewClient("UID=12345_A1_1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.webAPIBase = ts.URL
-	c.minInterval = 0
-
-	exportID, err := c.ExportDirStart(t.Context(), "998877", 0)
-	if err != nil || exportID != "556677" {
-		t.Fatalf("ExportDirStart failed: id=%q err=%v", exportID, err)
-	}
-	st1, err := c.ExportDirStatus(t.Context(), exportID)
-	if err != nil || st1.Done {
-		t.Fatalf("expected first poll running, got %+v err=%v", st1, err)
-	}
-	st2, err := c.ExportDirStatus(t.Context(), exportID)
-	if err != nil || !st2.Done || st2.FileID != "112233" || st2.PickCode != "pc_tree_1" {
-		t.Fatalf("expected second poll done, got %+v err=%v", st2, err)
-	}
-	raw, err := c.DownloadFileBytes(t.Context(), DownloadInfo{URL: ts.URL + "/dl/tree.txt"}, 1024*1024)
-	if err != nil || string(raw) != "|——待整理\r\n|  |——测试.mkv" {
-		t.Fatalf("DownloadFileBytes failed: raw=%q err=%v", string(raw), err)
-	}
-}
-
-func TestSearchFolders(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/files/search" {
-			http.NotFound(w, r)
-			return
-		}
-		q := r.URL.Query()
-		if q.Get("cid") != "3576444501838792228" || q.Get("fc") != "1" {
-			t.Errorf("unexpected search query: %s", r.URL.RawQuery)
-		}
-		_, _ = w.Write([]byte(`{
-			"state": true,
-			"count": 2,
-			"data": [
-				{"cid": "dir_1", "pid": "3576444501838792228", "n": "离线下载"},
-				{"cid": "dir_2", "pid": "dir_1", "n": "2026年"},
-				{"fid": "file_should_skip", "cid": "dir_2", "n": "skip.mp4"}
-			]
-		}`))
-	}))
-	defer ts.Close()
-
-	c, err := NewClient("UID=12345_A1_1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.webAPIBase = ts.URL
-	c.minInterval = 0
-
-	page, err := c.SearchFolders(t.Context(), "3576444501838792228", 0, 10000)
-	if err != nil {
-		t.Fatalf("SearchFolders failed: %v", err)
-	}
-	if len(page.Folders) != 2 || page.TotalCount != 2 {
-		t.Fatalf("unexpected search folders: %+v", page)
-	}
-	if page.Folders[0].CID != "dir_1" || page.Folders[0].ParentCID != "3576444501838792228" || page.Folders[1].CID != "dir_2" || page.Folders[1].ParentCID != "dir_1" {
-		t.Fatalf("unexpected folder links: %+v", page.Folders)
 	}
 }

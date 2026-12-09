@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zaiwuli/Loom/internal/archive"
 	"github.com/zaiwuli/Loom/internal/events"
 	"github.com/zaiwuli/Loom/internal/extract"
 	"github.com/zaiwuli/Loom/internal/p115"
@@ -569,15 +568,14 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 									s.store.AppendLog(ctx, "bark", "info", fmt.Sprintf("Bark 跳过直指压缩包自动云解压（%s）：%s", f.Name, dec.Reason))
 									return 1, 0, nil
 								}
-								it := WorkbenchPlanItem{
-									FID:          f.FID,
-									Pickcode:     f.Pickcode,
-									SourceCID:    curCID,
-									OriginalName: f.Name,
-									BundleKind:   archive.BundleArchive,
-									ExtractRoute: extract.RouteCloud115,
+								cand := cloudArchiveCandidate{
+									FID:       f.FID,
+									Pickcode:  f.Pickcode,
+									SourceCID: curCID,
+									Name:      f.Name,
+									Route:     extract.RouteCloud115,
 								}
-								if exErr := s.submitCloudExtractAuto(ctx, it); exErr != nil {
+								if exErr := s.submitCloudExtractFromBark(ctx, cand); exErr != nil {
 									s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 自动提交云解压失败（%s）：%v", f.Name, exErr))
 									if p115.IsFatalRiskError(exErr) {
 										return 1, 0, exErr
@@ -609,26 +607,20 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 		}
 	}
 
-	items, scanErr := s.scanWorkbenchItemsWithPriority(ctx, curCID, p115.P1ActiveTask)
+	// Bounded sweep (depth <= 2, max 12 dirs) using pure extract scanner.
+	cands, _, scanErr := s.scanCloudArchivesShallow(ctx, curCID, p115.P1ActiveTask, 2, 12)
 	if scanErr != nil {
 		return 0, 0, scanErr
 	}
-	scannedCount := len(items)
+	scannedCount := len(cands)
 	if autoExtract {
-		seenPickcodes := map[string]bool{}
-		for _, it := range items {
-			if it.BundleKind != archive.BundleArchive {
-				continue
-			}
-			if it.Pickcode != "" {
-				seenPickcodes[it.Pickcode] = true
-			}
-			if it.ExtractRoute == extract.RouteCloud115 && it.Pickcode != "" {
+		for _, c := range cands {
+			if c.Route == extract.RouteCloud115 && c.Pickcode != "" {
 				if submitted >= maxAutoExtract {
 					break
 				}
-				if exErr := s.submitCloudExtractAuto(ctx, it); exErr != nil {
-					s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 自动提交云解压失败（%s）：%v", it.OriginalName, exErr))
+				if exErr := s.submitCloudExtractFromBark(ctx, c); exErr != nil {
+					s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 自动提交云解压失败（%s）：%v", c.Name, exErr))
 					if p115.IsFatalRiskError(exErr) {
 						return scannedCount, submitted, exErr
 					}
@@ -636,124 +628,24 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 					submitted++
 				}
 			} else {
-				reason := strings.TrimSpace(it.Reason)
+				reason := strings.TrimSpace(c.Reason)
 				if reason == "" {
-					reason = string(it.ExtractRoute)
+					reason = string(c.Route)
 				}
-				s.store.AppendLog(ctx, "bark", "info", fmt.Sprintf("Bark 跳过自动云解压（%s）：%s", it.OriginalName, reason))
+				s.store.AppendLog(ctx, "bark", "info", fmt.Sprintf("Bark 跳过自动云解压（%s）：%s", c.Name, reason))
 			}
-		}
-
-		// Bounded sweep into non-date subfolders (depth <= 2, max 12 dirs) so archives nested inside
-		// release folders under the Bark target directory are not missed.
-		if submitted < maxAutoExtract {
-			subScanned, subSubmitted := s.scanBarkNestedArchives(ctx, client, items, seenPickcodes, maxAutoExtract-submitted)
-			scannedCount += subScanned
-			submitted += subSubmitted
 		}
 	}
 	return scannedCount, submitted, nil
 }
 
-func (s *Server) scanBarkNestedArchives(ctx context.Context, client *p115.Client, topItems []WorkbenchPlanItem, seenPickcodes map[string]bool, maxAutoExtract int) (scanned int, submitted int) {
-	if maxAutoExtract <= 0 {
-		return 0, 0
-	}
-	const (
-		maxNestedDepth = 2
-		maxNestedDirs  = 12
-	)
-	type dirNode struct {
-		cid   string
-		depth int
-	}
-	var queue []dirNode
-	visited := map[string]bool{}
-	for _, it := range topItems {
-		if it.IsDir && it.FID != "" && !visited[it.FID] {
-			visited[it.FID] = true
-			queue = append(queue, dirNode{cid: it.FID, depth: 1})
-		}
-	}
-	if len(queue) == 0 {
-		return 0, 0
-	}
-
-	unpackCfg := s.loadUnpackConfig(ctx)
-	dirsVisited := 0
-	for len(queue) > 0 && dirsVisited < maxNestedDirs {
-		if ctx.Err() != nil {
-			break
-		}
-		cur := queue[0]
-		queue = queue[1:]
-		dirsVisited++
-
-		files, err := s.listAllDirFiles(ctx, client, cur.cid)
-		if err != nil {
-			if p115.IsFatalRiskError(err) {
-				break
-			}
-			continue
-		}
-		siblings := make([]string, 0, len(files))
-		for _, f := range files {
-			if !f.IsDir {
-				siblings = append(siblings, f.Name)
-			} else if cur.depth < maxNestedDepth && f.FID != "" && !visited[f.FID] {
-				visited[f.FID] = true
-				queue = append(queue, dirNode{cid: f.FID, depth: cur.depth + 1})
-			}
-		}
-		for _, f := range files {
-			if f.IsDir || !extract.IsPrimaryArchiveName(f.Name) || f.Pickcode == "" || seenPickcodes[f.Pickcode] {
-				continue
-			}
-			seenPickcodes[f.Pickcode] = true
-			scanned++
-			isSplit, missWarn := checkCloudSplitVolume(f.Name, siblings)
-			dec := extract.DecideRoute(extract.RouteInput{
-				Filename:            f.Name,
-				SizeBytes:           f.Size,
-				IsSplitVolume:       isSplit,
-				MissingVolumeReason: missWarn,
-				PasswordCandidates:  len(unpackCfg.Passwords),
-				HasDirectURL:        false,
-			})
-			if dec.Route == extract.RouteCloud115 {
-				it := WorkbenchPlanItem{
-					FID:          f.FID,
-					Pickcode:     f.Pickcode,
-					SourceCID:    cur.cid,
-					OriginalName: f.Name,
-					BundleKind:   archive.BundleArchive,
-					ExtractRoute: extract.RouteCloud115,
-				}
-				if submitted >= maxAutoExtract {
-					return scanned, submitted
-				}
-				if exErr := s.submitCloudExtractAuto(ctx, it); exErr != nil {
-					s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 自动提交子目录云解压失败（%s）：%v", f.Name, exErr))
-					if p115.IsFatalRiskError(exErr) {
-						return scanned, submitted
-					}
-				} else {
-					submitted++
-				}
-			} else {
-				s.store.AppendLog(ctx, "bark", "info", fmt.Sprintf("Bark 跳过子目录压缩包自动云解压（%s）：%s", f.Name, dec.Reason))
-			}
-		}
-	}
-	return scanned, submitted
-}
-
-func (s *Server) submitCloudExtractAuto(ctx context.Context, it WorkbenchPlanItem) error {
+func (s *Server) submitCloudExtractFromBark(ctx context.Context, c cloudArchiveCandidate) error {
 	_, err := s.startCloudExtract(ctx, cloudExtractParams{
-		Pickcode:          it.Pickcode,
-		FID:               it.FID,
-		SourceCID:         it.SourceCID,
-		FileName:          it.OriginalName,
+		Pickcode:          c.Pickcode,
+		FID:               c.FID,
+		SourceCID:         c.SourceCID,
+		FileName:          c.Name,
+		Trigger:           "bark",
 		FallbackToSource:  true,
 		TaskDetailDefault: "Bark 联动触发 115 云端解压，后台自动追踪进度",
 		TaskDetailDateFmt: "Bark 联动解压至 %s 日期目录，后台自动追踪进度",

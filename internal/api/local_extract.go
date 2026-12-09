@@ -127,10 +127,17 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ident := "p115_local:" + req.Pickcode
+	if existing, err := s.store.FindActiveTaskByIdentity(r.Context(), ident); err == nil && existing != nil {
+		<-s.localExtractSem
+		writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("该压缩包已在解压队列或已处理过（任务 #%d）", existing.ID)})
+		return
+	}
+
 	t, createErr := s.store.CreateTask(r.Context(), storage.Task{
 		Kind:      "extract",
 		SourceURI: req.Pickcode,
-		Identity:  fmt.Sprintf("local_%d", time.Now().UnixNano()),
+		Identity:  ident,
 		Title:     "本地 7z 兜底：" + name,
 		Status:    "queued",
 		Stage:     "local_extract",
@@ -261,8 +268,10 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		pwds = append(pwds, unpackCfg.Passwords...)
 
 		today := time.Now().Format("2006-01-02")
+		dateDir := ""
 		finalBaseOut := baseOut
 		if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
+			dateDir = today
 			finalBaseOut = filepath.Join(baseOut, today)
 		}
 		destDir := filepath.Join(finalBaseOut, safeArchiveFolderName(fileName))
@@ -291,8 +300,6 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		msg := fmt.Sprintf("本地 7z 解压完成（共 %d 个文件，已自动清理临时缓存），输出：%s", len(res.Files), res.OutputPath)
-		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
 		if len(res.Files) > 0 {
 			if origFID := strings.TrimSpace(req.FID); origFID != "" && strings.TrimSpace(req.SourceCID) != "" {
 				s.handlePostExtractOriginal(bgCtx, worker.TaskItem{
@@ -303,6 +310,17 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 		}
+		manifestID := ""
+		if len(res.Files) > 0 {
+			manifestID = s.emitLocalHandoffManifest(bgCtx, taskID, "manual", fileName, 1, written, string(extract.RouteLocal7zz), dateDir, res, unpackCfg.OriginalAction)
+		}
+		handoffNote := ""
+		if manifestID != "" {
+			handoffNote = " · 交接清单：" + manifestID
+		}
+		aliasOut := s.toAliasLocalRef(bgCtx, res.OutputPath)
+		msg := fmt.Sprintf("本地 7z 解压完成（共 %d 个文件，已自动清理临时缓存），输出：%s%s", len(res.Files), aliasOut, handoffNote)
+		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
 		s.notifyEvent(bgCtx, "done", "Loom 本地 7z 解压完成", msg)

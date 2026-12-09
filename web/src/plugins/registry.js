@@ -3,8 +3,8 @@
  *
  * Adding a new Loom plugin UI requires ONLY:
  * 1. Create `web/src/plugins/<MyPlugin>.vue`
- *    - Props: `{ plugin, rules, gitPlanCfg }`
- *    - Emits: `open-picker`, `toast`, `saved`, `jump-workbench`
+ *    - Props: `{ plugin }`
+ *    - Emits: `open-picker`, `toast`, `saved`
  *    - Expose: `defineExpose({ save, saving })`
  * 2. Import and register 1 line below: `<plugin_id>: MyPlugin`
  *

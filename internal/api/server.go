@@ -8,16 +8,13 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/zaiwuli/Loom/internal/archive"
 	"github.com/zaiwuli/Loom/internal/config"
 	"github.com/zaiwuli/Loom/internal/events"
-	"github.com/zaiwuli/Loom/internal/ocr"
 	"github.com/zaiwuli/Loom/internal/p115"
 	"github.com/zaiwuli/Loom/internal/plugins"
 	"github.com/zaiwuli/Loom/internal/storage"
@@ -33,11 +30,6 @@ type P115Config struct {
 	OfflineCID    string `json:"offline_cid,omitempty"`
 	OfflineName   string `json:"offline_name,omitempty"`
 	ScanDepth     int    `json:"scan_depth"`
-}
-
-type OCRConfig struct {
-	Endpoint string `json:"endpoint"`
-	Enabled  bool   `json:"enabled"`
 }
 
 type folderItem struct {
@@ -59,8 +51,6 @@ type Server struct {
 	client           *p115.Client
 	p115             P115Config
 	cookieDecryptErr bool
-	ocrCfg           OCRConfig
-	ocrClient        *ocr.Client
 	cloudExtractMu   sync.Mutex
 	localExtractMu   sync.Mutex
 	localExtractSem  chan struct{}
@@ -68,11 +58,6 @@ type Server struct {
 	monitorStoreMu   sync.Mutex
 	httpClient       *http.Client
 	pluginMgr        *plugins.Manager
-	workbenchExecMu  sync.Mutex
-	exportDirMu      sync.Mutex
-	foldingMu        sync.Mutex
-	schedulesMu      sync.Mutex
-	schedRunMu       sync.Mutex
 	cidMetaMu        sync.Mutex
 	cidMetaCache     map[string]cachedCIDMeta
 	apiTokensMu      sync.RWMutex
@@ -86,22 +71,22 @@ type Server struct {
 func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.FS) *Server {
 	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
 	s := &Server{
-		cfg:       cfg,
-		store:     st,
-		bus:       bus,
-		gateway:   p115.NewGateway(350 * time.Millisecond),
-		gov:       p115.NewGovernor(0),
-		bgCtx:     context.Background(),
-		distFS:    distFS,
+		cfg:             cfg,
+		store:           st,
+		bus:             bus,
+		gateway:         p115.NewGateway(350 * time.Millisecond),
+		gov:             p115.NewGovernorWithLimits(cfg.P115HourlyLimit, cfg.P115DailyLimit),
+		bgCtx:           context.Background(),
+		distFS:          distFS,
 		startedAt:       time.Now(),
 		localExtractSem: make(chan struct{}, 20),
 		httpClient:      &http.Client{Timeout: 30 * time.Second},
 		pluginMgr:       plugins.NewDefaultManager(),
 		mux:             http.NewServeMux(),
 	}
+	s.runExtractOnlyMigration(context.Background())
 	s.initCircuitPersistence(context.Background())
 	s.reloadP115(context.Background())
-	s.reloadOCR(context.Background())
 	s.routes()
 	return s
 }
@@ -157,7 +142,6 @@ func (s *Server) StartBackground(ctx context.Context) {
 	}, 20*time.Second)
 	poller.SetOnTaskEvent(s.onPollerTaskEvent)
 	poller.Start(ctx)
-	s.startAutomation(ctx)
 	s.startLocalMonitor(ctx)
 	s.startTelegramBotPoller(ctx)
 	s.pluginMgr.StartBackground(ctx, s)
@@ -234,87 +218,47 @@ func (s *Server) reloadP115(ctx context.Context) {
 	}
 }
 
-func (s *Server) reloadOCR(ctx context.Context) {
-	oc := OCRConfig{Endpoint: s.cfg.OCRURL, Enabled: s.cfg.OCRURL != ""}
-	if ok, err := s.store.GetJSON(ctx, "ocr_config", &oc); err == nil && ok {
-		oc.Endpoint = strings.TrimRight(strings.TrimSpace(oc.Endpoint), "/")
-	}
-	s.mu.Lock()
-	s.ocrCfg = oc
-	if oc.Enabled && oc.Endpoint != "" {
-		s.ocrClient = ocr.NewClient(oc.Endpoint, nil)
-	} else {
-		s.ocrClient = nil
-	}
-	s.mu.Unlock()
-}
-
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/v1/plugins", s.handlePlugins)
 	s.mux.HandleFunc("GET /api/v1/events", s.handleSSE)
 	s.mux.HandleFunc("GET /api/v1/logs", s.handleLogs)
+	s.mux.HandleFunc("POST /api/v1/logs/clear", s.handleClearLogs)
 	s.mux.HandleFunc("GET /api/v1/settings/p115", s.handleGetP115)
 	s.mux.HandleFunc("PUT /api/v1/settings/p115", s.handlePutP115)
-	s.mux.HandleFunc("GET /api/v1/settings/ocr", s.handleGetOCR)
-	s.mux.HandleFunc("PUT /api/v1/settings/ocr", s.handlePutOCR)
-	s.mux.HandleFunc("POST /api/v1/ocr/ping", s.handlePingOCR)
 	s.mux.HandleFunc("GET /api/v1/p115/folders", s.handleListFolders)
+	s.mux.HandleFunc("POST /api/v1/p115/init-dirs", s.handleInitCloudDirs)
 	s.mux.HandleFunc("GET /api/v1/local/status", s.handleLocalStatus)
 	s.mux.HandleFunc("GET /api/v1/local/folders", s.handleLocalFolders)
 	s.mux.HandleFunc("POST /api/v1/local/init-dirs", s.handleInitLocalDirs)
 	s.mux.HandleFunc("GET /api/v1/settings/paths", s.handleGetPathsCenter)
 	s.mux.HandleFunc("PUT /api/v1/settings/paths", s.handlePutPathsCenter)
-	s.mux.HandleFunc("POST /api/v1/p115/init-dirs", s.handleInitCloudDirs)
-	s.mux.HandleFunc("GET /api/v1/rules", s.handleGetRules)
-	s.mux.HandleFunc("PUT /api/v1/rules", s.handlePutRules)
-	s.mux.HandleFunc("POST /api/v1/rules/preview", s.handlePreviewRule)
+	s.mux.HandleFunc("GET /api/v1/settings/unpack", s.handleGetUnpack)
+	s.mux.HandleFunc("PUT /api/v1/settings/unpack", s.handlePutUnpack)
+	s.mux.HandleFunc("GET /api/v1/settings/sources", s.handleGetSources)
+	s.mux.HandleFunc("PUT /api/v1/settings/sources", s.handlePutSources)
+	s.mux.HandleFunc("GET /api/v1/settings/handoff", s.handleGetHandoffConfig)
+	s.mux.HandleFunc("PUT /api/v1/settings/handoff", s.handlePutHandoffConfig)
+	s.mux.HandleFunc("GET /api/v1/handoff/manifests", s.handleListHandoffManifests)
+	s.mux.HandleFunc("GET /api/v1/handoff/manifests/{id}", s.handleGetHandoffManifest)
+	s.mux.HandleFunc("GET /api/v1/handoff/status", s.handleHandoffStatus)
 	s.mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
 	s.mux.HandleFunc("POST /api/v1/tasks/magnet", s.handleSubmitMagnets)
 	s.mux.HandleFunc("POST /api/v1/offline/import", s.handleSubmitMagnets)
 	s.mux.HandleFunc("POST /api/115/offline/import", s.handleSubmitMagnets)
+	s.mux.HandleFunc("POST /api/v1/tasks/torrent", s.handleParseTorrent)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.handleCancelTask)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/resume", s.handleResumeTask)
-	s.mux.HandleFunc("POST /api/v1/tasks/{id}/mark-organized", s.handleMarkTaskOrganized)
-	s.mux.HandleFunc("GET /api/v1/settings/unpack", s.handleGetUnpack)
-	s.mux.HandleFunc("PUT /api/v1/settings/unpack", s.handlePutUnpack)
-	s.mux.HandleFunc("POST /api/v1/workbench/scan", s.handleWorkbenchScan)
-	s.mux.HandleFunc("POST /api/v1/workbench/execute", s.handleWorkbenchExecute)
+	s.mux.HandleFunc("POST /api/v1/tasks/retry-failed", s.handleRetryFailedTasks)
+	s.mux.HandleFunc("POST /api/v1/tasks/clear", s.handleClearTasks)
 	s.mux.HandleFunc("POST /api/v1/extract/cloud", s.handleCloudExtract)
 	s.mux.HandleFunc("POST /api/v1/extract/local", s.handleLocalExtract)
 	s.mux.HandleFunc("POST /api/v1/extract/scan", s.handleExtractScan)
 	s.mux.HandleFunc("POST /api/v1/extract/peek", s.handleExtractPeek)
 	s.mux.HandleFunc("POST /api/v1/extract/local-path", s.handleExtractLocalPath)
-	s.mux.HandleFunc("GET /api/v1/workbench/snapshot", s.handleGetWorkbenchSnapshot)
-	s.mux.HandleFunc("POST /api/v1/workbench/recompute", s.handleRecomputeWorkbench)
-	s.mux.HandleFunc("GET /api/v1/workbench/undo-runs", s.handleListUndoRuns)
-	s.mux.HandleFunc("POST /api/v1/workbench/undo-runs/{id}/rollback", s.handleRollbackUndoRun)
-	s.mux.HandleFunc("GET /api/v1/output-index/stats", s.handleGetOutputIndexStats)
-	s.mux.HandleFunc("POST /api/v1/output-index/sync", s.handleSyncOutputIndex)
 	s.mux.HandleFunc("GET /api/v1/maintenance/cache", s.handleGetCacheStatus)
 	s.mux.HandleFunc("POST /api/v1/maintenance/cache/clear", s.handleClearCache)
-	s.mux.HandleFunc("GET /api/v1/settings/gitplan", s.handleGetGitPlan)
-	s.mux.HandleFunc("PUT /api/v1/settings/gitplan", s.handlePutGitPlan)
-	s.mux.HandleFunc("POST /api/v1/plans/encode-txt", s.handleEncodeTxtTree)
-	s.mux.HandleFunc("POST /api/v1/plans/export-115", s.handleExport115Tree)
-	s.mux.HandleFunc("POST /api/v1/plans/import", s.handleImportPlan)
-	s.mux.HandleFunc("POST /api/v1/plans/resolve-items", s.handleResolvePlanItems)
-	s.mux.HandleFunc("POST /api/v1/rules/apply-patch", s.handleApplyRulePatch)
-	s.mux.HandleFunc("GET /api/v1/plans/git-list", s.handleGitPlanList)
-	s.mux.HandleFunc("POST /api/v1/plans/git-pull", s.handleGitPlanPull)
-	s.mux.HandleFunc("POST /api/v1/plans/git-push-tree", s.handleGitPushTree)
-	s.mux.HandleFunc("POST /api/v1/plans/git-delete", s.handleGitDelete)
-	s.mux.HandleFunc("POST /api/v1/tasks/torrent", s.handleParseTorrent)
-	s.mux.HandleFunc("POST /api/v1/tasks/retry-failed", s.handleRetryFailedTasks)
-	s.mux.HandleFunc("POST /api/v1/tasks/clear", s.handleClearTasks)
-	s.mux.HandleFunc("POST /api/v1/logs/clear", s.handleClearLogs)
-	s.mux.HandleFunc("GET /api/v1/settings/sources", s.handleGetSources)
-	s.mux.HandleFunc("PUT /api/v1/settings/sources", s.handlePutSources)
-	s.mux.HandleFunc("GET /api/v1/settings/schedules", s.handleGetSchedules)
-	s.mux.HandleFunc("PUT /api/v1/settings/schedules", s.handlePutSchedules)
-	s.mux.HandleFunc("GET /api/v1/settings/folding", s.handleGetFolding)
-	s.mux.HandleFunc("PUT /api/v1/settings/folding", s.handlePutFolding)
-	s.mux.HandleFunc("POST /api/v1/folding/run", s.handleRunFolding)
+	s.mux.HandleFunc("GET /api/v1/maintenance/legacy-export", s.handleGetLegacyExport)
 	s.mux.HandleFunc("GET /api/v1/settings/bark-trigger", s.handleGetBarkTrigger)
 	s.mux.HandleFunc("PUT /api/v1/settings/bark-trigger", s.handlePutBarkTrigger)
 	s.mux.HandleFunc("POST /api/v1/settings/bark-trigger/test", s.handleTestBarkTrigger)
@@ -389,52 +333,25 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	connected := s.client != nil
 	rootCID := s.p115.CloudRootCID
-	ocrEnabled := s.ocrClient != nil
 	decryptErr := s.cookieDecryptErr
 	s.mu.RUnlock()
+	risk := s.gov.Status(time.Now())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"name":           "Loom",
-		"version":        s.cfg.Version,
-		"uptime_seconds": int64(time.Since(s.startedAt).Seconds()),
-		"memory_mb":      fmt.Sprintf("%.1f", float64(m.Alloc)/(1024*1024)),
-		"p115_connected": connected,
-		"cloud_root_cid": rootCID,
-		"ocr_enabled":          ocrEnabled,
+		"ok":                   true,
+		"name":                 "Loom",
+		"version":              s.cfg.Version,
+		"uptime_seconds":       int64(time.Since(s.startedAt).Seconds()),
+		"memory_mb":            fmt.Sprintf("%.1f", float64(m.Alloc)/(1024*1024)),
+		"p115_connected":       connected,
+		"cloud_root_cid":       rootCID,
 		"cookie_decrypt_error": decryptErr,
+		"p115_risk":            risk,
 	})
 }
 
 func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	statuses := map[string]map[string]string{}
-
-	var scheds []archive.ScheduleConfig
-	_, _ = s.store.GetJSON(ctx, "schedules_config", &scheds)
-	enSched := 0
-	for _, sc := range scheds {
-		if sc.Enabled {
-			enSched++
-		}
-	}
-	if enSched > 0 {
-		statuses["schedules"] = map[string]string{"state": "active", "label": fmt.Sprintf("运行中 %d 条", enSched)}
-	} else {
-		statuses["schedules"] = map[string]string{"state": "off", "label": "未启用"}
-	}
-
-	var foldCfg FoldingConfig
-	_, _ = s.store.GetJSON(ctx, "folding_config", &foldCfg)
-	foldCfg = normalizeFoldingConfig(foldCfg)
-	if foldCfg.Enabled {
-		label := fmt.Sprintf("保留近 %d 天", foldCfg.KeepDays)
-		if len(foldCfg.Targets) > 0 {
-			label = fmt.Sprintf("保留近 %d 天 · %d 个目录", foldCfg.KeepDays, len(foldCfg.Targets))
-		}
-		statuses["folding"] = map[string]string{"state": "active", "label": label}
-	} else {
-		statuses["folding"] = map[string]string{"state": "off", "label": "未启用"}
-	}
 
 	tgCfg, tgTok := s.loadTelegramConfig(ctx)
 	if tgCfg.Enabled && tgTok != "" {
@@ -463,22 +380,6 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 		statuses["bark_trigger"] = map[string]string{"state": "active", "label": fmt.Sprintf("已启用 · %ds窗口", barkCfg.WindowSec)}
 	} else {
 		statuses["bark_trigger"] = map[string]string{"state": "off", "label": "未启用"}
-	}
-
-	var undoRuns []UndoRunRecord
-	_, _ = s.store.GetJSON(ctx, "workbench_undo_runs", &undoRuns)
-	availUndo := 0
-	for _, u := range undoRuns {
-		if !u.RolledBack {
-			availUndo++
-		}
-	}
-	if availUndo > 0 {
-		statuses["undo_history"] = map[string]string{"state": "active", "label": fmt.Sprintf("可还原 %d 次", availUndo)}
-	} else if len(undoRuns) > 0 {
-		statuses["undo_history"] = map[string]string{"state": "idle", "label": fmt.Sprintf("共 %d 条记录", len(undoRuns))}
-	} else {
-		statuses["undo_history"] = map[string]string{"state": "off", "label": "暂无记录"}
 	}
 
 	for k, v := range s.pluginMgr.Statuses(ctx, s) {
@@ -602,62 +503,6 @@ func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "connected": cur.HasCookie, "cloud_root_cid": cur.CloudRootCID})
 }
 
-func (s *Server) handleGetOCR(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
-	oc := s.ocrCfg
-	s.mu.RUnlock()
-	writeJSON(w, http.StatusOK, oc)
-}
-
-func (s *Server) handlePutOCR(w http.ResponseWriter, r *http.Request) {
-	var req OCRConfig
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
-		return
-	}
-	ep, err := validateHTTPURL(req.Endpoint)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	req.Endpoint = ep
-	if err := s.store.SetJSON(r.Context(), "ocr_config", req); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	s.reloadOCR(r.Context())
-	s.store.AppendLog(r.Context(), "ocr", "info", "已更新独立 OCR 服务配置")
-	s.bus.Publish(events.Event{Type: "ocr_updated", Topic: "ocr", Message: "已更新独立 OCR 服务配置"})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ocr": req})
-}
-
-func (s *Server) handlePingOCR(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Endpoint string `json:"endpoint"`
-	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req)
-	ep, err := validateHTTPURL(req.Endpoint)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	if ep == "" {
-		s.mu.RLock()
-		ep = s.ocrCfg.Endpoint
-		s.mu.RUnlock()
-	}
-	if ep == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请先填写独立 OCR 服务地址（如 http://loom-ocr:8080）"})
-		return
-	}
-	st, err := ocr.NewClient(ep, nil).Health(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, st)
-}
-
 func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 	cid := strings.TrimSpace(r.URL.Query().Get("cid"))
 	if cid == "" {
@@ -772,62 +617,6 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"cid": cid, "path": pathParts, "breadcrumbs": breadcrumbs, "folders": folders})
 }
 
-func (s *Server) handleGetRules(w http.ResponseWriter, r *http.Request) {
-	cfg, err := s.store.LoadRules(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"rules": cfg})
-}
-
-func (s *Server) handlePutRules(w http.ResponseWriter, r *http.Request) {
-	var cfg archive.RuleConfig
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024)).Decode(&cfg); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
-		return
-	}
-	cfg.Normalize()
-	if cfg.CleanOptions.RegexRules != nil {
-		for _, rx := range *cfg.CleanOptions.RegexRules {
-			if strings.TrimSpace(rx.Pattern) != "" {
-				if _, err := regexp.Compile(rx.Pattern); err != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("正则规则「%s」语法无效: %v", rx.Name, err)})
-					return
-				}
-			}
-		}
-	}
-	if err := s.store.SaveRules(r.Context(), cfg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	s.store.AppendLog(r.Context(), "archive", "info", "已保存归档与清洗规则")
-	s.bus.Publish(events.Event{Type: "rules_updated", Topic: "archive", Message: "已保存归档与清洗规则"})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rules": cfg})
-}
-
-func (s *Server) handlePreviewRule(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Name  string              `json:"name"`
-		IsDir bool                `json:"is_dir"`
-		Rules *archive.RuleConfig `json:"rules,omitempty"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
-		return
-	}
-	cfg := archive.DefaultRuleConfig()
-	if req.Rules != nil {
-		cfg = *req.Rules
-		cfg.Normalize()
-	} else if loaded, err := s.store.LoadRules(r.Context()); err == nil {
-		cfg = loaded
-	}
-	cleaned := archive.CleanNameWithOptions(req.Name, req.IsDir, "", cfg.StripPrefixes, cfg.CleanOptions)
-	writeJSON(w, http.StatusOK, map[string]any{"input": req.Name, "cleaned": cleaned})
-}
-
 func (s *Server) handleInitCloudDirs(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RootCID string `json:"root_cid"`
@@ -868,16 +657,12 @@ func (s *Server) handleInitCloudDirs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「解压输出」目录失败：" + err.Error()})
 		return
 	}
-	archiveCID, err := ensure(rootCID, "归档区")
+	origArchiveCID, err := ensure(rootCID, "原包留存")
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「归档区」目录失败：" + err.Error()})
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「原包留存」目录失败：" + err.Error()})
 		return
 	}
-	origArchiveCID, _ := ensure(archiveCID, "原包留存")
-	_, _ = ensure(archiveCID, "异常待查")
-	_, _ = ensure(archiveCID, "历史归档")
 
-	// Persist 离线下载 into p115_config so page refresh retains offline target.
 	s.mu.Lock()
 	if strings.TrimSpace(s.p115.OfflineCID) == "" {
 		s.p115.OfflineCID = offlineCID
@@ -887,7 +672,6 @@ func (s *Server) handleInitCloudDirs(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	_ = s.store.SetJSON(r.Context(), "p115_config", p115Copy)
 
-	// Bind 解压输出 & 原包留存 to unpack_config and date-folding parent (keep 归档分类库 for user selection).
 	unpackCfg := s.loadUnpackConfig(r.Context())
 	unpackChanged := false
 	if strings.TrimSpace(unpackCfg.ExtractOutputCID) == "" {
@@ -902,21 +686,13 @@ func (s *Server) handleInitCloudDirs(w http.ResponseWriter, r *http.Request) {
 	if unpackChanged {
 		_ = s.saveUnpackConfig(r.Context(), unpackCfg)
 	}
-	var foldCfg FoldingConfig
-	_, _ = s.store.GetJSON(r.Context(), "folding_config", &foldCfg)
-	foldCfg = normalizeFoldingConfig(foldCfg)
-	if len(foldCfg.Targets) == 0 {
-		foldCfg.Targets = []FoldingTarget{{CID: extractCID, Name: "解压输出"}}
-		foldCfg = normalizeFoldingConfig(foldCfg)
-		_ = s.store.SetJSON(r.Context(), "folding_config", foldCfg)
-	}
 
-	s.store.AppendLog(r.Context(), "p115", "info", fmt.Sprintf("已一键初始化 115 云目录（离线=%s，解压=%s，归档=%s）", offlineCID, extractCID, archiveCID))
+	s.store.AppendLog(r.Context(), "p115", "info", fmt.Sprintf("已一键初始化 115 解压工作目录（离线=%s，解压输出=%s，原包留存=%s）", offlineCID, extractCID, origArchiveCID))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"root_cid":    rootCID,
-		"offline_cid": offlineCID,
-		"extract_cid": extractCID,
-		"archive_cid": archiveCID,
+		"ok":                   true,
+		"root_cid":             rootCID,
+		"offline_cid":          offlineCID,
+		"extract_cid":          extractCID,
+		"original_archive_cid": origArchiveCID,
 	})
 }

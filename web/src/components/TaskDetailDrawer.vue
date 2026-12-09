@@ -5,16 +5,15 @@ import PluginIcon from './PluginIcon.vue'
 
 const props = defineProps({
   task: { type: Object, default: null },
-  busy: { type: Boolean, default: false },
-  organizing: { type: Boolean, default: false }
+  busy: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['close', 'jump-workbench', 'organize', 'resume', 'cancel'])
+const emit = defineEmits(['close', 'resume', 'cancel'])
 
 const STATUS_LABELS = {
   queued: '排队中',
   running: '进行中',
-  paused: '待处理',
+  paused: '暂缓',
   done: '已完成',
   failed: '失败',
   canceled: '已取消'
@@ -23,21 +22,13 @@ const STATUS_LABELS = {
 const STAGE_LABELS = {
   offline_submit: '离线提交',
   offline_poll: '离线下载中',
-  extract: '压缩包解压',
+  extract_poll: '115 云解压中',
   local_extract: '本地 7zz 解压',
-  archive: '归档整理',
-  archived: '已整理',
-  done: '流程完成'
-}
-
-function isValidCloudCID(cid) {
-  return /^[1-9]\d*$/.test(String(cid || '').trim())
+  done: '已完成'
 }
 
 function taskKindLabel(t) {
-  if (t?.kind === 'extract') return '解压任务'
-  if (t?.kind === 'archive') return '整理任务'
-  return '离线任务'
+  return t?.kind === 'extract' ? '解压任务' : '离线任务'
 }
 
 function formatTimeShort(ts) {
@@ -84,7 +75,6 @@ onUnmounted(() => {
     @click.self="emit('close')"
   >
     <div class="loom-drawer w-full sm:w-[480px] max-w-full h-[85dvh] sm:h-full bg-surface rounded-t-xl sm:rounded-none sm:border-l border-subtle flex flex-col overflow-hidden">
-      <!-- Header -->
       <div class="px-5 py-4 border-b border-subtle flex items-center justify-between gap-3 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
           <span class="px-2 py-0.5 rounded-md text-xs font-medium bg-subtle border border-subtle text-ink-secondary shrink-0">
@@ -104,7 +94,6 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <!-- Body -->
       <div class="flex-1 overflow-y-auto loom-scroll p-5 space-y-4">
         <div>
           <div class="text-xs font-medium text-ink-muted mb-1">任务名称</div>
@@ -137,7 +126,7 @@ onUnmounted(() => {
         </div>
 
         <div>
-          <div class="text-xs font-medium text-ink-muted mb-1.5">详细进度与返回信息</div>
+          <div class="text-xs font-medium text-ink-muted mb-1.5">详细进度与交接信息</div>
           <div class="p-3.5 rounded-lg bg-subtle/45 border border-subtle text-xs text-ink-secondary whitespace-pre-wrap break-all leading-relaxed font-mono">
             {{ task.detail || '暂无详细日志' }}
           </div>
@@ -151,32 +140,9 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- Footer Actions -->
       <div class="px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex items-center justify-end gap-2 flex-wrap shrink-0">
         <button
-          v-if="task.target_cid"
-          type="button"
-          class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink whitespace-nowrap transition-colors"
-          @click="emit('jump-workbench', task.target_cid); emit('close')"
-        >
-          在工作台预览
-        </button>
-        <button
-          v-if="task.status === 'done' && isValidCloudCID(task.target_cid)"
-          type="button"
-          :disabled="organizing || task.stage === 'archived'"
-          class="h-8 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors"
-          :class="
-            task.stage === 'archived'
-              ? 'border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 cursor-not-allowed opacity-75'
-              : 'bg-accent hover:bg-accent-hover text-accent-fg disabled:opacity-45'
-          "
-          @click="task.stage !== 'archived' && emit('organize', task)"
-        >
-          {{ task.stage === 'archived' ? '已整理' : organizing ? '整理中...' : '直接整理该目录' }}
-        </button>
-        <button
-          v-else-if="task.status === 'paused' || task.status === 'failed'"
+          v-if="task.status === 'paused' || task.status === 'failed'"
           type="button"
           :disabled="busy"
           class="h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-45"

@@ -202,9 +202,6 @@ func TestPathsCenterUnifiedSavePreservesSecretsAndRules(t *testing.T) {
 	badPayload := map[string]any{
 		"p115":   map[string]any{"cloud_root_cid": "999", "offline_cid": "888"},
 		"unpack": map[string]any{"extract_output_cid": "777"},
-		"archive": map[string]any{
-			"default_output_root_cid": "666",
-		},
 		"local": map[string]any{
 			"media_root":        media,
 			"work_dir":          work,
@@ -234,9 +231,6 @@ func TestPathsCenterUnifiedSavePreservesSecretsAndRules(t *testing.T) {
 		"unpack": map[string]any{
 			"extract_output_cid": "103",
 		},
-		"archive": map[string]any{
-			"default_output_root_cid": "104",
-		},
 		"local": map[string]any{
 			"media_root":        media,
 			"work_dir":          work,
@@ -262,10 +256,6 @@ func TestPathsCenterUnifiedSavePreservesSecretsAndRules(t *testing.T) {
 	unpackAfter := srv.loadUnpackConfig(ctx)
 	if unpackAfter.ExtractOutputCID != "103" || unpackAfter.OriginalAction != "keep" || len(unpackAfter.Passwords) != 2 {
 		t.Fatalf("expected unpack passwords & original_action preserved, got %+v", unpackAfter)
-	}
-	rulesAfter, _ := srv.store.LoadRules(ctx)
-	if rulesAfter.DefaultOutputRootCID != "104" {
-		t.Fatalf("expected archive default_output_root_cid=104, got %s", rulesAfter.DefaultOutputRootCID)
 	}
 }
 

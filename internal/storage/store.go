@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/zaiwuli/Loom/internal/archive"
 	_ "modernc.org/sqlite"
 )
 
@@ -132,22 +131,14 @@ func (s *Store) SetJSON(ctx context.Context, key string, val any) error {
 	return err
 }
 
-func (s *Store) LoadRules(ctx context.Context) (archive.RuleConfig, error) {
-	cfg := archive.DefaultRuleConfig()
-	ok, err := s.GetJSON(ctx, "archiver_rules", &cfg)
-	if err != nil {
-		return cfg, err
-	}
-	if !ok {
-		cfg = archive.DefaultRuleConfig()
-	}
-	cfg.Normalize()
-	return cfg, nil
+func (s *Store) DeleteKey(ctx context.Context, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM kv_settings WHERE key = ?`, key)
+	return err
 }
 
-func (s *Store) SaveRules(ctx context.Context, cfg archive.RuleConfig) error {
-	cfg.Normalize()
-	return s.SetJSON(ctx, "archiver_rules", cfg)
+func (s *Store) DeleteKeysByPrefix(ctx context.Context, prefix string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM kv_settings WHERE key LIKE ?`, prefix+"%")
+	return err
 }
 
 func (s *Store) AppendLog(ctx context.Context, topic, level, msg string) {

@@ -14,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/zaiwuli/Loom/internal/archive"
 )
 
 type SourceItem struct {
@@ -30,76 +28,11 @@ type SourcesConfig struct {
 	Items []SourceItem `json:"items"`
 }
 
-type FoldingTarget struct {
-	CID  string `json:"cid"`
-	Name string `json:"name"`
-}
-
-type FoldingConfig struct {
-	Enabled      bool            `json:"enabled"`
-	KeepDays     int             `json:"keep_days"`
-	ParentCID    string          `json:"parent_cid,omitempty"`
-	ParentName   string          `json:"parent_name,omitempty"`
-	Targets      []FoldingTarget `json:"targets"`
-	DestMode     string          `json:"dest_mode"` // local (default) | unified
-	DestRootCID  string          `json:"dest_root_cid,omitempty"`
-	DestRootName string          `json:"dest_root_name,omitempty"`
-	CleanEmpty   bool            `json:"clean_empty"`
-	ArchiveTitle string          `json:"archive_title"`
-}
-
-func normalizeFoldingConfig(cfg FoldingConfig) FoldingConfig {
-	if cfg.KeepDays <= 0 {
-		cfg.KeepDays = 7
-	}
-	if cfg.KeepDays > 365 {
-		cfg.KeepDays = 365
-	}
-	cfg.ArchiveTitle = strings.TrimSpace(cfg.ArchiveTitle)
-	if cfg.ArchiveTitle == "" {
-		cfg.ArchiveTitle = "历史归档"
-	}
-	if strings.TrimSpace(cfg.DestMode) != "unified" {
-		cfg.DestMode = "local"
-	} else {
-		cfg.DestMode = "unified"
-	}
-	cfg.DestRootCID = strings.TrimSpace(cfg.DestRootCID)
-	cfg.DestRootName = strings.TrimSpace(cfg.DestRootName)
-	seen := map[string]struct{}{}
-	clean := make([]FoldingTarget, 0, len(cfg.Targets)+1)
-	for _, t := range cfg.Targets {
-		cid := strings.TrimSpace(t.CID)
-		if cid == "" {
-			continue
-		}
-		if _, dup := seen[cid]; dup {
-			continue
-		}
-		seen[cid] = struct{}{}
-		clean = append(clean, FoldingTarget{CID: cid, Name: strings.TrimSpace(t.Name)})
-	}
-	if len(clean) == 0 && strings.TrimSpace(cfg.ParentCID) != "" {
-		clean = append(clean, FoldingTarget{
-			CID:  strings.TrimSpace(cfg.ParentCID),
-			Name: strings.TrimSpace(cfg.ParentName),
-		})
-	}
-	cfg.Targets = clean
-	if len(clean) > 0 {
-		cfg.ParentCID = clean[0].CID
-		cfg.ParentName = clean[0].Name
-	} else {
-		cfg.ParentCID = ""
-		cfg.ParentName = ""
-	}
-	return cfg
-}
-
 type TelegramConfig struct {
 	Enabled        bool   `json:"enabled"`
 	BotToken       string `json:"bot_token,omitempty"`
 	BotTokenSealed string `json:"bot_token_sealed,omitempty"`
+	ClearToken     bool   `json:"clear_token,omitempty"`
 	HasToken       bool   `json:"has_token"`
 	ChatID         string `json:"chat_id"`
 	APIBase        string `json:"api_base,omitempty"`
@@ -107,19 +40,18 @@ type TelegramConfig struct {
 	BotMenu        bool   `json:"bot_menu"`
 	NotifyDone     bool   `json:"notify_done"`
 	NotifyFailed   bool   `json:"notify_failed"`
-	NotifyArchive  bool   `json:"notify_archive"`
 }
 
 type WebhookConfig struct {
-	Enabled       bool   `json:"enabled"`
-	Preset        string `json:"preset"` // bark | wecom | feishu | custom
-	URL           string `json:"url"`
-	Secret        string `json:"secret,omitempty"`
-	SecretSealed  string `json:"secret_sealed,omitempty"`
-	HasSecret     bool   `json:"has_secret"`
-	NotifyDone    bool   `json:"notify_done"`
-	NotifyFailed  bool   `json:"notify_failed"`
-	NotifyArchive bool   `json:"notify_archive"`
+	Enabled      bool   `json:"enabled"`
+	Preset       string `json:"preset"` // bark | wecom | feishu | custom
+	URL          string `json:"url"`
+	Secret       string `json:"secret,omitempty"`
+	SecretSealed string `json:"secret_sealed,omitempty"`
+	ClearSecret  bool   `json:"clear_secret,omitempty"`
+	HasSecret    bool   `json:"has_secret"`
+	NotifyDone   bool   `json:"notify_done"`
+	NotifyFailed bool   `json:"notify_failed"`
 }
 
 type APITokenRecord struct {
@@ -179,103 +111,30 @@ func (s *Server) handlePutSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": clean})
 }
 
-func (s *Server) handleGetSchedules(w http.ResponseWriter, r *http.Request) {
-	var list []archive.ScheduleConfig
-	_, _ = s.store.GetJSON(r.Context(), "schedules_config", &list)
-	if list == nil {
-		list = []archive.ScheduleConfig{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": list})
-}
-
-func (s *Server) handlePutSchedules(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Items []archive.ScheduleConfig `json:"items"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
-		return
-	}
-	clean := make([]archive.ScheduleConfig, 0, len(req.Items))
-	for i, sc := range req.Items {
-		if strings.TrimSpace(sc.ID) == "" {
-			sc.ID = fmt.Sprintf("sched_%d_%d", time.Now().Unix(), i)
-		}
-		if strings.TrimSpace(sc.Name) == "" {
-			sc.Name = fmt.Sprintf("定时计划 #%d", i+1)
-		}
-		if strings.TrimSpace(sc.CronExpr) == "" {
-			sc.CronExpr = "0 3 * * *"
-		}
-		if sc.Policy != "auto_safe_only" {
-			sc.Policy = "plan_only"
-		}
-		if sc.Depth <= 0 || sc.Depth > 5 {
-			sc.Depth = 3
-		}
-		if sc.MaxAutoItems <= 0 {
-			sc.MaxAutoItems = 50
-		}
-		clean = append(clean, sc)
-	}
-	s.schedulesMu.Lock()
-	err := s.store.SetJSON(r.Context(), "schedules_config", clean)
-	s.schedulesMu.Unlock()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	s.store.AppendLog(r.Context(), "plugins", "info", fmt.Sprintf("已保存定时自动归档计划（共 %d 条）", len(clean)))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": clean})
-}
-
-func (s *Server) handleGetFolding(w http.ResponseWriter, r *http.Request) {
-	cfg := FoldingConfig{KeepDays: 7, CleanEmpty: true, ArchiveTitle: "历史归档"}
-	_, _ = s.store.GetJSON(r.Context(), "folding_config", &cfg)
-	cfg = normalizeFoldingConfig(cfg)
-	writeJSON(w, http.StatusOK, cfg)
-}
-
-func (s *Server) handlePutFolding(w http.ResponseWriter, r *http.Request) {
-	var req FoldingConfig
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
-		return
-	}
-	// If caller explicitly sent targets (even empty), do not re-populate from legacy parent_cid.
-	if req.Targets != nil && len(req.Targets) == 0 {
-		req.ParentCID = ""
-		req.ParentName = ""
-	}
-	req = normalizeFoldingConfig(req)
-	if req.DestMode == "unified" && req.DestRootCID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "统一总目录模式下请先选择统一收纳目录"})
-		return
-	}
-	if err := s.store.SetJSON(r.Context(), "folding_config", req); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	modeLabel := "各自就地"
-	if req.DestMode == "unified" {
-		modeLabel = "统一总目录"
-	}
-	s.store.AppendLog(r.Context(), "plugins", "info", fmt.Sprintf("已更新日期目录自动折叠策略（保留近 %d 天，%s，共 %d 个目录）", req.KeepDays, modeLabel, len(req.Targets)))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": req})
-}
-
 func (s *Server) loadTelegramConfig(ctx context.Context) (TelegramConfig, string) {
-	cfg := TelegramConfig{NotifyDone: true, NotifyFailed: true, NotifyArchive: true}
+	cfg := TelegramConfig{NotifyDone: true, NotifyFailed: true}
 	_, _ = s.store.GetJSON(ctx, "telegram_config", &cfg)
-	plain := strings.TrimSpace(cfg.BotToken)
-	if plain == "" && cfg.BotTokenSealed != "" {
+	plain := ""
+	if cfg.BotTokenSealed != "" {
 		if dec, err := s.store.OpenString(cfg.BotTokenSealed); err == nil {
 			plain = strings.TrimSpace(dec)
 		}
+	} else if legacyPlain := strings.TrimSpace(cfg.BotToken); legacyPlain != "" {
+		// Transparently migrate any legacy plaintext BotToken into AES-256-GCM sealed storage.
+		plain = legacyPlain
+		if sealed, err := s.store.SealString(plain); err == nil {
+			migrated := cfg
+			migrated.BotToken = ""
+			migrated.BotTokenSealed = sealed
+			migrated.HasToken = true
+			_ = s.store.SetJSON(ctx, "telegram_config", migrated)
+		}
 	}
-	cfg.BotToken = plain
-	cfg.HasToken = plain != ""
+	// Never echo plaintext or sealed token back to API consumers.
+	cfg.BotToken = ""
 	cfg.BotTokenSealed = ""
+	cfg.ClearToken = false
+	cfg.HasToken = plain != ""
 	return cfg, plain
 }
 
@@ -302,18 +161,32 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tokenToSave := strings.TrimSpace(req.BotToken)
+
+	_, existingToken := s.loadTelegramConfig(r.Context())
+	tokenToSave := existingToken
+	if req.ClearToken {
+		tokenToSave = ""
+	} else if incoming := strings.TrimSpace(req.BotToken); incoming != "" {
+		tokenToSave = incoming
+	}
+
 	save := TelegramConfig{
-		Enabled:       req.Enabled,
-		BotToken:      tokenToSave,
-		ChatID:        strings.TrimSpace(req.ChatID),
-		APIBase:       apiBase,
-		ProxyURL:      proxyURL,
-		BotMenu:       req.BotMenu,
-		NotifyDone:    req.NotifyDone,
-		NotifyFailed:  req.NotifyFailed,
-		NotifyArchive: req.NotifyArchive,
-		HasToken:      tokenToSave != "",
+		Enabled:      req.Enabled,
+		ChatID:       strings.TrimSpace(req.ChatID),
+		APIBase:      apiBase,
+		ProxyURL:     proxyURL,
+		BotMenu:      req.BotMenu,
+		NotifyDone:   req.NotifyDone,
+		NotifyFailed: req.NotifyFailed,
+		HasToken:     tokenToSave != "",
+	}
+	if tokenToSave != "" {
+		sealed, err := s.store.SealString(tokenToSave)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		save.BotTokenSealed = sealed
 	}
 	if err := s.store.SetJSON(r.Context(), "telegram_config", save); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -322,7 +195,9 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 	if save.Enabled && save.BotMenu && tokenToSave != "" {
 		go s.syncTelegramBotMenu(save, tokenToSave)
 	}
-	s.store.AppendLog(r.Context(), "notify", "info", "已保存 Telegram 机器人通知配置")
+	save.BotToken = ""
+	save.BotTokenSealed = ""
+	s.store.AppendLog(r.Context(), "notify", "info", "已加密保存 Telegram 机器人通知配置")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": save})
 }
 
@@ -334,7 +209,7 @@ func (s *Server) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"chat_id": cfg.ChatID,
-		"text":    "Loom 测试通知：Telegram 机器人连接正常，后续将按配置推送任务与归档状态。",
+		"text":    "Loom 测试通知：Telegram 机器人连接正常，后续将按配置推送离线与解压任务状态。",
 	})
 	endpoint := telegramSendEndpoint(cfg.APIBase, token)
 	hc := buildProxyHTTPClient(cfg.ProxyURL, 12*time.Second)
@@ -344,9 +219,8 @@ func (s *Server) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	_, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != http.StatusOK {
-		_ = body
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("Telegram 返回 HTTP %d（请检查 Bot Token、Chat ID 或反代配置）", resp.StatusCode)})
 		return
 	}
@@ -355,7 +229,7 @@ func (s *Server) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) loadWebhookConfig(ctx context.Context) (WebhookConfig, string) {
-	cfg := WebhookConfig{Preset: "bark", NotifyDone: true, NotifyFailed: true, NotifyArchive: true}
+	cfg := WebhookConfig{Preset: "bark", NotifyDone: true, NotifyFailed: true}
 	_, _ = s.store.GetJSON(ctx, "webhook_config", &cfg)
 	plain := ""
 	if cfg.SecretSealed != "" {
@@ -366,6 +240,7 @@ func (s *Server) loadWebhookConfig(ctx context.Context) (WebhookConfig, string) 
 	cfg.HasSecret = plain != ""
 	cfg.Secret = ""
 	cfg.SecretSealed = ""
+	cfg.ClearSecret = false
 	return cfg, plain
 }
 
@@ -382,29 +257,29 @@ func (s *Server) handlePutWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	oldWhCfg, oldSecret := s.loadWebhookConfig(r.Context())
 	cleanURL, urlErr := validateHTTPURL(req.URL)
+	if urlErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": urlErr.Error()})
+		return
+	}
 	sec := oldSecret
-	if t := strings.TrimSpace(req.Secret); t != "" {
+	if req.ClearSecret {
+		sec = ""
+	} else if t := strings.TrimSpace(req.Secret); t != "" {
 		sec = t
 	} else if !sameURLHost(oldWhCfg.URL, cleanURL) {
-		// Changing Webhook host invalidates old sealed secret to prevent credential exfiltration.
 		sec = ""
 	}
 	preset := req.Preset
 	if preset != "bark" && preset != "wecom" && preset != "feishu" && preset != "custom" {
 		preset = "bark"
 	}
-	if urlErr != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": urlErr.Error()})
-		return
-	}
 	save := WebhookConfig{
-		Enabled:       req.Enabled,
-		Preset:        preset,
-		URL:           cleanURL,
-		NotifyDone:    req.NotifyDone,
-		NotifyFailed:  req.NotifyFailed,
-		NotifyArchive: req.NotifyArchive,
-		HasSecret:     sec != "",
+		Enabled:      req.Enabled,
+		Preset:       preset,
+		URL:          cleanURL,
+		NotifyDone:   req.NotifyDone,
+		NotifyFailed: req.NotifyFailed,
+		HasSecret:    sec != "",
 	}
 	if sec != "" {
 		sealed, err := s.store.SealString(sec)
@@ -480,7 +355,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req)
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		name = "外部快捷指令令牌"
+		name = "外部访问令牌"
 	}
 	rawBytes := make([]byte, 24)
 	if _, err := rand.Read(rawBytes); err != nil {
@@ -536,19 +411,16 @@ func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-
 // notifyEvent dispatches real-time Telegram & Webhook alerts when enabled by user config.
 func (s *Server) notifyEvent(ctx context.Context, category, title, text string) {
 	go func() {
 		defer func() { _ = recover() }()
-		// 1. Telegram (uses its own context so slow retries never starve Webhook)
 		tgCtx, tgCancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer tgCancel()
 		tgCfg, tgToken := s.loadTelegramConfig(tgCtx)
 		tgAllow := tgCfg.Enabled && tgToken != "" && tgCfg.ChatID != "" &&
 			((category == "done" && tgCfg.NotifyDone) ||
-				(category == "failed" && tgCfg.NotifyFailed) ||
-				(category == "archive" && tgCfg.NotifyArchive))
+				(category == "failed" && tgCfg.NotifyFailed))
 		if tgAllow {
 			payload, _ := json.Marshal(map[string]any{
 				"chat_id": tgCfg.ChatID,
@@ -578,14 +450,12 @@ func (s *Server) notifyEvent(ctx context.Context, category, title, text string) 
 			}
 		}
 
-		// 2. Webhook (independent 15s context)
 		whCtx, whCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer whCancel()
 		whCfg, whSec := s.loadWebhookConfig(whCtx)
 		whAllow := whCfg.Enabled && whCfg.URL != "" &&
 			((category == "done" && whCfg.NotifyDone) ||
-				(category == "failed" && whCfg.NotifyFailed) ||
-				(category == "archive" && whCfg.NotifyArchive))
+				(category == "failed" && whCfg.NotifyFailed))
 		if whAllow {
 			if _, err := validateHTTPURL(whCfg.URL); err != nil {
 				return

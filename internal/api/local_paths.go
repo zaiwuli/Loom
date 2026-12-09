@@ -634,9 +634,6 @@ type PathsCenterPayload struct {
 		ExtractOutputName  string `json:"extract_output_name,omitempty"`
 		OriginalArchiveCID string `json:"original_archive_cid,omitempty"`
 	} `json:"unpack"`
-	Archive struct {
-		DefaultOutputRootCID string `json:"default_output_root_cid"`
-	} `json:"archive"`
 	Local   LocalPathsConfig `json:"local"`
 	Sources []SourceItem     `json:"sources"`
 }
@@ -656,10 +653,6 @@ func (s *Server) buildPathsCenterPayload(ctx context.Context) PathsCenterPayload
 	out.Unpack.ExtractOutputCID = unpackCfg.ExtractOutputCID
 	out.Unpack.ExtractOutputName = unpackCfg.ExtractOutputName
 	out.Unpack.OriginalArchiveCID = unpackCfg.OriginalArchiveCID
-
-	if rulesCfg, err := s.store.LoadRules(ctx); err == nil {
-		out.Archive.DefaultOutputRootCID = rulesCfg.DefaultOutputRootCID
-	}
 
 	out.Local = s.loadLocalPathsConfig(ctx)
 
@@ -761,16 +754,7 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Update archive default output root CID while preserving all rules.
-	if rulesCfg, err := s.store.LoadRules(r.Context()); err == nil {
-		rulesCfg.DefaultOutputRootCID = strings.TrimSpace(req.Archive.DefaultOutputRootCID)
-		if err := s.store.SaveRules(r.Context(), rulesCfg); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-	}
-
-	// 5. Update monitored sources (both cloud_115 & local_dir).
+	// 4. Update monitored sources (both cloud_115 & local_dir).
 	if err := s.store.SetJSON(r.Context(), "sources_config", SourcesConfig{Items: cleanSources}); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
