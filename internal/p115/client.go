@@ -313,26 +313,35 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 		return nil, nil, err
 	}
 	c.reqMu.Lock()
-	if wait := time.Until(c.nextReqAt); wait > 0 {
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			c.reqMu.Unlock()
-			return nil, nil, ctx.Err()
-		case <-timer.C:
-		}
+	now := time.Now()
+	if err := c.gov.CircuitErr(now); err != nil {
+		c.reqMu.Unlock()
+		return nil, nil, err
 	}
+	slot := now
+	if c.nextReqAt.After(slot) {
+		slot = c.nextReqAt
+	}
+	wait := slot.Sub(now)
 	jitter := time.Duration(0)
 	if c.minInterval >= 500*time.Millisecond {
 		jitter = time.Duration(rand.IntN(450)) * time.Millisecond
 	}
+	c.nextReqAt = slot.Add(c.minInterval + jitter)
+	c.reqMu.Unlock()
+
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 	if err := c.gov.CircuitErr(time.Now()); err != nil {
-		c.reqMu.Unlock()
 		return nil, nil, err
 	}
-	c.nextReqAt = time.Now().Add(c.minInterval + jitter)
-	c.reqMu.Unlock()
 
 	var bodyReader io.Reader
 	if form != nil {
