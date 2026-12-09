@@ -10,12 +10,12 @@ import (
 
 type Task struct {
 	ID        int64  `json:"id"`
-	Kind      string `json:"kind"`      // magnet | ed2k | http | extract | archive
+	Kind      string `json:"kind"`      // magnet | ed2k | http | extract
 	SourceURI string `json:"source_uri"`
 	Identity  string `json:"identity"`  // normalized dedup key (info_hash or link identity)
 	Title     string `json:"title"`
 	Status    string `json:"status"`    // queued | running | paused | done | failed | canceled
-	Stage     string `json:"stage"`     // offline_submit | offline_poll | extract | archive | done
+	Stage     string `json:"stage"`     // offline_submit | offline_poll | extract_poll | local_extract | done
 	Detail    string `json:"detail"`
 	TargetCID string `json:"target_cid"`
 	CreatedAt int64  `json:"created_at"`
@@ -201,4 +201,18 @@ func (s *Store) ListRetryableTasks(ctx context.Context) ([]Task, error) {
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) MigrateArchivedTaskStages(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE tasks SET stage = 'done', updated_at = ? WHERE stage = 'archived'`, time.Now().Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (s *Store) CountActiveExtractTasks(ctx context.Context) (active int, queued int) {
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE kind = 'extract' AND status = 'running'`).Scan(&active)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE kind = 'extract' AND status = 'queued'`).Scan(&queued)
+	return active, queued
 }

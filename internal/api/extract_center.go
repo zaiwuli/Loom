@@ -609,6 +609,18 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		return 0, http.StatusTooManyRequests, fmt.Errorf("本地 7-Zip 解压队列已满，请等待当前任务完成后再试")
 	}
 
+	var initArchiveBytes int64
+	for _, m := range vs.Members {
+		if st, err := os.Stat(m); err == nil && st.Size() > 0 {
+			initArchiveBytes += st.Size()
+		}
+	}
+	ident := fmt.Sprintf("local:%s:%d", realFile, initArchiveBytes)
+	if existing, err := s.store.FindActiveTaskByIdentity(ctx, ident); err == nil && existing != nil {
+		<-s.localExtractSem
+		return existing.ID, http.StatusConflict, fmt.Errorf("该压缩包已在解压队列或已处理过（任务 #%d）", existing.ID)
+	}
+
 	baseName := filepath.Base(realFile)
 	prefix := "NAS 本地解压："
 	if trigger == "monitor" {
@@ -617,7 +629,7 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 	t, err := s.store.CreateTask(ctx, storage.Task{
 		Kind:      "extract",
 		SourceURI: realFile,
-		Identity:  fmt.Sprintf("localpath_%d", time.Now().UnixNano()),
+		Identity:  ident,
 		Title:     prefix + baseName,
 		Status:    "queued",
 		Stage:     "local_extract",
@@ -709,8 +721,10 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		pwds = append(pwds, unpackCfg.Passwords...)
 
 		targetParent := baseOut
+		dateDir := ""
 		if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
-			targetParent = filepath.Join(baseOut, time.Now().Format("2006-01-02"))
+			dateDir = time.Now().Format("2006-01-02")
+			targetParent = filepath.Join(baseOut, dateDir)
 		}
 		destDir := filepath.Join(targetParent, safeArchiveFolderName(srcFile))
 		_ = os.MkdirAll(filepath.Dir(destDir), 0o755)
@@ -756,9 +770,20 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 			origNote = s.applyLocalOriginalAction(bgCtx, unpackCfg, curVS.Members)
 		}
 
-		// Optional OCR cover hint when loom-ocr is enabled (best-effort, joins OutputPath safely).
-		ocrNote := s.tryOCRSampleOnExtracted(bgCtx, res.OutputPath, res.Files)
-		msg := fmt.Sprintf("NAS 本地 7zz 解压完成（共 %d 个文件），输出：%s%s%s", len(res.Files), res.OutputPath, origNote, ocrNote)
+		triggerName := trigger
+		if triggerName == "monitor" {
+			triggerName = "local_monitor"
+		}
+		manifestID := ""
+		if len(res.Files) > 0 {
+			manifestID = s.emitLocalHandoffManifest(bgCtx, taskID, triggerName, filepath.Base(srcFile), len(curVS.Members), int64(archiveBytes), string(extract.RouteLocal7zz), dateDir, res, unpackCfg.OriginalAction)
+		}
+		handoffNote := ""
+		if manifestID != "" {
+			handoffNote = " · 交接清单：" + manifestID
+		}
+		aliasOut := s.toAliasLocalRef(bgCtx, res.OutputPath)
+		msg := fmt.Sprintf("NAS 本地 7zz 解压完成（共 %d 个文件），输出：%s%s%s", len(res.Files), aliasOut, origNote, handoffNote)
 		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
@@ -766,49 +791,6 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 	}(t.ID, rawPath, explicitPwd, strings.TrimSpace(customOutDir), bin, monitorFingerprint, onDone)
 
 	return t.ID, http.StatusAccepted, nil
-}
-
-func (s *Server) tryOCRSampleOnExtracted(ctx context.Context, outputPath string, files []extract.ExtractedFile) string {
-	s.mu.RLock()
-	oc := s.ocrClient
-	s.mu.RUnlock()
-	if oc == nil || !oc.Enabled() || strings.TrimSpace(outputPath) == "" {
-		return ""
-	}
-	outReal, err := filepath.EvalSymlinks(outputPath)
-	if err != nil {
-		outReal = filepath.Clean(outputPath)
-	}
-	for _, ef := range files {
-		full := filepath.Join(outReal, filepath.FromSlash(ef.Path))
-		if !isWithinRealRoot(filepath.Clean(full), outReal) {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(full))
-		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
-			continue
-		}
-		info, err := os.Stat(full)
-		if err != nil || info.Size() <= 0 || info.Size() > 4*1024*1024 {
-			continue
-		}
-		raw, err := os.ReadFile(full)
-		if err != nil {
-			continue
-		}
-		ocrCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		res, err := oc.Recognize(ocrCtx, filepath.Base(full), raw)
-		cancel()
-		if err == nil && strings.TrimSpace(res.Text) != "" {
-			snippet := strings.TrimSpace(res.Text)
-			if len([]rune(snippet)) > 48 {
-				snippet = string([]rune(snippet)[:48]) + "…"
-			}
-			return fmt.Sprintf("（OCR 封面识别：%s）", snippet)
-		}
-		break
-	}
-	return ""
 }
 
 // Persistent processed-fingerprint helpers prevent re-extracting old archives after container restart.

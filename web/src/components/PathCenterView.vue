@@ -5,11 +5,9 @@ import { displayCIDName } from '../api/cidNames'
 import ToggleSwitch from './ToggleSwitch.vue'
 
 const props = defineProps({
-  initDirsBusy: { type: Boolean, default: false },
-  outputIdxStats: { type: Object, default: () => ({ indexed_count: 0, updated_at: 0 }) },
-  outputIdxSyncing: { type: Boolean, default: false }
+  initDirsBusy: { type: Boolean, default: false }
 })
-const emit = defineEmits(['open-picker', 'init-dirs', 'sync-index', 'saved', 'toast'])
+const emit = defineEmits(['open-picker', 'init-dirs', 'saved', 'toast'])
 
 const loading = ref(false)
 const saving = ref(false)
@@ -20,7 +18,6 @@ const initLocalBusy = ref(false)
 const form = ref({
   p115: { connected: false, cloud_root_cid: '', cloud_root_name: '', offline_cid: '', offline_name: '' },
   unpack: { extract_output_cid: '', extract_output_name: '', original_archive_cid: '' },
-  archive: { default_output_root_cid: '', default_output_root_name: '' },
   local: { media_root: '/media', work_dir: '/work', extract_output: '', min_free_space_gb: 5 },
   sources: []
 })
@@ -41,7 +38,6 @@ async function loadPaths() {
     form.value = {
       p115: { connected: false, cloud_root_cid: '', cloud_root_name: '', offline_cid: '', offline_name: '', ...(res.p115 || {}) },
       unpack: { extract_output_cid: '', extract_output_name: '', original_archive_cid: '', ...(res.unpack || {}) },
-      archive: { default_output_root_cid: '', ...(res.archive || {}) },
       local: { media_root: '/media', work_dir: '/work', extract_output: '', min_free_space_gb: 5, ...(res.local || {}) },
       sources: Array.isArray(res.sources) ? res.sources : []
     }
@@ -220,7 +216,7 @@ defineExpose({ save, saving, refresh })
       <div class="px-4 py-3 bg-subtle/30 flex items-center justify-between gap-2">
         <div>
           <h3 class="text-base font-bold text-ink">115 云端默认目录</h3>
-          <p class="text-xs text-ink-muted mt-0.5">一页配齐云根目录、离线下载、解压输出与归档分类库，自动同步至各业务插件</p>
+          <p class="text-xs text-ink-muted mt-0.5">一页配齐云根目录、离线下载、解压输出与原包留存目录</p>
         </div>
         <button :disabled="initDirsBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="emit('init-dirs')">
           {{ initDirsBusy ? '创建中...' : '一键初始化标准目录' }}
@@ -271,26 +267,16 @@ defineExpose({ save, saving, refresh })
 
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
-          <div class="text-[15px] font-semibold text-ink">默认归档分类库根目录 CID</div>
-          <div class="text-xs text-ink-muted mt-0.5">整理工作台将清洗分类后的媒体统一归档到此媒体库根目录</div>
+          <div class="text-[15px] font-semibold text-ink">原包留存目录 CID</div>
+          <div class="text-xs text-ink-muted mt-0.5">解压成功后「原包处置 = 留存」时移入的目标目录</div>
         </div>
         <div class="flex gap-2 w-full sm:w-auto">
-          <button type="button" :title="form.archive.default_output_root_cid ? `CID: ${form.archive.default_output_root_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.archive.default_output_root_cid = f.cid; form.archive.default_output_root_name = f.name })">
-            <span class="truncate" :class="form.archive.default_output_root_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.archive.default_output_root_cid, form.archive.default_output_root_name, '选择最终归档分类库') }}</span>
-            <span v-if="form.archive.default_output_root_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="form.archive.default_output_root_cid = ''; form.archive.default_output_root_name = ''">×</span>
+          <button type="button" :title="form.unpack.original_archive_cid ? `CID: ${form.unpack.original_archive_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.unpack.original_archive_cid = f.cid })">
+            <span class="truncate" :class="form.unpack.original_archive_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.unpack.original_archive_cid, '', '推荐指向「原包留存」') }}</span>
+            <span v-if="form.unpack.original_archive_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="form.unpack.original_archive_cid = ''">×</span>
           </button>
-          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="pick115(f => { form.archive.default_output_root_cid = f.cid; form.archive.default_output_root_name = f.name })">选目录</button>
+          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="pick115(f => { form.unpack.original_archive_cid = f.cid })">选目录</button>
         </div>
-      </div>
-
-      <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div>
-          <div class="text-[15px] font-semibold text-ink">归档分类库 SHA1 指纹索引（跨库查重）</div>
-          <div class="text-xs text-ink-muted mt-0.5">当前已收录 <span class="font-mono text-ink">{{ outputIdxStats.indexed_count || 0 }}</span> 条文件指纹，后续归档自动增量更新（0 额外请求）</div>
-        </div>
-        <button :disabled="outputIdxSyncing" class="shrink-0 h-9 px-3.5 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold transition disabled:opacity-50" @click="emit('sync-index')">
-          {{ outputIdxSyncing ? '同步中...' : '同步指纹索引' }}
-        </button>
       </div>
     </section>
 
@@ -354,7 +340,7 @@ defineExpose({ save, saving, refresh })
     <section class="loom-card rounded-2xl overflow-hidden">
       <div class="px-4 py-3 bg-subtle/30 border-b border-subtle">
         <h3 class="text-base font-bold text-ink">自动监控与快捷扫描目录（NAS 本地 + 115 云端）</h3>
-        <p class="text-xs text-ink-muted mt-0.5">NAS 本地目录每 90 秒后台自动监听解压；115 云端目录防风控不做高频轮询，将作为解压中心快捷入口（云端自动触发请配 Bark 联动或定时计划）</p>
+        <p class="text-xs text-ink-muted mt-0.5">NAS 本地目录每 5 分钟后台稳定检测后自动解压；115 云端目录防风控不做高频轮询，可作为解压中心快捷入口（云端自动触发请配置 Bark 联动）</p>
       </div>
       <div class="p-4 space-y-3">
         <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">

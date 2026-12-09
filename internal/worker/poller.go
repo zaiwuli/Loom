@@ -216,9 +216,9 @@ func (p *Poller) PollOnce(ctx context.Context) int {
 					}
 					switch remote.Status {
 					case "success":
-						detail := fmt.Sprintf("115 云端离线已完成（%s），可点击右侧「去整理」归档", remote.Name)
+						detail := fmt.Sprintf("115 云端离线已完成（%s），可在解压中心扫描或等待自动接力解压", remote.Name)
 						if remote.Name == "" {
-							detail = "115 云端离线已完成，可点击右侧「去整理」归档"
+							detail = "115 云端离线已完成，可在解压中心扫描或等待自动接力解压"
 						}
 						if ok, _ := p.store.TransitionTaskStatus(ctx, t.ID, []string{"running"}, "done", "done", detail); ok {
 							updated++
@@ -253,7 +253,7 @@ func (p *Poller) PollOnce(ctx context.Context) int {
 		}
 		switch st {
 		case "success":
-			detail := "115 云端解压已完成，可点击「去整理」扫描归档"
+			detail := "115 云端解压已完成，产出已就绪并生成交接清单"
 			if ok, _ := p.store.TransitionTaskStatus(ctx, t.ID, []string{"running"}, "done", "done", detail); ok {
 				updated++
 				p.store.AppendLog(ctx, "extract", "info", fmt.Sprintf("云端解压完成：%s", t.Title))

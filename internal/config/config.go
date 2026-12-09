@@ -3,17 +3,19 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 type Config struct {
-	ListenAddr string
-	DataDir    string
-	DBPath     string
-	MediaRoot  string
-	WorkDir    string
-	OCRURL     string
-	Version    string
+	ListenAddr      string
+	DataDir         string
+	DBPath          string
+	MediaRoot       string
+	WorkDir         string
+	Version         string
+	P115HourlyLimit int
+	P115DailyLimit  int
 }
 
 func firstEnv(keys ...string) string {
@@ -23,6 +25,15 @@ func firstEnv(keys ...string) string {
 		}
 	}
 	return ""
+}
+
+func firstEnvInt(fallback int, keys ...string) int {
+	if raw := firstEnv(keys...); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	return fallback
 }
 
 func Load() Config {
@@ -48,15 +59,16 @@ func Load() Config {
 	}
 	ver := firstEnv("LOOM_VERSION", "ZHIJI_VERSION")
 	if ver == "" {
-		ver = "v0.1.0"
+		ver = "v2.0.0"
 	}
 	return Config{
-		ListenAddr: addr,
-		DataDir:    dataDir,
-		DBPath:     filepath.Join(dataDir, "loom.db"),
-		MediaRoot:  filepath.Clean(mediaRoot),
-		WorkDir:    filepath.Clean(workDir),
-		OCRURL:     strings.TrimRight(firstEnv("LOOM_OCR_URL", "ZHIJI_OCR_URL"), "/"),
-		Version:    ver,
+		ListenAddr:      addr,
+		DataDir:         dataDir,
+		DBPath:          filepath.Join(dataDir, "loom.db"),
+		MediaRoot:       filepath.Clean(mediaRoot),
+		WorkDir:         filepath.Clean(workDir),
+		Version:         ver,
+		P115HourlyLimit: firstEnvInt(400, "LOOM_P115_HOURLY_LIMIT"),
+		P115DailyLimit:  firstEnvInt(2800, "LOOM_P115_DAILY_LIMIT"),
 	}
 }

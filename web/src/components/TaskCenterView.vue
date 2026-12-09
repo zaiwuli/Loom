@@ -5,8 +5,7 @@ import PluginIcon from './PluginIcon.vue'
 const props = defineProps({
   tasks: { type: Array, required: true },
   initialLoading: { type: Boolean, default: false },
-  busyTaskIds: { type: Object, default: () => ({}) },
-  organizingTaskIds: { type: Object, default: () => ({}) }
+  busyTaskIds: { type: Object, default: () => ({}) }
 })
 
 const emit = defineEmits([
@@ -16,14 +15,13 @@ const emit = defineEmits([
   'retry-failed',
   'clear-tasks',
   'resume-task',
-  'cancel-task',
-  'organize-task'
+  'cancel-task'
 ])
 
 const STATUS_LABELS = {
   queued: '排队中',
   running: '进行中',
-  paused: '待处理',
+  paused: '暂缓',
   done: '已完成',
   failed: '失败',
   canceled: '已取消'
@@ -32,11 +30,9 @@ const STATUS_LABELS = {
 const TASK_STAGE_LABELS = {
   offline_submit: '离线提交',
   offline_poll: '离线下载中',
-  extract: '压缩包解压',
+  extract_poll: '115 云解压中',
   local_extract: '本地 7zz 解压',
-  archive: '归档整理',
-  archived: '已整理',
-  done: '流程完成'
+  done: '已完成'
 }
 
 const taskKindFilter = ref('') // '' | extract | offline
@@ -66,7 +62,7 @@ const filteredTasks = computed(() => {
   const q = taskQuery.value.trim().toLowerCase()
   return props.tasks.filter((t) => {
     if (taskKindFilter.value === 'extract' && t.kind !== 'extract') return false
-    if (taskKindFilter.value === 'offline' && (t.kind === 'extract' || t.kind === 'archive')) return false
+    if (taskKindFilter.value === 'offline' && t.kind === 'extract') return false
     if (taskStatFilter.value === 'active' && t.status !== 'running' && t.status !== 'queued') return false
     if (taskStatFilter.value === 'attention' && t.status !== 'paused') return false
     if (taskStatFilter.value === 'failed' && t.status !== 'failed') return false
@@ -99,13 +95,8 @@ function setTaskStatFilter(val) {
   taskPage.value = 1
 }
 
-function isValidCloudCID(cid) {
-  return /^[1-9]\d*$/.test(String(cid || '').trim())
-}
-
 function taskKindLabel(t) {
   if (t?.kind === 'extract') return '解压任务'
-  if (t?.kind === 'archive') return '整理任务'
   return '离线任务'
 }
 
@@ -115,7 +106,6 @@ function taskStageLabel(t) {
 
 function taskIconName(t) {
   if (t?.kind === 'extract') return 'box'
-  if (t?.kind === 'archive') return 'archive'
   return 'import'
 }
 
@@ -406,21 +396,7 @@ onUnmounted(() => {
                 详情
               </button>
               <button
-                v-if="t.status === 'done' && isValidCloudCID(t.target_cid)"
-                type="button"
-                :disabled="!!organizingTaskIds[t.id] || t.stage === 'archived'"
-                class="h-7 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
-                :class="
-                  t.stage === 'archived'
-                    ? 'border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 cursor-not-allowed opacity-75'
-                    : 'bg-accent hover:bg-accent-hover text-accent-fg disabled:opacity-45'
-                "
-                @click="t.stage !== 'archived' && emit('organize-task', t)"
-              >
-                {{ t.stage === 'archived' ? '已整理' : organizingTaskIds[t.id] ? '整理中' : '整理' }}
-              </button>
-              <button
-                v-else-if="t.status === 'paused' || t.status === 'failed'"
+                v-if="t.status === 'paused' || t.status === 'failed'"
                 type="button"
                 :disabled="!!busyTaskIds[t.id]"
                 class="h-7 px-2.5 rounded-md border border-accent/35 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-medium whitespace-nowrap transition-colors disabled:opacity-45"

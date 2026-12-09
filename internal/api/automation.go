@@ -9,20 +9,15 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/zaiwuli/Loom/internal/archive"
 	"github.com/zaiwuli/Loom/internal/events"
 	"github.com/zaiwuli/Loom/internal/extract"
 	"github.com/zaiwuli/Loom/internal/p115"
 	"github.com/zaiwuli/Loom/internal/worker"
 )
-
-var reStrictDateDir = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 // wrapMiddlewares wraps the HTTP mux with panic recovery and Bearer token auth for external API calls.
 func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
@@ -35,7 +30,7 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 			}
 		}()
 
-		// Enforce Bearer token auth on all /api/* routes (including /api/115/offline/import) when tokens exist.
+		// Enforce Bearer token auth on all /api/* routes (including /api/v1/handoff/*) when tokens exist.
 		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/health" && !strings.HasPrefix(r.URL.Path, "/api/v1/bark/") {
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 			tokens := s.loadAPITokensCached(r.Context())
@@ -78,7 +73,6 @@ func isSameHostHeader(r *http.Request) bool {
 			}
 		}
 	}
-	// Modern browsers (including iOS Safari / PWA) send Sec-Fetch-Site: same-origin even when Referer is stripped.
 	if origin == "" && strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "same-origin") {
 		return true
 	}
@@ -128,11 +122,22 @@ func validateBearerToken(header string, tokens []APITokenRecord) bool {
 	return false
 }
 
-// onPollerTaskEvent wires Poller completion/failure callbacks to notifications and post-extract original handling.
+// onPollerTaskEvent wires Poller completion/failure callbacks to notifications, post-extract original handling, and Handoff manifests.
 func (s *Server) onPollerTaskEvent(ctx context.Context, t worker.TaskItem, status, detail string) {
 	if status == "done" {
 		if t.Kind == "extract" {
 			s.handlePostExtractOriginal(ctx, t)
+			parts := strings.Split(t.SourceURI, "|")
+			dateDir := ""
+			trigger := "manual"
+			if len(parts) >= 4 {
+				dateDir = strings.TrimSpace(parts[3])
+			}
+			if len(parts) >= 5 && strings.TrimSpace(parts[4]) != "" {
+				trigger = strings.TrimSpace(parts[4])
+			}
+			unpackCfg := s.loadUnpackConfig(ctx)
+			s.emitCloudHandoffManifest(ctx, t.ID, trigger, t.Title, t.TargetCID, dateDir, unpackCfg.OriginalAction)
 		} else {
 			s.handleOfflineAutoExtract(ctx, t)
 		}
@@ -149,22 +154,36 @@ func (s *Server) handleOfflineAutoExtract(ctx context.Context, t worker.TaskItem
 		return
 	}
 	targetCID := strings.TrimSpace(t.TargetCID)
-	if targetCID == "" {
+	if targetCID == "" || targetCID == "0" {
 		return
 	}
-	items, err := s.scanWorkbenchItemsWithPriority(ctx, targetCID, p115.P1ActiveTask)
-	if err != nil || len(items) == 0 {
+	cands, _, err := s.scanCloudArchivesShallow(ctx, targetCID, p115.P1ActiveTask, 2, 12)
+	if err != nil || len(cands) == 0 {
 		return
 	}
 	submitted := 0
-	for _, it := range items {
-		if it.BundleKind == archive.BundleArchive && it.ExtractRoute == extract.RouteCloud115 && it.Pickcode != "" {
-			if err := s.submitCloudExtractAuto(ctx, it); err == nil {
-				submitted++
-				if submitted >= 5 {
-					break
-				}
+	for _, c := range cands {
+		if c.Route != extract.RouteCloud115 || c.Pickcode == "" {
+			continue
+		}
+		_, err := s.startCloudExtract(ctx, cloudExtractParams{
+			Pickcode:          c.Pickcode,
+			FID:               c.FID,
+			SourceCID:         c.SourceCID,
+			FileName:          c.Name,
+			Trigger:           "offline_chain",
+			FallbackToSource:  true,
+			TaskDetailDefault: "离线完成后自动接力 115 云端解压，后台自动追踪进度",
+			TaskDetailDateFmt: "离线接力解压至 %s 日期目录，后台自动追踪进度",
+			EmitLogAndEvent:   false,
+		})
+		if err == nil {
+			submitted++
+			if submitted >= 5 {
+				break
 			}
+		} else if p115.IsFatalRiskError(err) {
+			break
 		}
 	}
 	if submitted > 0 {
@@ -252,7 +271,7 @@ func (s *Server) handlePostExtractOriginal(ctx context.Context, t worker.TaskIte
 		}
 		return
 	}
-	// Default: archive -> move into 归档区/原包留存/YYYY-MM-DD
+	// Default: archive -> move into 原包留存/YYYY-MM-DD
 	archiveRoot := strings.TrimSpace(unpackCfg.OriginalArchiveCID)
 	if archiveRoot == "" {
 		return
@@ -274,479 +293,4 @@ func (s *Server) handlePostExtractOriginal(ctx context.Context, t worker.TaskIte
 	} else {
 		s.store.AppendLog(ctx, "extract", "info", fmt.Sprintf("原压缩包已移入「原包留存/%s」：%s", today, t.Title))
 	}
-}
-
-// startAutomation runs periodic Cron schedules and Date Directory Auto-Folding once per minute.
-func (s *Server) startAutomation(ctx context.Context) {
-	go func() {
-		ticker := time.NewTicker(60 * time.Second)
-		defer ticker.Stop()
-		var lastFoldDay string
-		lastSchedMinute := ""
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case now := <-ticker.C:
-				func() {
-					defer func() {
-						if r := recover(); r != nil {
-							log.Printf("loom automation tick panic: %v", r)
-						}
-					}()
-					minKey := now.Format("2006-01-02 15:04")
-					if minKey != lastSchedMinute {
-						lastSchedMinute = minKey
-						if s.schedRunMu.TryLock() {
-							runAt := now
-							go func() {
-								defer s.schedRunMu.Unlock()
-								defer func() {
-									if r := recover(); r != nil {
-										log.Printf("loom schedule run panic: %v", r)
-									}
-								}()
-								s.runDueSchedules(ctx, runAt)
-							}()
-						}
-					}
-					dayKey := now.Format("2006-01-02")
-					if now.Hour() == 4 && now.Minute() >= 45 && lastFoldDay != dayKey {
-						lastFoldDay = dayKey
-						go func() {
-							defer func() {
-								if r := recover(); r != nil {
-									log.Printf("loom folding run panic: %v", r)
-								}
-							}()
-							_, _ = s.executeDateFolding(ctx)
-						}()
-					}
-				}()
-			}
-		}
-	}()
-}
-
-// executeDateFolding moves expired YYYY-MM-DD folders from each target directory into <ArchiveTitle>/YYYY年/YYYY-MM/.
-func (s *Server) executeDateFolding(ctx context.Context) (int, error) {
-	if !s.foldingMu.TryLock() {
-		return 0, fmt.Errorf("日期目录折叠正在执行中，请稍后再试")
-	}
-	defer s.foldingMu.Unlock()
-
-	cfg := FoldingConfig{KeepDays: 7, CleanEmpty: true, ArchiveTitle: "历史归档"}
-	_, _ = s.store.GetJSON(ctx, "folding_config", &cfg)
-	cfg = normalizeFoldingConfig(cfg)
-	if !cfg.Enabled || len(cfg.Targets) == 0 {
-		return 0, nil
-	}
-	s.mu.RLock()
-	client := s.client
-	s.mu.RUnlock()
-	if client == nil {
-		return 0, fmt.Errorf("未连接 115 网盘")
-	}
-	if cfg.DestMode == "unified" && cfg.DestRootCID == "" {
-		return 0, fmt.Errorf("统一总目录模式下未配置目标收纳目录")
-	}
-	cutoff := time.Now().AddDate(0, 0, -cfg.KeepDays).Format("2006-01-02")
-	archiveTitle := cfg.ArchiveTitle
-	moved := 0
-	var firstErr error
-	var unifiedRootCID string
-	multiTargets := len(cfg.Targets) > 1
-	folderCache := make(map[string]string)
-
-	ensureCachedFolder := func(parentCID, name string) (string, error) {
-		k := parentCID + "/" + name
-		if cid, ok := folderCache[k]; ok {
-			return cid, nil
-		}
-		if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-			return "", err
-		}
-		cid, err := client.EnsureFolder(ctx, parentCID, name)
-		if err != nil {
-			return "", err
-		}
-		folderCache[k] = cid
-		return cid, nil
-	}
-
-	for _, target := range cfg.Targets {
-		var targetFiles []p115.CloudFile
-		var targetBreadcrumbs []p115.PathSegment
-		offset := 0
-		var listErr error
-		for pageIdx := 0; pageIdx < 30; pageIdx++ {
-			if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-				return moved, err
-			}
-			page, err := client.Files(ctx, target.CID, offset)
-			if err != nil {
-				listErr = err
-				break
-			}
-			if pageIdx == 0 && len(page.Breadcrumbs) > 0 {
-				targetBreadcrumbs = page.Breadcrumbs
-			}
-			targetFiles = append(targetFiles, page.Files...)
-			if page.NextOffset == nil || *page.NextOffset <= offset {
-				break
-			}
-			offset = *page.NextOffset
-		}
-		if listErr != nil {
-			s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠读取父目录 %s 失败：%v", target.CID, listErr))
-			if firstErr == nil {
-				firstErr = listErr
-			}
-			if p115.IsFatalRiskError(listErr) {
-				return moved, listErr
-			}
-			continue
-		}
-
-		// Group expired YYYY-MM-DD folders by YYYY-MM so each month uses a single BatchMove (<= 50/batch).
-		byMonth := make(map[string][]p115.CloudFile)
-		var monthOrder []string
-		for _, f := range targetFiles {
-			if !f.IsDir || !reStrictDateDir.MatchString(f.Name) || f.Name >= cutoff {
-				continue
-			}
-			ym := f.Name[:7]
-			if _, exists := byMonth[ym]; !exists {
-				monthOrder = append(monthOrder, ym)
-			}
-			byMonth[ym] = append(byMonth[ym], f)
-		}
-		if len(monthOrder) == 0 {
-			continue
-		}
-
-		var histRootCID string
-		if cfg.DestMode == "unified" {
-			if unifiedRootCID == "" {
-				if strings.EqualFold(cfg.DestRootName, archiveTitle) && cfg.DestRootCID != target.CID {
-					unifiedRootCID = cfg.DestRootCID
-				} else {
-					var err error
-					unifiedRootCID, err = ensureCachedFolder(cfg.DestRootCID, archiveTitle)
-					if err != nil {
-						s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建统一目录「%s」失败：%v", archiveTitle, err))
-						if firstErr == nil {
-							firstErr = err
-						}
-						if p115.IsFatalRiskError(err) {
-							return moved, err
-						}
-						continue
-					}
-				}
-			}
-			if multiTargets {
-				srcLabel := strings.TrimSpace(target.Name)
-				if srcLabel == "" && len(targetBreadcrumbs) > 0 {
-					srcLabel = strings.TrimSpace(targetBreadcrumbs[len(targetBreadcrumbs)-1].Name)
-				}
-				if srcLabel == "" {
-					if err := s.gateway.Acquire(ctx, p115.P2Background); err == nil {
-						if crumbs, perr := client.DirectoryBreadcrumbs(ctx, target.CID); perr == nil && len(crumbs) > 0 {
-							srcLabel = strings.TrimSpace(crumbs[len(crumbs)-1].Name)
-						}
-					}
-				}
-				if srcLabel == "" {
-					srcLabel = target.CID
-				}
-				var err error
-				histRootCID, err = ensureCachedFolder(unifiedRootCID, srcLabel)
-				if err != nil {
-					s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建来源子目录「%s」失败：%v", srcLabel, err))
-					if firstErr == nil {
-						firstErr = err
-					}
-					if p115.IsFatalRiskError(err) {
-						return moved, err
-					}
-					continue
-				}
-			} else {
-				histRootCID = unifiedRootCID
-			}
-		} else {
-			var err error
-			histRootCID, err = ensureCachedFolder(target.CID, archiveTitle)
-			if err != nil {
-				s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建「%s」失败（父目录 %s）：%v", archiveTitle, target.CID, err))
-				if firstErr == nil {
-					firstErr = err
-				}
-				if p115.IsFatalRiskError(err) {
-					return moved, err
-				}
-				continue
-			}
-		}
-
-		for _, ymFolder := range monthOrder {
-			group := byMonth[ymFolder]
-			yearFolder := ymFolder[:4] + "年"
-			yCID, err := ensureCachedFolder(histRootCID, yearFolder)
-			if err != nil {
-				s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建年份目录「%s」失败：%v", yearFolder, err))
-				if firstErr == nil {
-					firstErr = err
-				}
-				if p115.IsFatalRiskError(err) {
-					return moved, err
-				}
-				continue
-			}
-			mCID, err := ensureCachedFolder(yCID, ymFolder)
-			if err != nil {
-				s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠创建月份目录「%s」失败：%v", ymFolder, err))
-				if firstErr == nil {
-					firstErr = err
-				}
-				if p115.IsFatalRiskError(err) {
-					return moved, err
-				}
-				continue
-			}
-			fids := make([]string, 0, len(group))
-			for _, f := range group {
-				fids = append(fids, f.FID)
-			}
-			for start := 0; start < len(fids); start += 50 {
-				end := start + 50
-				if end > len(fids) {
-					end = len(fids)
-				}
-				chunk := fids[start:end]
-				if err := s.gateway.Acquire(ctx, p115.P2Background); err != nil {
-					return moved, err
-				}
-				if err := client.BatchMove(ctx, target.CID, chunk, mCID); err != nil {
-					s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("日期目录折叠批量移动 %d 个「%s」目录失败：%v", len(chunk), ymFolder, err))
-					if firstErr == nil {
-						firstErr = err
-					}
-					if p115.IsFatalRiskError(err) {
-						return moved, err
-					}
-				} else {
-					moved += len(chunk)
-				}
-			}
-		}
-	}
-	if moved > 0 {
-		msg := fmt.Sprintf("日期目录自动折叠完成：已从 %d 个父目录将 %d 个过期日期目录收纳进「%s」", len(cfg.Targets), moved, archiveTitle)
-		s.store.AppendLog(ctx, "archive", "info", msg)
-		s.bus.Publish(events.Event{Type: "folding_done", Topic: "archive", Message: msg})
-		s.notifyEvent(ctx, "archive", "Loom 日期目录折叠完成", msg)
-	} else if firstErr != nil {
-		return 0, firstErr
-	}
-	return moved, nil
-}
-
-func (s *Server) handleRunFolding(w http.ResponseWriter, r *http.Request) {
-	moved, err := s.executeDateFolding(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "moved": moved})
-}
-
-type scheduleRunUpdate struct {
-	lastRunAt   int64
-	lastStatus  string
-	lastSummary string
-}
-
-func (s *Server) runDueSchedules(ctx context.Context, now time.Time) {
-	s.schedulesMu.Lock()
-	var list []archive.ScheduleConfig
-	_, _ = s.store.GetJSON(ctx, "schedules_config", &list)
-	s.schedulesMu.Unlock()
-	if len(list) == 0 {
-		return
-	}
-	updates := make(map[string]scheduleRunUpdate)
-	for i := range list {
-		sc := &list[i]
-		if !sc.Enabled || strings.TrimSpace(sc.TargetCID) == "" {
-			continue
-		}
-		if !matchCron5(sc.CronExpr, now) {
-			continue
-		}
-		items, err := s.scanWorkbenchItemsWithPriority(ctx, sc.TargetCID, p115.P2Background)
-		if err != nil {
-			updates[sc.ID] = scheduleRunUpdate{
-				lastRunAt:   now.Unix(),
-				lastStatus:  "failed",
-				lastSummary: err.Error(),
-			}
-			s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("定时计划「%s」扫描失败：%v", sc.Name, err))
-			s.notifyEvent(ctx, "failed", "Loom 定时归档失败", fmt.Sprintf("计划「%s」扫描失败：%v", sc.Name, err))
-			continue
-		}
-		runStatus := "done"
-		runSummary := fmt.Sprintf("扫描到 %d 项待整理资源（仅预览）", len(items))
-
-		if sc.Policy == "auto_safe_only" && len(items) > 0 {
-			maxAuto := sc.MaxAutoItems
-			if maxAuto <= 0 || maxAuto > 50 {
-				maxAuto = 50
-			}
-			safeItems := filterSafeScheduleItems(items, maxAuto)
-			if len(safeItems) == 0 {
-				runSummary = fmt.Sprintf("扫描到 %d 项，其中 0 项满足安全自动执行条件（需人工复核）", len(items))
-			} else {
-				execRes, _, execErr := s.executeWorkbenchPlan(ctx, workbenchExecuteRequest{
-					SourceCID:    sc.TargetCID,
-					OutputCID:    sc.OutputRootCID,
-					ConfirmTrash: false,
-					Items:        safeItems,
-				})
-				if execErr != nil {
-					runStatus = "failed"
-					runSummary = fmt.Sprintf("扫描到 %d 项，自动安全执行失败：%v", len(items), execErr)
-					updates[sc.ID] = scheduleRunUpdate{
-						lastRunAt:   now.Unix(),
-						lastStatus:  runStatus,
-						lastSummary: runSummary,
-					}
-					s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("定时计划「%s」自动执行失败：%v", sc.Name, execErr))
-					s.notifyEvent(ctx, "failed", "Loom 定时归档失败", fmt.Sprintf("计划「%s」：%s", sc.Name, runSummary))
-					continue
-				}
-				succ, _ := execRes["succeeded"].(int)
-				fail, _ := execRes["failed"].(int)
-				skipped := len(items) - len(safeItems)
-				runSummary = fmt.Sprintf("自动安全执行：成功 %d 项，失败 %d 项，跳过待复核/超限 %d 项", succ, fail, skipped)
-			}
-		}
-
-		updates[sc.ID] = scheduleRunUpdate{
-			lastRunAt:   now.Unix(),
-			lastStatus:  runStatus,
-			lastSummary: runSummary,
-		}
-		s.store.AppendLog(ctx, "archive", "info", fmt.Sprintf("定时计划「%s」执行完成：%s", sc.Name, runSummary))
-		if len(items) > 0 && sc.Policy != "auto_safe_only" {
-			s.notifyEvent(ctx, "archive", "Loom 定时扫描完成", fmt.Sprintf("计划「%s」：%s", sc.Name, runSummary))
-		}
-	}
-	if len(updates) > 0 {
-		s.schedulesMu.Lock()
-		var latest []archive.ScheduleConfig
-		_, _ = s.store.GetJSON(ctx, "schedules_config", &latest)
-		merged := false
-		for i := range latest {
-			if u, ok := updates[latest[i].ID]; ok {
-				latest[i].LastRunAt = u.lastRunAt
-				latest[i].LastStatus = u.lastStatus
-				latest[i].LastSummary = u.lastSummary
-				merged = true
-			}
-		}
-		if merged {
-			_ = s.store.SetJSON(ctx, "schedules_config", latest)
-		}
-		s.schedulesMu.Unlock()
-	}
-}
-
-func filterSafeScheduleItems(items []WorkbenchPlanItem, maxAuto int) []WorkbenchPlanItem {
-	if maxAuto <= 0 {
-		maxAuto = 50
-	}
-	out := make([]WorkbenchPlanItem, 0, min(len(items), maxAuto))
-	seenDest := make(map[string]bool, len(items))
-	for _, it := range items {
-		if len(out) >= maxAuto {
-			break
-		}
-		if it.Locked || it.ReviewRequired {
-			continue
-		}
-		if it.ActionType == "trash" || it.ActionType == "delete" {
-			continue
-		}
-		if it.BundleKind == archive.BundleArchive {
-			continue
-		}
-		sub := strings.TrimSpace(it.TargetSubdir)
-		if sub == "" {
-			continue
-		}
-		name := strings.TrimSpace(it.ProposedName)
-		if name == "" {
-			name = it.OriginalName
-		}
-		destKey := strings.ToLower(sub + "::" + name)
-		if seenDest[destKey] {
-			continue
-		}
-		seenDest[destKey] = true
-		it.Selected = true
-		out = append(out, it)
-	}
-	return out
-}
-
-// matchCron5 evaluates standard 5-field cron expressions: minute hour dom month dow.
-func matchCron5(expr string, t time.Time) bool {
-	fields := strings.Fields(strings.TrimSpace(expr))
-	if len(fields) != 5 {
-		return false
-	}
-	return matchCronField(fields[0], t.Minute(), 0, 59) &&
-		matchCronField(fields[1], t.Hour(), 0, 23) &&
-		matchCronField(fields[2], t.Day(), 1, 31) &&
-		matchCronField(fields[3], int(t.Month()), 1, 12) &&
-		matchCronField(fields[4], int(t.Weekday()), 0, 6)
-}
-
-func matchCronField(field string, val, minV, maxV int) bool {
-	for _, part := range strings.Split(field, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" || part == "*" {
-			return true
-		}
-		step := 1
-		if idx := strings.Index(part, "/"); idx >= 0 {
-			s, err := strconv.Atoi(part[idx+1:])
-			if err != nil || s <= 0 {
-				continue
-			}
-			step = s
-			part = part[:idx]
-		}
-		if part == "*" || part == "" {
-			if (val-minV)%step == 0 {
-				return true
-			}
-			continue
-		}
-		if idx := strings.Index(part, "-"); idx >= 0 {
-			lo, err1 := strconv.Atoi(part[:idx])
-			hi, err2 := strconv.Atoi(part[idx+1:])
-			if err1 == nil && err2 == nil && val >= lo && val <= hi && (val-lo)%step == 0 {
-				return true
-			}
-			continue
-		}
-		n, err := strconv.Atoi(part)
-		if err == nil && n >= minV && n <= maxV && val == n {
-			return true
-		}
-	}
-	return false
 }

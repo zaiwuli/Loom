@@ -12,53 +12,7 @@ import (
 	"github.com/zaiwuli/Loom/internal/storage"
 )
 
-func TestNormalizeFoldingConfig(t *testing.T) {
-	// Legacy single parent_cid migrates into targets.
-	legacy := normalizeFoldingConfig(FoldingConfig{
-		Enabled:    true,
-		ParentCID:  "1001",
-		ParentName: "解压输出",
-	})
-	if legacy.KeepDays != 7 || legacy.ArchiveTitle != "历史归档" {
-		t.Fatalf("unexpected defaults: %+v", legacy)
-	}
-	if len(legacy.Targets) != 1 || legacy.Targets[0].CID != "1001" || legacy.Targets[0].Name != "解压输出" {
-		t.Fatalf("expected legacy migration, got %+v", legacy.Targets)
-	}
-
-	// Multi-directory deduplication preserves order and syncs ParentCID to first target.
-	multi := normalizeFoldingConfig(FoldingConfig{
-		Enabled:  true,
-		KeepDays: 14,
-		Targets: []FoldingTarget{
-			{CID: "1001", Name: "解压输出"},
-			{CID: "2002", Name: "离线下载"},
-			{CID: "1001", Name: "重复项"},
-			{CID: "   ", Name: "空项"},
-		},
-	})
-	if len(multi.Targets) != 2 || multi.Targets[0].CID != "1001" || multi.Targets[1].CID != "2002" {
-		t.Fatalf("unexpected multi targets: %+v", multi.Targets)
-	}
-	if multi.ParentCID != "1001" || multi.ParentName != "解压输出" {
-		t.Fatalf("unexpected synced parent: %s / %s", multi.ParentCID, multi.ParentName)
-	}
-	if multi.DestMode != "local" {
-		t.Fatalf("expected default dest_mode=local, got %q", multi.DestMode)
-	}
-
-	unified := normalizeFoldingConfig(FoldingConfig{
-		Enabled:      true,
-		DestMode:     "unified",
-		DestRootCID:  " 9009 ",
-		DestRootName: " 历史归档 ",
-	})
-	if unified.DestMode != "unified" || unified.DestRootCID != "9009" || unified.DestRootName != "历史归档" {
-		t.Fatalf("unexpected unified config: %+v", unified)
-	}
-}
-
-func TestFoldingPutUnifiedRequiresDestRoot(t *testing.T) {
+func TestTelegramSealedBotTokenAndNoEcho(t *testing.T) {
 	st, err := storage.Open(filepath.Join(t.TempDir(), "loom.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -66,44 +20,11 @@ func TestFoldingPutUnifiedRequiresDestRoot(t *testing.T) {
 	defer st.Close()
 	srv := &Server{store: st}
 
-	badBody, _ := json.Marshal(FoldingConfig{Enabled: true, DestMode: "unified"})
-	rec := httptest.NewRecorder()
-	srv.handlePutFolding(rec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/folding", bytes.NewReader(badBody)))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 when unified dest_root_cid missing, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	okBody, _ := json.Marshal(FoldingConfig{
-		Enabled:      true,
-		DestMode:     "unified",
-		DestRootCID:  "9009",
-		DestRootName: "归档区",
-		Targets:      []FoldingTarget{{CID: "1001", Name: "解压输出"}},
-	})
-	rec2 := httptest.NewRecorder()
-	srv.handlePutFolding(rec2, httptest.NewRequest(http.MethodPut, "/api/v1/settings/folding", bytes.NewReader(okBody)))
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec2.Code, rec2.Body.String())
-	}
-}
-
-func TestTelegramPlainBotTokenAndLegacyMigration(t *testing.T) {
-	st, err := storage.Open(filepath.Join(t.TempDir(), "loom.db"))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	defer st.Close()
-	srv := &Server{store: st}
-
-	// Legacy sealed token is decrypted transparently on GET.
-	sealed, err := st.SealString("111111:LEGACY_SECRET")
-	if err != nil {
-		t.Fatalf("seal: %v", err)
-	}
+	// Seed legacy plaintext token -> loadTelegramConfig auto-seals and never echoes plaintext on GET.
 	if err := st.SetJSON(context.Background(), "telegram_config", TelegramConfig{
-		Enabled:        true,
-		BotTokenSealed: sealed,
-		ChatID:         "9988",
+		Enabled:  true,
+		BotToken: "111111:LEGACY_PLAIN",
+		ChatID:   "9988",
 	}); err != nil {
 		t.Fatalf("seed legacy: %v", err)
 	}
@@ -117,14 +38,21 @@ func TestTelegramPlainBotTokenAndLegacyMigration(t *testing.T) {
 	if err := json.Unmarshal(getRec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal GET: %v", err)
 	}
-	if got.BotToken != "111111:LEGACY_SECRET" || !got.HasToken || got.BotTokenSealed != "" {
-		t.Fatalf("unexpected legacy GET result: %+v", got)
+	if got.BotToken != "" || got.BotTokenSealed != "" || !got.HasToken {
+		t.Fatalf("expected write-only token (no echo) with HasToken=true, got %+v", got)
 	}
 
-	// PUT stores plaintext BotToken without BotTokenSealed.
+	// Verify DB now stores sealed token without plaintext.
+	var stored TelegramConfig
+	_, _ = st.GetJSON(context.Background(), "telegram_config", &stored)
+	if stored.BotToken != "" || stored.BotTokenSealed == "" || !stored.HasToken {
+		t.Fatalf("expected auto-sealed token in DB, got %+v", stored)
+	}
+
+	// PUT new token seals it and never echoes it back in response.
 	body, _ := json.Marshal(TelegramConfig{
 		Enabled:  true,
-		BotToken: "222222:PLAIN_TOKEN",
+		BotToken: "222222:NEW_SECRET_TOKEN",
 		ChatID:   "9988",
 	})
 	putRec := httptest.NewRecorder()
@@ -132,9 +60,43 @@ func TestTelegramPlainBotTokenAndLegacyMigration(t *testing.T) {
 	if putRec.Code != http.StatusOK {
 		t.Fatalf("PUT status=%d body=%s", putRec.Code, putRec.Body.String())
 	}
-	var stored TelegramConfig
-	_, _ = st.GetJSON(context.Background(), "telegram_config", &stored)
-	if stored.BotToken != "222222:PLAIN_TOKEN" || stored.BotTokenSealed != "" || !stored.HasToken {
-		t.Fatalf("expected plaintext storage, got %+v", stored)
+	if bytes.Contains(putRec.Body.Bytes(), []byte("222222:NEW_SECRET_TOKEN")) {
+		t.Fatalf("PUT response leaked plaintext BotToken: %s", putRec.Body.String())
+	}
+
+	_, plain := srv.loadTelegramConfig(context.Background())
+	if plain != "222222:NEW_SECRET_TOKEN" {
+		t.Fatalf("expected decrypted token 222222:NEW_SECRET_TOKEN, got %q", plain)
+	}
+
+	// PUT without BotToken preserves existing sealed token.
+	keepBody, _ := json.Marshal(TelegramConfig{
+		Enabled: true,
+		ChatID:  "7777",
+	})
+	keepRec := httptest.NewRecorder()
+	srv.handlePutTelegram(keepRec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/telegram", bytes.NewReader(keepBody)))
+	if keepRec.Code != http.StatusOK {
+		t.Fatalf("keep PUT status=%d", keepRec.Code)
+	}
+	cfgAfter, plainAfter := srv.loadTelegramConfig(context.Background())
+	if cfgAfter.ChatID != "7777" || plainAfter != "222222:NEW_SECRET_TOKEN" {
+		t.Fatalf("expected existing token preserved, got cfg=%+v plain=%q", cfgAfter, plainAfter)
+	}
+
+	// ClearToken removes the sealed token.
+	clearBody, _ := json.Marshal(TelegramConfig{
+		Enabled:    false,
+		ChatID:     "7777",
+		ClearToken: true,
+	})
+	clearRec := httptest.NewRecorder()
+	srv.handlePutTelegram(clearRec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/telegram", bytes.NewReader(clearBody)))
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("clear PUT status=%d", clearRec.Code)
+	}
+	cfgCleared, plainCleared := srv.loadTelegramConfig(context.Background())
+	if cfgCleared.HasToken || plainCleared != "" {
+		t.Fatalf("expected cleared token, got cfg=%+v plain=%q", cfgCleared, plainCleared)
 	}
 }

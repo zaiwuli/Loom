@@ -9,15 +9,13 @@ import TaskCenterView from './components/TaskCenterView.vue'
 import QuickImportDrawer from './components/QuickImportDrawer.vue'
 import TaskDetailDrawer from './components/TaskDetailDrawer.vue'
 import ExtractCenterView from './components/ExtractCenterView.vue'
-import WorkbenchView from './components/WorkbenchView.vue'
 import PluginHubView from './components/PluginHubView.vue'
 import LogsView from './components/LogsView.vue'
 
 const TAB_TITLES = {
   tasks: '任务中心',
   extract: '解压中心',
-  workbench: '整理中心',
-  plugins: '插件中心',
+  plugins: '设置',
   logs: '运行日志'
 }
 
@@ -30,17 +28,16 @@ const toastMsg = ref('')
 
 // Core server state
 const health = ref({
-  version: 'v0.1.0',
+  version: 'v2.0.0',
   memory_mb: '--',
   p115_connected: false,
   cloud_root_cid: '',
-  ocr_enabled: false,
-  cookie_decrypt_error: false
+  cookie_decrypt_error: false,
+  p115_risk: { circuit_open: false, hour_used: 0, hour_limit: 400, day_used: 0, day_limit: 2800 }
 })
 const plugins = ref([])
 const pluginStatuses = ref({})
 const activePluginId = ref('')
-const rules = ref(null)
 const tasks = ref([])
 const logs = ref([])
 
@@ -54,8 +51,6 @@ const p115Form = ref({
   scan_depth: 3
 })
 const localMediaRoot = ref('/media')
-const ocrForm = ref({ enabled: false, endpoint: 'http://loom-ocr:8080' })
-const ocrPingStatus = ref('')
 const unpackForm = ref({
   auto_extract_offline: true,
   output_date_dir: true,
@@ -63,26 +58,10 @@ const unpackForm = ref({
   original_action: 'archive',
   extract_output_cid: '',
   extract_output_name: '',
-  passwords: []
+  has_passwords: false,
+  password_count: 0
 })
 const passwordLines = ref('')
-const stripPrefixLines = ref('')
-const gitPlanCfg = ref({
-  repo: 'zaiwuli/loom-plans',
-  branch: 'main',
-  plans_dir: 'plans',
-  trees_dir: 'trees',
-  proxy_url: '',
-  effective_proxy_url: '',
-  auto_clean_after_exec: false,
-  token: '',
-  has_token: false
-})
-
-// Secondary metadata
-const undoRuns = ref([])
-const outputIdxStats = ref({ indexed_count: 0, updated_at: 0 })
-const outputIdxSyncing = ref(false)
 const cacheStatus = ref({ sevenzip_available: false, cache_mb: '0.0', cache_files: 0 })
 const cacheClearing = ref(false)
 const initDirsBusy = ref(false)
@@ -91,12 +70,10 @@ const initDirsBusy = ref(false)
 const importDrawerOpen = ref(false)
 const detailTask = ref(null)
 const busyTaskIds = ref({})
-const organizingTaskIds = ref({})
 const pickerOpen = ref(false)
 const pickerTarget = ref(null)
 const pickerOpts = ref({ mode: 'cloud_115', allowSwitch: true, initialCid: '', initialPath: '' })
 
-const workbenchRef = ref(null)
 const pluginHubRef = ref(null)
 
 let sse = null
@@ -107,9 +84,21 @@ let taskReqSeq = 0
 let taskRefreshTimer = null
 let toastTimer = null
 
-const readyPluginsCount = computed(() => plugins.value.filter((p) => p.ready).length)
-const activeTaskCount = computed(() => tasks.value.filter((t) => t.status === 'running' || t.status === 'queued').length)
 const activePluginObj = computed(() => plugins.value.find((p) => p.id === activePluginId.value) || null)
+
+const riskAlert = computed(() => {
+  const r = health.value?.p115_risk
+  if (!r) return null
+  if (r.circuit_open) {
+    return { level: 'danger', text: '115 风控冷却中' }
+  }
+  const hourPct = r.hour_limit > 0 ? r.hour_used / r.hour_limit : 0
+  const dayPct = r.day_limit > 0 ? r.day_used / r.day_limit : 0
+  if (hourPct >= 0.8 || dayPct >= 0.8) {
+    return { level: 'warn', text: `115 预算 ${r.hour_used}/${r.hour_limit}` }
+  }
+  return null
+})
 
 function showToast(msg) {
   toastMsg.value = msg
@@ -144,9 +133,8 @@ function switchTab(next) {
 
 function selectPlugin(p) {
   activePluginId.value = p ? p.id : ''
-  ocrPingStatus.value = ''
   try {
-    history.replaceState(null, '', p ? `#plugin/${p.id}` : '#plugins')
+    history.replaceState(null, '', p ? `#settings/${p.id}` : '#plugins')
   } catch {}
 }
 
@@ -154,15 +142,14 @@ function openPluginById(id) {
   const found = plugins.value.find((p) => p.id === id && p.ready)
   tab.value = 'plugins'
   activePluginId.value = found ? found.id : id
-  ocrPingStatus.value = ''
   try {
-    history.replaceState(null, '', `#plugin/${activePluginId.value}`)
+    history.replaceState(null, '', `#settings/${activePluginId.value}`)
   } catch {}
 }
 
 function syncFromHash() {
   const h = location.hash
-  const pm = h.match(/^#plugin\/([a-z0-9_]+)$/i)
+  const pm = h.match(/^#(?:plugin|settings)\/([a-z0-9_]+)$/i)
   if (pm) {
     const found = plugins.value.find((x) => x.id === pm[1] && x.ready)
     if (found) {
@@ -176,9 +163,10 @@ function syncFromHash() {
     importDrawerOpen.value = true
     return
   }
-  const tm = h.match(/^#(tasks|extract|workbench|plugins|logs)$/i)
+  const tm = h.match(/^#(tasks|extract|plugins|settings|logs)$/i)
   if (tm) {
-    tab.value = tm[1].toLowerCase()
+    const t = tm[1].toLowerCase()
+    tab.value = t === 'settings' ? 'plugins' : t
     if (tab.value !== 'plugins') activePluginId.value = ''
   }
 }
@@ -188,12 +176,9 @@ async function loadAll(includeLogs = true) {
   const reqs = [
     api('/api/v1/health'),
     api('/api/v1/plugins'),
-    api('/api/v1/rules'),
     api('/api/v1/settings/p115'),
-    api('/api/v1/settings/ocr'),
     api('/api/v1/settings/unpack'),
-    api('/api/v1/tasks'),
-    api('/api/v1/settings/gitplan')
+    api('/api/v1/tasks')
   ]
   if (includeLogs) reqs.push(api('/api/v1/logs'))
 
@@ -210,11 +195,7 @@ async function loadAll(includeLogs = true) {
     pluginStatuses.value = results[1].value.statuses || {}
   }
   if (results[2].status === 'fulfilled') {
-    rules.value = results[2].value.rules
-    stripPrefixLines.value = (rules.value?.strip_prefixes || []).join('\n')
-  }
-  if (results[3].status === 'fulfilled') {
-    const p115 = results[3].value
+    const p115 = results[2].value
     p115Form.value = {
       cookie: '',
       has_cookie: !!p115.has_cookie,
@@ -227,12 +208,8 @@ async function loadAll(includeLogs = true) {
     if (p115.cloud_root_cid && p115.cloud_root_name) rememberCIDName(p115.cloud_root_cid, p115.cloud_root_name)
     if (p115.offline_cid && p115.offline_name) rememberCIDName(p115.offline_cid, p115.offline_name)
   }
-  if (results[4].status === 'fulfilled') {
-    const ocr = results[4].value
-    ocrForm.value = { enabled: !!ocr.enabled, endpoint: ocr.endpoint || 'http://loom-ocr:8080' }
-  }
-  if (results[5].status === 'fulfilled') {
-    const u = results[5].value
+  if (results[3].status === 'fulfilled') {
+    const u = results[3].value
     unpackForm.value = {
       auto_extract_offline: u.auto_extract_offline !== false,
       output_date_dir: u.output_date_dir !== false,
@@ -240,32 +217,27 @@ async function loadAll(includeLogs = true) {
       original_action: u.original_action || 'archive',
       extract_output_cid: u.extract_output_cid || '',
       extract_output_name: u.extract_output_name || '',
-      passwords: u.passwords || []
+      has_passwords: !!u.has_passwords,
+      password_count: u.password_count || 0
     }
-    passwordLines.value = (unpackForm.value.passwords || []).join('\n')
   }
-  if (results[6].status === 'fulfilled') tasks.value = results[6].value.items || []
-  if (results[7]?.status === 'fulfilled') gitPlanCfg.value = { ...results[7].value, token: '' }
-  if (includeLogs && results[8]?.status === 'fulfilled') logs.value = results[8].value.items || []
+  if (results[4].status === 'fulfilled') tasks.value = results[4].value.items || []
+  if (includeLogs && results[5]?.status === 'fulfilled') logs.value = results[5].value.items || []
 
   if (failed.length) {
     loadError.value = failed[0].reason?.message || '部分数据加载失败，请点击重试'
   }
-  loadV2Meta()
+  loadAuxMeta()
   syncFromHash()
 }
 
-async function loadV2Meta() {
+async function loadAuxMeta() {
   try {
-    const [uRes, iRes, cRes, pRes] = await Promise.allSettled([
-      api('/api/v1/workbench/undo-runs'),
-      api('/api/v1/output-index/stats'),
+    const [cRes, pRes] = await Promise.allSettled([
       api('/api/v1/maintenance/cache'),
       api('/api/v1/settings/paths')
     ])
     if (pRes.status === 'fulfilled' && pRes.value?.local?.media_root) localMediaRoot.value = pRes.value.local.media_root
-    if (uRes.status === 'fulfilled') undoRuns.value = uRes.value.items || []
-    if (iRes.status === 'fulfilled') outputIdxStats.value = iRes.value
     if (cRes.status === 'fulfilled') cacheStatus.value = cRes.value
   } catch {}
 }
@@ -339,61 +311,6 @@ async function cancelTask(id) {
   }
 }
 
-async function organizeTaskFolder(t) {
-  const cid = String(t?.target_cid || '').trim()
-  if (!/^[1-9]\d*$/.test(cid) || organizingTaskIds.value[t.id] || t?.stage === 'archived') return
-  organizingTaskIds.value = { ...organizingTaskIds.value, [t.id]: true }
-  try {
-    const scanRes = await api('/api/v1/workbench/scan', { method: 'POST', body: { cid }, timeoutMs: 180000 })
-    const allSelected = (scanRes.items || []).filter((it) => it.selected && it.fid)
-    const items = allSelected.filter((it) => it.action_type !== 'trash')
-    const skippedTrash = allSelected.length - items.length
-    if (!items.length) {
-      if (skippedTrash === 0 && !scanRes.truncated) {
-        await api(`/api/v1/tasks/${t.id}/mark-organized`, { method: 'POST', body: { archived_count: 0 } }).catch(() => {})
-        await refreshTasks()
-      }
-      showToast(skippedTrash > 0 ? `该目录仅含 ${skippedTrash} 项待清理垃圾文件，请到「整理工作台」确认删除` : '该目录暂无需要整理的待处理文件，已标记为已整理')
-      return
-    }
-    const outCid = rules.value?.default_output_root_cid || ''
-    let okCnt = 0
-    let failCnt = 0
-    for (let i = 0; i < items.length; i += 25) {
-      const chunk = items.slice(i, i + 25)
-      const execRes = await api('/api/v1/workbench/execute', {
-        method: 'POST',
-        body: { source_cid: cid, output_cid: outCid, canary: false, confirm_trash: false, items: chunk },
-        timeoutMs: 240000
-      })
-      okCnt += execRes.succeeded || 0
-      failCnt += execRes.failed || 0
-    }
-    if (failCnt === 0 && okCnt > 0 && !scanRes.truncated) {
-      await api(`/api/v1/tasks/${t.id}/mark-organized`, { method: 'POST', body: { archived_count: okCnt } }).catch(() => {})
-    }
-    const trashHint = skippedTrash > 0 ? `（另有 ${skippedTrash} 项垃圾文件未自动删除，可在工作台确认）` : ''
-    const moreHint = scanRes.truncated ? '（大目录已先整理本批，可再次点整理继续剩余批次）' : ''
-    showToast(failCnt > 0 ? `目录整理部分完成: 成功 ${okCnt} 项，失败 ${failCnt} 项${trashHint}` : `已直接整理该目录: 共归档 ${okCnt} 项${trashHint}${moreHint}`)
-    if (detailTask.value?.id === t.id) detailTask.value = null
-    await refreshTasks()
-  } catch (e) {
-    showToast(e.message || '目录整理失败')
-  } finally {
-    const next = { ...organizingTaskIds.value }
-    delete next[t.id]
-    organizingTaskIds.value = next
-  }
-}
-
-function jumpToWorkbench(targetCid = '', openAi = false) {
-  switchTab('workbench')
-  setTimeout(() => {
-    if (targetCid) workbenchRef.value?.scan?.(targetCid)
-    if (openAi) workbenchRef.value?.openAiTools?.()
-  }, 50)
-}
-
 // Logs handlers
 async function refreshLogs() {
   try {
@@ -425,71 +342,25 @@ async function saveP115() {
   }
 }
 
-async function saveOCR() {
+async function saveUnpack(opts = {}) {
   try {
-    const res = await api('/api/v1/settings/ocr', { method: 'PUT', body: ocrForm.value })
-    ocrForm.value = res.ocr || ocrForm.value
-    showToast('OCR 服务配置已保存')
-    await loadAll(false)
-  } catch (e) {
-    showToast(e.message)
-  }
-}
-
-async function pingOCR() {
-  ocrPingStatus.value = '正在检测连通性...'
-  try {
-    const res = await api('/api/v1/ocr/ping', { method: 'POST', body: { endpoint: ocrForm.value.endpoint } })
-    ocrPingStatus.value = res.ok
-      ? `连接正常（模型状态: ${res.model_loaded ? '已加载' : '待机按需加载'}）`
-      : '返回异常'
-  } catch (e) {
-    ocrPingStatus.value = '连接失败: ' + e.message
-  }
-}
-
-async function saveUnpack() {
-  try {
-    const pwds = passwordLines.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
-    const body = { ...unpackForm.value, passwords: pwds }
-    const res = await api('/api/v1/settings/unpack', { method: 'PUT', body })
-    unpackForm.value = res.unpack || body
-    passwordLines.value = (unpackForm.value.passwords || []).join('\n')
-    showToast('解压与密码本配置已加密保存')
-  } catch (e) {
-    showToast(e.message)
-  }
-}
-
-async function saveRules(pluginId = '') {
-  try {
-    if (pluginId === 'naming' && rules.value) {
-      rules.value.strip_prefixes = stripPrefixLines.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
+    const body = { ...unpackForm.value }
+    if (opts.clearPasswords) {
+      body.clear_passwords = true
+    } else if (passwordLines.value.trim()) {
+      body.passwords = passwordLines.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
+    } else {
+      delete body.passwords
     }
-    const res = await api('/api/v1/rules', { method: 'PUT', body: rules.value })
-    rules.value = res.rules
-    showToast('规则配置已保存')
-  } catch (e) {
-    showToast(e.message)
-  }
-}
-
-async function saveRulesPayload(nextRules, okMsg = '规则已保存') {
-  try {
-    const res = await api('/api/v1/rules', { method: 'PUT', body: nextRules })
-    rules.value = res.rules || nextRules
-    showToast(okMsg)
-  } catch (e) {
-    showToast(e.message)
-  }
-}
-
-async function saveGitPlanCfg() {
-  try {
-    const res = await api('/api/v1/settings/gitplan', { method: 'PUT', body: gitPlanCfg.value })
-    if (res.config) gitPlanCfg.value = { ...res.config, token: '' }
-    else gitPlanCfg.value.token = ''
-    showToast('Git 仓库配置已保存')
+    const res = await api('/api/v1/settings/unpack', { method: 'PUT', body })
+    if (res.unpack) {
+      unpackForm.value = {
+        ...unpackForm.value,
+        ...res.unpack
+      }
+    }
+    passwordLines.value = ''
+    showToast(opts.clearPasswords ? '密码本已清空' : '解压策略与密码本配置已加密保存')
   } catch (e) {
     showToast(e.message)
   }
@@ -506,28 +377,14 @@ async function initCloudDirs() {
     })
     if (res.offline_cid) rememberCIDName(res.offline_cid, '离线下载')
     if (res.extract_cid) rememberCIDName(res.extract_cid, '解压输出')
-    if (res.archive_cid) rememberCIDName(res.archive_cid, '归档区')
+    if (res.original_archive_cid) rememberCIDName(res.original_archive_cid, '原包留存')
     await loadAll(false)
     pluginHubRef.value?.refreshPathCenter?.()
-    showToast('已创建「离线下载 / 解压输出 / 归档区」，解压输出与日期折叠已自动关联')
+    showToast('已初始化 115 目录：离线下载 / 解压输出 / 原包留存')
   } catch (e) {
     showToast(e.message)
   } finally {
     initDirsBusy.value = false
-  }
-}
-
-async function syncOutputIndex() {
-  if (outputIdxSyncing.value) return
-  outputIdxSyncing.value = true
-  try {
-    const res = await api('/api/v1/output-index/sync', { method: 'POST', timeoutMs: 120000 })
-    outputIdxStats.value = res
-    showToast(`归档分类库指纹索引同步完成（已收录 ${res.indexed_count || 0} 条 SHA1）`)
-  } catch (e) {
-    showToast(e.message)
-  } finally {
-    outputIdxSyncing.value = false
   }
 }
 
@@ -537,7 +394,7 @@ async function clearLocalCache() {
   try {
     const res = await api('/api/v1/maintenance/cache/clear', { method: 'POST' })
     showToast(`已清理本地临时缓存（${res.removed || 0} 项）`)
-    await loadV2Meta()
+    await loadAuxMeta()
   } catch (e) {
     showToast(e.message)
   } finally {
@@ -546,9 +403,6 @@ async function clearLocalCache() {
 }
 
 async function onPathsCenterSaved(savedPaths) {
-  if (savedPaths?.archive?.default_output_root_cid) {
-    workbenchRef.value?.setOutputRoot?.(savedPaths.archive.default_output_root_cid, '')
-  }
   if (savedPaths?.local?.media_root) localMediaRoot.value = savedPaths.local.media_root
   await loadAll(false)
 }
@@ -587,13 +441,14 @@ function connectSSE() {
   es.onopen = () => {
     sseStatus.value = 'connected'
     sseBackoffMs = 1500
+    refreshTasks()
   }
   es.onmessage = (ev) => {
     try {
       const data = JSON.parse(ev.data)
-      if (data.type === 'task_updated') scheduleRefreshTasks()
-      else if (data.type === 'rules_updated') refreshRules()
-      else if (data.type === 'workbench_done' || data.type === 'folding_done') loadV2Meta()
+      if (data.type === 'task_updated' || data.type === 'extract.task.updated' || data.type === 'handoff.ready') {
+        scheduleRefreshTasks()
+      }
       if (data.message) {
         logs.value.unshift({
           id: `sse-${Date.now()}-${localLogSeq++}`,
@@ -674,7 +529,6 @@ onUnmounted(() => {
   <div class="min-h-[100dvh] md:h-[100dvh] md:overflow-hidden flex bg-canvas text-ink">
     <!-- Desktop 256px Left Navigation Rail -->
     <aside class="hidden md:flex flex-col w-64 shrink-0 bg-canvas px-3.5 py-5 gap-6 sticky top-0 h-[100dvh] select-none">
-      <!-- Brand Header -->
       <div class="flex items-center gap-3 px-2.5">
         <LoomMark :size="40" />
         <div class="flex items-baseline gap-2 min-w-0">
@@ -683,25 +537,23 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 5 Focused Navigation Workspaces -->
+      <!-- 4 Focused Navigation Workspaces -->
       <nav aria-label="主导航" class="space-y-5 flex-1 overflow-y-auto loom-scroll">
         <div
           v-for="grp in [
             {
-              title: '工作台',
+              title: '解压与离线',
               items: [
                 { id: 'tasks', label: '任务中心', icon: 'tasks' },
-                { id: 'extract', label: '解压中心', icon: 'extract' },
-                { id: 'workbench', label: '整理中心', icon: 'workbench' }
+                { id: 'extract', label: '解压中心', icon: 'extract' }
               ]
             },
             {
-              title: '配置',
-              items: [{ id: 'plugins', label: '插件中心', icon: 'plugins' }]
-            },
-            {
               title: '系统',
-              items: [{ id: 'logs', label: '运行日志', icon: 'logs' }]
+              items: [
+                { id: 'plugins', label: '设置', icon: 'plugins' },
+                { id: 'logs', label: '运行日志', icon: 'logs' }
+              ]
             }
           ]"
           :key="grp.title"
@@ -727,13 +579,6 @@ onUnmounted(() => {
               :class="tab === item.id ? 'text-accent' : 'text-ink-muted group-hover:text-ink-secondary'"
             />
             <span class="flex-1 text-left truncate">{{ item.label }}</span>
-            <span
-              v-if="item.badge > 0"
-              class="px-2 py-0.5 rounded-full text-xs font-mono num-tabular"
-              :class="tab === item.id ? 'bg-accent/15 text-accent font-semibold' : 'bg-subtle text-ink-muted'"
-            >
-              {{ item.badge }}
-            </span>
           </button>
         </div>
       </nav>
@@ -748,7 +593,6 @@ onUnmounted(() => {
             />
             <span class="truncate">{{ health.p115_connected ? '115 在线' : '115 未连接' }}</span>
           </div>
-          
         </div>
         <button
           type="button"
@@ -775,7 +619,7 @@ onUnmounted(() => {
               @click="selectPlugin(null)"
             >
               <PluginIcon icon="arrowLeft" class="w-3.5 h-3.5" />
-              <span>插件中心</span>
+              <span>设置</span>
             </button>
             <span class="text-ink-muted">/</span>
             <h1 class="font-semibold text-xl text-ink truncate">{{ activePluginObj.name }}</h1>
@@ -784,6 +628,19 @@ onUnmounted(() => {
         </div>
 
         <div class="flex items-center gap-2 shrink-0">
+          <span
+            v-if="riskAlert"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border whitespace-nowrap"
+            :class="
+              riskAlert.level === 'danger'
+                ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+            "
+          >
+            <span class="w-1.5 h-1.5 rounded-full" :class="riskAlert.level === 'danger' ? 'bg-red-500' : 'bg-amber-500'" />
+            <span>{{ riskAlert.text }}</span>
+          </span>
+
           <span
             v-if="sseStatus !== 'connected'"
             class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 whitespace-nowrap"
@@ -830,7 +687,7 @@ onUnmounted(() => {
         class="mx-4 sm:mx-6 mt-3 rounded-lg bg-amber-500/10 border border-amber-500/25 px-3.5 py-2 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-300"
       >
         <span>
-          {{ health.cookie_decrypt_error ? '115 登录已失效，请重新绑定。' : '尚未连接 115 网盘，绑定后即可开始离线与整理。' }}
+          {{ health.cookie_decrypt_error ? '115 登录已失效，请重新绑定 Cookie。' : '尚未连接 115 网盘，绑定后即可使用离线下载与云端解压（本地 7zz 解压可直接使用）。' }}
         </span>
         <button type="button" class="shrink-0 h-7 px-2.5 rounded-md bg-accent text-accent-fg font-semibold whitespace-nowrap" @click="openPluginById('cloud115')">
           去配置
@@ -844,7 +701,6 @@ onUnmounted(() => {
           :tasks="tasks"
           :initial-loading="initialLoading"
           :busy-task-ids="busyTaskIds"
-          :organizing-task-ids="organizingTaskIds"
           @open-import="importDrawerOpen = true"
           @select-task="(t) => (detailTask = t)"
           @refresh="refreshTasks"
@@ -852,7 +708,6 @@ onUnmounted(() => {
           @clear-tasks="clearTasks"
           @resume-task="resumeTask"
           @cancel-task="cancelTask"
-          @organize-task="organizeTaskFolder"
         />
 
         <KeepAlive>
@@ -867,59 +722,28 @@ onUnmounted(() => {
           />
         </KeepAlive>
 
-        <KeepAlive>
-          <WorkbenchView
-            v-if="tab === 'workbench'"
-            ref="workbenchRef"
-            v-model:git-plan-cfg="gitPlanCfg"
-            :rules="rules"
-            :p115-root-cid="p115Form.cloud_root_cid"
-            :default-scan-cid="unpackForm.extract_output_cid"
-            :default-scan-name="unpackForm.extract_output_name || (unpackForm.extract_output_cid ? '解压输出' : '')"
-            :undo-runs="undoRuns"
-            @open-picker="openPicker"
-            @toast="showToast"
-            @refresh-tasks="scheduleRefreshTasks"
-            @reload-meta="loadV2Meta"
-          />
-        </KeepAlive>
-
         <PluginHubView
           v-if="tab === 'plugins'"
           ref="pluginHubRef"
           v-model:password-lines="passwordLines"
-          v-model:strip-prefix-lines="stripPrefixLines"
           :plugins="plugins"
           :plugin-statuses="pluginStatuses"
           :active-plugin-id="activePluginId"
           :health="health"
-          :rules="rules"
           :p115-form="p115Form"
-          :ocr-form="ocrForm"
-          :ocr-ping-status="ocrPingStatus"
           :unpack-form="unpackForm"
-          :git-plan-cfg="gitPlanCfg"
           :init-dirs-busy="initDirsBusy"
-          :output-idx-stats="outputIdxStats"
-          :output-idx-syncing="outputIdxSyncing"
           :cache-status="cacheStatus"
           :cache-clearing="cacheClearing"
           @select-plugin="selectPlugin"
           @open-picker="openPicker"
           @toast="showToast"
           @save-p115="saveP115"
-          @save-ocr="saveOCR"
-          @ping-ocr="pingOCR"
           @save-unpack="saveUnpack"
-          @save-rules="saveRules"
-          @save-rules-payload="saveRulesPayload"
-          @save-git="saveGitPlanCfg"
           @init-dirs="initCloudDirs"
-          @sync-index="syncOutputIndex"
           @clear-cache="clearLocalCache"
           @paths-saved="onPathsCenterSaved"
           @reload-all="loadAll(false)"
-          @jump-workbench="(openAi) => jumpToWorkbench('', openAi)"
         />
 
         <LogsView
@@ -933,17 +757,16 @@ onUnmounted(() => {
       </main>
     </div>
 
-    <!-- Mobile 5-Tab Bottom Navigation Bar -->
+    <!-- Mobile 4-Tab Bottom Navigation Bar -->
     <nav
       aria-label="移动端主导航"
-      class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur-md border-t border-subtle grid grid-cols-5 pt-1 pb-[calc(0.35rem+env(safe-area-inset-bottom))]"
+      class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur-md border-t border-subtle grid grid-cols-4 pt-1 pb-[calc(0.35rem+env(safe-area-inset-bottom))]"
     >
       <button
         v-for="m in [
           { id: 'tasks', label: '任务', icon: 'tasks' },
           { id: 'extract', label: '解压', icon: 'extract' },
-          { id: 'workbench', label: '整理', icon: 'workbench' },
-          { id: 'plugins', label: '插件', icon: 'plugins' },
+          { id: 'plugins', label: '设置', icon: 'plugins' },
           { id: 'logs', label: '日志', icon: 'logs' }
         ]"
         :key="m.id"
@@ -972,10 +795,7 @@ onUnmounted(() => {
     <TaskDetailDrawer
       :task="detailTask"
       :busy="!!(detailTask && busyTaskIds[detailTask.id])"
-      :organizing="!!(detailTask && organizingTaskIds[detailTask.id])"
       @close="detailTask = null"
-      @jump-workbench="(cid) => jumpToWorkbench(cid, false)"
-      @organize="organizeTaskFolder"
       @resume="resumeTask"
       @cancel="cancelTask"
     />

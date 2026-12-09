@@ -84,15 +84,52 @@ type Governor struct {
 	onCircuit    func(until time.Time, code string)
 }
 
+type GovernorStatus struct {
+	CircuitOpen bool      `json:"circuit_open"`
+	CircuitCode string    `json:"circuit_code,omitempty"`
+	ReopenAt    time.Time `json:"reopen_at,omitempty"`
+	HourUsed    int       `json:"hour_used"`
+	HourLimit   int       `json:"hour_limit"`
+	DayUsed     int       `json:"day_used"`
+	DayLimit    int       `json:"day_limit"`
+}
+
 func NewGovernor(hourlyLimit int) *Governor {
+	return NewGovernorWithLimits(hourlyLimit, 0)
+}
+
+func NewGovernorWithLimits(hourlyLimit, dailyLimit int) *Governor {
 	if hourlyLimit <= 0 {
 		hourlyLimit = 600
 	}
-	dailyLimit := hourlyLimit * 6
-	if dailyLimit < 4000 {
-		dailyLimit = 4000
+	if dailyLimit <= 0 {
+		dailyLimit = hourlyLimit * 6
+		if dailyLimit < 4000 && hourlyLimit >= 600 {
+			dailyLimit = 4000
+		}
 	}
 	return &Governor{hourlyLimit: hourlyLimit, dailyLimit: dailyLimit}
+}
+
+func (g *Governor) Status(now time.Time) GovernorStatus {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	st := GovernorStatus{
+		HourLimit: g.hourlyLimit,
+		DayLimit:  g.dailyLimit,
+	}
+	if now.Before(g.circuitUntil) {
+		st.CircuitOpen = true
+		st.CircuitCode = g.circuitCode
+		st.ReopenAt = g.circuitUntil
+	}
+	if now.Unix()/3600 == g.hourBucket {
+		st.HourUsed = g.hourCount
+	}
+	if now.Unix()/86400 == g.dayBucket {
+		st.DayUsed = g.dayCount
+	}
+	return st
 }
 
 func (g *Governor) SetOnCircuit(fn func(until time.Time, code string)) {
@@ -196,14 +233,8 @@ type cachedFilePage struct {
 	at   time.Time
 }
 
-type cachedPath struct {
-	parts []string
-	at    time.Time
-}
-
 const (
 	dirCacheTTL    = 60 * time.Second
-	pathCacheTTL   = 10 * time.Minute
 	maxCacheBucket = 256
 )
 
@@ -228,10 +259,9 @@ type Client struct {
 
 	folderMu sync.Mutex
 
-	cacheMu   sync.Mutex
-	dirCache  map[string]cachedFilePage // "cid:offset" -> page
-	pathCache   map[string]cachedPath
-	natsortCIDs map[string]time.Time     // "cid" -> breadcrumb
+	cacheMu     sync.Mutex
+	dirCache    map[string]cachedFilePage // "cid:offset" -> page
+	natsortCIDs map[string]time.Time      // "cid" -> breadcrumb
 
 	snapMu    sync.Mutex
 	snapAt    time.Time
@@ -269,7 +299,6 @@ func NewClient(cookie string, gov *Governor) (*Client, error) {
 		lifeAPIBase: "https://lifebehavior.115.com",
 		minInterval: 1500 * time.Millisecond,
 		dirCache:    make(map[string]cachedFilePage),
-		pathCache:   make(map[string]cachedPath),
 	}, nil
 }
 
@@ -282,7 +311,6 @@ func (c *Client) InvalidateDirCache(cids ...string) {
 	defer c.cacheMu.Unlock()
 	if len(cids) == 0 {
 		clear(c.dirCache)
-		clear(c.pathCache)
 		return
 	}
 	for _, cid := range cids {
@@ -295,7 +323,6 @@ func (c *Client) InvalidateDirCache(cids ...string) {
 				delete(c.dirCache, k)
 			}
 		}
-		delete(c.pathCache, cid)
 	}
 }
 
@@ -611,211 +638,10 @@ func (c *Client) Files(ctx context.Context, cid string, offset int) (FilePage, e
 		},
 		at: now,
 	}
-	if c.pathCache == nil {
-		c.pathCache = make(map[string]cachedPath)
-	}
-	if len(c.pathCache) >= maxCacheBucket {
-		clear(c.pathCache)
-	}
-	c.pathCache[cid] = cachedPath{parts: append([]string(nil), parts...), at: now}
+	_ = parts
 	c.cacheMu.Unlock()
 
 	return page, nil
-}
-
-// FilesRecursive lists all descendant files under cid across all sub-levels (show_dir=0, cur=0, limit=1150),
-// returning up to 1150 files per HTTP request with each file's true parent directory CID preserved in CloudFile.CID.
-func (c *Client) FilesRecursive(ctx context.Context, cid string, offset int) (FilePage, error) {
-	if err := c.gov.CircuitErr(time.Now()); err != nil {
-		return FilePage{}, err
-	}
-	q := url.Values{
-		"aid":      {"1"},
-		"cid":      {cid},
-		"offset":   {strconv.Itoa(offset)},
-		"show_dir": {"0"},
-		"limit":    {"1150"},
-		"cur":      {"0"},
-		"o":        {"user_ptime"},
-		"asc":      {"0"},
-		"fc_mix":   {"0"},
-		"format":   {"json"},
-	}
-	var resp map[string]any
-	var err error
-	if c.isNatsortCID(cid) {
-		q.Set("natsort", "1")
-		resp, err = c.doJSON(ctx, http.MethodGet, c.natsortBase+"/natsort/files.php?"+q.Encode(), nil, false)
-	} else {
-		resp, err = c.doJSON(ctx, http.MethodGet, c.webAPIBase+"/files?"+q.Encode(), nil, false)
-		if err != nil {
-			var aErr *AdapterError
-			if errors.As(err, &aErr) && aErr.RemoteCode == "20130827" {
-				c.markNatsortCID(cid)
-				q.Set("natsort", "1")
-				resp, err = c.doJSON(ctx, http.MethodGet, c.natsortBase+"/natsort/files.php?"+q.Encode(), nil, false)
-			}
-		}
-	}
-	if err != nil {
-		return FilePage{}, err
-	}
-	if _, err := verifyCIDResponse(resp, cid); err != nil {
-		return FilePage{}, err
-	}
-	rawList, ok := resp["data"].([]any)
-	if !ok {
-		return FilePage{}, &AdapterError{Code: "INVALID_FILE_LIST"}
-	}
-	files := make([]CloudFile, 0, len(rawList))
-	for _, entry := range rawList {
-		m, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		fid := firstString(m, "fid")
-		if fid == "" {
-			continue // skip any directory entry
-		}
-		parentCID := firstString(m, "cid")
-		if parentCID == "" {
-			parentCID = cid
-		}
-		modTime := asInt64(m["te"])
-		if modTime <= 0 {
-			modTime = asInt64(m["tp"])
-		}
-		files = append(files, CloudFile{
-			FID:      fid,
-			CID:      parentCID,
-			Name:     firstString(m, "n"),
-			Size:     asInt64(m["s"]),
-			Pickcode: firstString(m, "pc"),
-			IsDir:    false,
-			SHA1:     strings.ToLower(firstString(m, "sha", "sha1")),
-			ModTime:  modTime,
-		})
-	}
-	count := int(asInt64(resp["count"]))
-	var nextOffset *int
-	if len(rawList) > 0 && offset+len(rawList) < count {
-		n := offset + len(rawList)
-		nextOffset = &n
-	}
-	return FilePage{Files: files, NextOffset: nextOffset}, nil
-}
-
-// SearchFolderItem represents a single descendant directory returned by 115 /files/search (fc=1).
-type SearchFolderItem struct {
-	CID       string
-	ParentCID string
-	Name      string
-}
-
-// SearchFolderPage holds one page of folder search results.
-type SearchFolderPage struct {
-	Folders    []SearchFolderItem
-	TotalCount int
-	NextOffset *int
-}
-
-// SearchFolders lists descendant folders under cid in bulk via /files/search (fc=1, folders only).
-// A single request can return up to 10,000 folders with each folder's own CID and parent PID,
-// avoiding hundreds of per-directory /files round-trips.
-func (c *Client) SearchFolders(ctx context.Context, cid string, offset, limit int) (SearchFolderPage, error) {
-	if err := c.gov.CircuitErr(time.Now()); err != nil {
-		return SearchFolderPage{}, err
-	}
-	if limit <= 0 || limit > 10000 {
-		limit = 10000
-	}
-	q := url.Values{
-		"aid":          {"1"},
-		"cid":          {cid},
-		"search_value": {""},
-		"fc":           {"1"},
-		"offset":       {strconv.Itoa(offset)},
-		"limit":        {strconv.Itoa(limit)},
-		"format":       {"json"},
-	}
-	resp, err := c.doJSON(ctx, http.MethodGet, c.webAPIBase+"/files/search?"+q.Encode(), nil, false)
-	if err != nil {
-		return SearchFolderPage{}, err
-	}
-	rawList, ok := resp["data"].([]any)
-	if !ok {
-		return SearchFolderPage{}, &AdapterError{Code: "INVALID_SEARCH_LIST"}
-	}
-	folders := make([]SearchFolderItem, 0, len(rawList))
-	for _, entry := range rawList {
-		m, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		// fc=1 should only return folders, but skip any file entry defensively.
-		if firstString(m, "fid") != "" {
-			continue
-		}
-		dirCID := firstString(m, "cid", "id", "category_id")
-		parentCID := firstString(m, "pid", "parent_id")
-		name := firstString(m, "n", "name")
-		if dirCID == "" || name == "" {
-			continue
-		}
-		folders = append(folders, SearchFolderItem{
-			CID:       dirCID,
-			ParentCID: parentCID,
-			Name:      name,
-		})
-	}
-	count := int(asInt64(resp["count"]))
-	if count <= 0 {
-		count = int(asInt64(resp["folder_total"]))
-	}
-	var nextOffset *int
-	if len(rawList) > 0 && offset+len(rawList) < count {
-		n := offset + len(rawList)
-		nextOffset = &n
-	}
-	return SearchFolderPage{
-		Folders:    folders,
-		TotalCount: count,
-		NextOffset: nextOffset,
-	}, nil
-}
-
-func (c *Client) DirectoryPath(ctx context.Context, cid string) ([]string, error) {
-	if err := c.gov.CircuitErr(time.Now()); err != nil {
-		return nil, err
-	}
-	c.cacheMu.Lock()
-	if c.pathCache != nil {
-		if entry, ok := c.pathCache[cid]; ok && time.Since(entry.at) < pathCacheTTL {
-			out := append([]string(nil), entry.parts...)
-			c.cacheMu.Unlock()
-			return out, nil
-		}
-	}
-	c.cacheMu.Unlock()
-
-	resp, err := c.fetchFilesJSON(ctx, cid, 0, 1)
-	if err != nil {
-		return nil, err
-	}
-	parts, err := verifyCIDResponse(resp, cid)
-	if err != nil {
-		return nil, err
-	}
-	c.cacheMu.Lock()
-	if c.pathCache == nil {
-		c.pathCache = make(map[string]cachedPath)
-	}
-	if len(c.pathCache) >= maxCacheBucket {
-		clear(c.pathCache)
-	}
-	c.pathCache[cid] = cachedPath{parts: append([]string(nil), parts...), at: time.Now()}
-	c.cacheMu.Unlock()
-	return parts, nil
 }
 
 func (c *Client) EnsureFolder(ctx context.Context, parentCID, name string) (string, error) {
@@ -937,60 +763,6 @@ func (c *Client) BatchDelete(ctx context.Context, sourceCID string, fids []strin
 		var lastErr error
 		for attempt := 0; attempt < 4; attempt++ {
 			_, lastErr = c.doJSON(ctx, http.MethodPost, c.webAPIBase+"/rb/delete", form, true)
-			if lastErr == nil {
-				break
-			}
-			var aErr *AdapterError
-			if !errors.As(lastErr, &aErr) || aErr.RemoteCode != "990009" {
-				return lastErr
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(4 * time.Second):
-			}
-		}
-		if lastErr != nil {
-			return lastErr
-		}
-		anySucceeded = true
-	}
-	return nil
-}
-
-// BatchRename renames up to 50 files/folders per HTTP request via /files/batch_rename.
-func (c *Client) BatchRename(ctx context.Context, sourceCID string, renames map[string]string) error {
-	if len(renames) == 0 {
-		return nil
-	}
-	fids := make([]string, 0, len(renames))
-	for fid := range renames {
-		fids = append(fids, fid)
-	}
-	anySucceeded := false
-	defer func() {
-		if !anySucceeded {
-			return
-		}
-		if sourceCID == "" {
-			c.InvalidateDirCache()
-		} else {
-			c.InvalidateDirCache(sourceCID)
-		}
-	}()
-	const chunkSize = 50
-	for i := 0; i < len(fids); i += chunkSize {
-		end := i + chunkSize
-		if end > len(fids) {
-			end = len(fids)
-		}
-		form := url.Values{}
-		for _, fid := range fids[i:end] {
-			form.Set(fmt.Sprintf("files_new_name[%s]", fid), renames[fid])
-		}
-		var lastErr error
-		for attempt := 0; attempt < 4; attempt++ {
-			_, lastErr = c.doJSON(ctx, http.MethodPost, c.webAPIBase+"/files/batch_rename", form, true)
 			if lastErr == nil {
 				break
 			}
@@ -1268,127 +1040,6 @@ func (c *Client) ExtractStatus(ctx context.Context, remoteID string) (string, er
 		return "success", nil
 	}
 	return "running", nil
-}
-
-// ExportDirResult represents the status of a 115 server-side directory tree export task.
-type ExportDirResult struct {
-	Done     bool   `json:"done"`
-	ExportID string `json:"export_id"`
-	FileID   string `json:"file_id"`
-	FileName string `json:"file_name"`
-	PickCode string `json:"pick_code"`
-}
-
-// ExportDirStart starts a 115 Web server-side directory tree export task (POST /files/export_dir).
-// When layerLimit <= 0, 115 exports all hierarchy levels server-side without client-side BFS spam.
-func (c *Client) ExportDirStart(ctx context.Context, cid string, layerLimit int) (string, error) {
-	if strings.TrimSpace(cid) == "" {
-		cid = "0"
-	}
-	form := url.Values{
-		"file_ids": {strings.TrimSpace(cid)},
-		"target":   {"U_1_0"},
-	}
-	if layerLimit > 0 {
-		if layerLimit > 25 {
-			layerLimit = 25
-		}
-		form.Set("layer_limit", strconv.Itoa(layerLimit))
-	}
-	resp, err := c.doJSON(ctx, http.MethodPost, c.webAPIBase+"/files/export_dir", form, true)
-	if err != nil {
-		return "", err
-	}
-	exportID := ""
-	if data, ok := resp["data"].(map[string]any); ok {
-		exportID = firstString(data, "export_id")
-	}
-	if exportID == "" {
-		exportID = firstString(resp, "export_id")
-	}
-	if exportID == "" {
-		return "", &AdapterError{Code: "EXPORT_DIR_START_FAILED"}
-	}
-	return exportID, nil
-}
-
-// ExportDirStatus polls a 115 server-side directory tree export task (GET /files/export_dir?export_id=...).
-func (c *Client) ExportDirStatus(ctx context.Context, exportID string) (ExportDirResult, error) {
-	q := url.Values{"export_id": {strings.TrimSpace(exportID)}}
-	resp, err := c.doJSON(ctx, http.MethodGet, c.webAPIBase+"/files/export_dir?"+q.Encode(), nil, false)
-	if err != nil {
-		return ExportDirResult{}, err
-	}
-	res := ExportDirResult{ExportID: strings.TrimSpace(exportID)}
-	data, ok := resp["data"].(map[string]any)
-	if !ok || len(data) == 0 {
-		return res, nil
-	}
-	if id := firstString(data, "export_id"); id != "" {
-		res.ExportID = id
-	}
-	res.FileID = firstString(data, "file_id")
-	res.FileName = firstString(data, "file_name")
-	res.PickCode = firstString(data, "pick_code")
-	if res.PickCode != "" || res.FileID != "" {
-		res.Done = true
-	}
-	return res, nil
-}
-
-// DownloadFileBytes downloads a 115 file into memory up to maxBytes using the resolved DownloadInfo headers.
-func (c *Client) DownloadFileBytes(ctx context.Context, info DownloadInfo, maxBytes int64) ([]byte, error) {
-	if strings.TrimSpace(info.URL) == "" {
-		return nil, &AdapterError{Code: "DOWNLOAD_URL_EMPTY"}
-	}
-	if maxBytes <= 0 {
-		maxBytes = 32 * 1024 * 1024
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.URL, nil)
-	if err != nil {
-		return nil, err
-	}
-	for k, v := range info.Headers {
-		if strings.TrimSpace(k) != "" && v != "" {
-			req.Header.Set(k, v)
-		}
-	}
-	if req.Header.Get("User-Agent") == "" && c.userAgent != "" {
-		req.Header.Set("User-Agent", c.userAgent)
-	}
-	if req.Header.Get("Cookie") == "" && c.cookie != "" {
-		req.Header.Set("Cookie", c.cookie)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusForbidden {
-		c.gov.Failure("AUTH_OR_CHALLENGE_REQUIRED", time.Now())
-		if c.onCooldown != nil {
-			c.onCooldown(45 * time.Minute)
-		}
-		return nil, &AdapterError{Code: "AUTH_OR_CHALLENGE_REQUIRED", RemoteCode: strconv.Itoa(resp.StatusCode)}
-	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		c.gov.Failure("REMOTE_RATE_LIMIT", time.Now())
-		if c.onCooldown != nil {
-			c.onCooldown(10 * time.Minute)
-		}
-		return nil, &AdapterError{Code: "REMOTE_RATE_LIMIT", RemoteCode: "429"}
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &AdapterError{Code: "DOWNLOAD_HTTP_ERROR", RemoteCode: strconv.Itoa(resp.StatusCode)}
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(raw)) > maxBytes {
-		return nil, &AdapterError{Code: "EXPORT_FILE_TOO_LARGE"}
-	}
-	return raw, nil
 }
 
 func (c *Client) DownloadURL(ctx context.Context, pickcode string) (DownloadInfo, error) {

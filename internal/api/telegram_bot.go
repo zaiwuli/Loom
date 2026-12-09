@@ -14,9 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zaiwuli/Loom/internal/archive"
 	"github.com/zaiwuli/Loom/internal/events"
+	"github.com/zaiwuli/Loom/internal/extract"
 	"github.com/zaiwuli/Loom/internal/links"
+	"github.com/zaiwuli/Loom/internal/p115"
 )
 
 type tgBotReply struct {
@@ -27,14 +28,12 @@ type tgBotReply struct {
 func telegramBotCommands() []map[string]string {
 	return []map[string]string{
 		{"command": "menu", "description": "打开快捷操作按钮面板"},
-		{"command": "status", "description": "查看 115 连接、任务与系统状态"},
-		{"command": "tasks", "description": "查看最近 10 条任务进度"},
+		{"command": "status", "description": "查看 115 连接、风控、任务与系统状态"},
+		{"command": "tasks", "description": "查看最近 10 条离线与解压任务进度"},
 		{"command": "add", "description": "提交磁力/电驴/下载链接离线"},
-		{"command": "retry", "description": "一键重试所有失败/暂停任务"},
+		{"command": "retry", "description": "一键重试所有失败/暂停离线任务"},
 		{"command": "cancel", "description": "取消指定任务（/cancel 任务ID）"},
-		{"command": "scan", "description": "扫描默认整理目录并统计待处理项"},
-		{"command": "organize", "description": "执行安全自动归档（≤50项）"},
-		{"command": "fold", "description": "立即执行一次日期目录自动折叠"},
+		{"command": "scan", "description": "扫描默认目录统计待解压压缩包"},
 		{"command": "bark", "description": "查看 Bark 联动触发状态与最近摘要"},
 		{"command": "logs", "description": "查看最近运行日志（可带主题如 /logs bark）"},
 		{"command": "clearcache", "description": "清理本地 7z 解压临时缓存"},
@@ -51,11 +50,7 @@ func telegramQuickMenuMarkup() map[string]any {
 			},
 			{
 				{"text": "🔄 重试失败", "callback_data": "cmd:/retry"},
-				{"text": "🔍 扫描预览", "callback_data": "cmd:/scan"},
-			},
-			{
-				{"text": "🗂️ 安全归档", "callback_data": "cmd:/organize"},
-				{"text": "📁 日期折叠", "callback_data": "cmd:/fold"},
+				{"text": "📦 解压扫描", "callback_data": "cmd:/scan"},
 			},
 			{
 				{"text": "🔔 Bark 状态", "callback_data": "cmd:/bark"},
@@ -235,7 +230,6 @@ func (s *Server) handleTelegramBotReply(ctx context.Context, rawText string) tgB
 		return tgBotReply{}
 	}
 
-	// Support sending magnet / ed2k links directly without typing /add.
 	if !strings.HasPrefix(text, "/") {
 		lower := strings.ToLower(text)
 		if strings.Contains(lower, "magnet:?") || strings.Contains(lower, "ed2k://") {
@@ -254,7 +248,7 @@ func (s *Server) handleTelegramBotReply(ctx context.Context, rawText string) tgB
 	switch strings.ToLower(cmd) {
 	case "/start", "/menu":
 		return tgBotReply{
-			Text:        "云锦快捷控制面板\n点击下方按钮执行常用操作，或直接发送 magnet / ed2k 链接提交 115 离线下载：",
+			Text:        "云锦解压快捷控制面板\n点击下方按钮执行常用操作，或直接发送 magnet / ed2k 链接提交 115 离线下载：",
 			ReplyMarkup: telegramQuickMenuMarkup(),
 		}
 	case "/status":
@@ -272,21 +266,13 @@ func (s *Server) handleTelegramBotReply(ctx context.Context, rawText string) tgB
 			return tgBotReply{Text: "批量重试失败：" + err.Error()}
 		}
 		if retried == 0 && failed == 0 {
-			return tgBotReply{Text: "当前没有可重试的失败或暂停任务。"}
+			return tgBotReply{Text: "当前没有可重试的失败或暂停离线任务。"}
 		}
 		return tgBotReply{Text: fmt.Sprintf("批量重试完成：重新提交 %d 条，仍失败 %d 条。", retried, failed)}
 	case "/cancel":
 		return tgBotReply{Text: s.telegramCancelTask(ctx, argText)}
 	case "/scan":
-		return tgBotReply{Text: s.telegramScanPreview(ctx)}
-	case "/organize":
-		return tgBotReply{Text: s.telegramSafeOrganize(ctx)}
-	case "/fold":
-		moved, err := s.executeDateFolding(ctx)
-		if err != nil {
-			return tgBotReply{Text: "日期目录折叠失败：" + err.Error()}
-		}
-		return tgBotReply{Text: fmt.Sprintf("日期目录折叠完成：共收纳 %d 个过期日期目录。", moved)}
+		return tgBotReply{Text: s.telegramExtractScanSummary(ctx)}
 	case "/bark":
 		return tgBotReply{Text: s.telegramBarkStatusText(ctx)}
 	case "/logs":
@@ -295,16 +281,14 @@ func (s *Server) handleTelegramBotReply(ctx context.Context, rawText string) tgB
 		return tgBotReply{Text: s.telegramClearCache(ctx)}
 	case "/help":
 		return tgBotReply{
-			Text: "云锦机器人指令手册：\n" +
+			Text: "云锦解压机器人指令手册：\n" +
 				"• /menu — 打开快捷按钮面板\n" +
-				"• /status — 服务与 115 运行概览\n" +
+				"• /status — 服务、115 连接与风控概览\n" +
 				"• /tasks — 查看最近 10 条任务\n" +
 				"• /add <链接> — 提交离线下载（也可直接发 magnet/ed2k 链接）\n" +
-				"• /retry — 重试全部失败/暂停任务\n" +
+				"• /retry — 重试全部失败/暂停离线任务\n" +
 				"• /cancel <ID> — 取消指定任务\n" +
-				"• /scan — 扫描默认整理目录统计\n" +
-				"• /organize — 安全自动归档（≤50项，跳过直删与待复核）\n" +
-				"• /fold — 立即执行一次日期目录折叠\n" +
+				"• /scan — 扫描默认来源统计待解压压缩包\n" +
 				"• /bark — 查看 Bark 联动状态与最近摘要\n" +
 				"• /logs [主题] — 查看日志（如 /logs bark、/logs warn）\n" +
 				"• /clearcache — 清理本地 7z 临时缓存",
@@ -338,17 +322,7 @@ func (s *Server) telegramStatusText(ctx context.Context) string {
 	s.mu.RUnlock()
 	barkCfg := s.loadBarkTriggerConfig(ctx)
 	active, _ := s.store.ListActiveOfflineTasks(ctx)
-	var foldCfg FoldingConfig
-	_, _ = s.store.GetJSON(ctx, "folding_config", &foldCfg)
-	foldCfg = normalizeFoldingConfig(foldCfg)
-	var scheds []archive.ScheduleConfig
-	_, _ = s.store.GetJSON(ctx, "schedules_config", &scheds)
-	enSched := 0
-	for _, sc := range scheds {
-		if sc.Enabled {
-			enSched++
-		}
-	}
+	activeExt, queuedExt := s.store.CountActiveExtractTasks(ctx)
 
 	connText := "未连接"
 	if connected {
@@ -358,27 +332,29 @@ func (s *Server) telegramStatusText(ctx context.Context) string {
 	if barkCfg.Enabled {
 		barkText = fmt.Sprintf("已启用（%ds 窗口）", barkCfg.WindowSec)
 	}
-	foldText := "未启用"
-	if foldCfg.Enabled {
-		mode := "各自就地"
-		if foldCfg.DestMode == "unified" {
-			mode = "统一总目录"
-		}
-		foldText = fmt.Sprintf("保留近 %d 天 · %s（%d 目录）", foldCfg.KeepDays, mode, len(foldCfg.Targets))
-	}
 	szText := "不可用"
 	if detectSevenZipBin() != "" {
 		szText = "就绪"
 	}
+	riskText := "正常"
+	if s.gov != nil {
+		st := s.gov.Status(time.Now())
+		if st.CircuitOpen {
+			riskText = fmt.Sprintf("熔断冷却中（%s 恢复）", st.ReopenAt.Local().Format("15:04"))
+		} else {
+			riskText = fmt.Sprintf("正常（时 %d/%d · 日 %d/%d）", st.HourUsed, st.HourLimit, st.DayUsed, st.DayLimit)
+		}
+	}
 	return fmt.Sprintf(
-		"云锦运行状态\n• 115 网盘：%s\n• 运行时长：%d 分钟 | 内存：%.1f MB\n• 进行中任务：%d\n• Bark 联动：%s\n• 日期折叠：%s\n• 定时计划：%d 条启用\n• 本地 7zz：%s",
+		"云锦运行状态\n• 115 网盘：%s | 风控：%s\n• 运行时长：%d 分钟 | 内存：%.1f MB\n• 活跃任务：%d（解压运行 %d / 排队 %d）\n• Bark 联动：%s\n• 本地 7zz：%s",
 		connText,
+		riskText,
 		int(time.Since(s.startedAt).Minutes()),
 		float64(m.Alloc)/(1024*1024),
 		len(active),
+		activeExt,
+		queuedExt,
 		barkText,
-		foldText,
-		enSched,
 		szText,
 	)
 }
@@ -433,72 +409,65 @@ func (s *Server) telegramCancelTask(ctx context.Context, arg string) string {
 	return fmt.Sprintf("任务 #%d 已取消。", id)
 }
 
-func (s *Server) defaultOrganizeScanCID(ctx context.Context) string {
-	unpackCfg := s.loadUnpackConfig(ctx)
-	if c := strings.TrimSpace(unpackCfg.ExtractOutputCID); c != "" {
-		return c
-	}
+func (s *Server) telegramExtractScanSummary(ctx context.Context) string {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if c := strings.TrimSpace(s.p115.OfflineCID); c != "" {
-		return c
+	client := s.client
+	scanCID := strings.TrimSpace(s.p115.OfflineCID)
+	if scanCID == "" {
+		scanCID = strings.TrimSpace(s.p115.CloudRootCID)
 	}
-	return strings.TrimSpace(s.p115.CloudRootCID)
-}
+	s.mu.RUnlock()
 
-func (s *Server) telegramScanPreview(ctx context.Context) string {
-	scanCID := s.defaultOrganizeScanCID(ctx)
-	items, err := s.scanWorkbenchItems(ctx, scanCID)
-	if err != nil {
-		return "扫描失败：" + err.Error()
-	}
-	if len(items) == 0 {
-		return "扫描完成：当前待整理目录为空（0 项）。"
-	}
-	safe := filterSafeScheduleItems(items, 50)
-	archives, trash, review := 0, 0, 0
-	for _, it := range items {
-		if it.BundleKind == archive.BundleArchive {
-			archives++
+	if client != nil && scanCID != "" && scanCID != "0" {
+		cands, _, err := s.scanCloudArchivesShallow(ctx, scanCID, p115.P1ActiveTask, 2, 16)
+		if err != nil {
+			return "扫描 115 压缩包失败：" + err.Error()
 		}
-		if it.ActionType == "trash" {
-			trash++
+		cloudCnt, localCnt, missCnt := 0, 0, 0
+		for _, c := range cands {
+			switch c.Route {
+			case extract.RouteCloud115, extract.RouteZipRangePeek:
+				cloudCnt++
+			case extract.RouteLocal7zz:
+				localCnt++
+			case extract.RouteSkipMissingVolume:
+				missCnt++
+			}
 		}
-		if it.ReviewRequired {
-			review++
+		if len(cands) == 0 {
+			return "扫描完成：默认 115 目录当前没有待解压压缩包。"
 		}
+		return fmt.Sprintf(
+			"115 解压扫描完成：共 %d 个压缩包\n• 可云解压/ZIP 预检：%d 个\n• 需本地 7zz：%d 个\n• 分卷缺失：%d 个\n请前往 Web 端「解压中心」查看并提交。",
+			len(cands), cloudCnt, localCnt, missCnt,
+		)
 	}
-	return fmt.Sprintf(
-		"扫描预览完成：共 %d 项\n• 可安全自动归档：%d 项\n• 压缩包：%d 项\n• 建议直删垃圾：%d 项\n• 需人工复核：%d 项\n发送 /organize 可直接执行安全归档。",
-		len(items), len(safe), archives, trash, review,
-	)
-}
 
-func (s *Server) telegramSafeOrganize(ctx context.Context) string {
-	scanCID := s.defaultOrganizeScanCID(ctx)
-	items, err := s.scanWorkbenchItems(ctx, scanCID)
-	if err != nil {
-		return "扫描目录失败：" + err.Error()
+	// Fallback to enabled local_dir sources when 115 is not configured.
+	var srcCfg SourcesConfig
+	_, _ = s.store.GetJSON(ctx, "sources_config", &srcCfg)
+	roots := s.allowedLocalRoots(ctx)
+	localTotal, missCnt := 0, 0
+	for _, src := range srcCfg.Items {
+		if !src.Enabled || src.Kind != "local_dir" {
+			continue
+		}
+		realDir, matchedRoot, rootReal, err := resolveSafeLocalDir(src.Target, roots)
+		if err != nil {
+			continue
+		}
+		items, _ := scanLocalArchives(ctx, realDir, matchedRoot.Path, rootReal, 3)
+		for _, it := range items {
+			localTotal++
+			if it.Route == extract.RouteSkipMissingVolume {
+				missCnt++
+			}
+		}
 	}
-	if len(items) == 0 {
-		return "当前待整理目录为空，无需归档。"
+	if localTotal == 0 {
+		return "扫描完成：未发现待解压压缩包（请先配置 115 连接或本地监控目录）。"
 	}
-	safe := filterSafeScheduleItems(items, 50)
-	if len(safe) == 0 {
-		return fmt.Sprintf("共扫描到 %d 项，但没有满足安全自动归档条件的项目（可能均为压缩包、待复核或直删项，请到 Web 端确认）。", len(items))
-	}
-	res, _, execErr := s.executeWorkbenchPlan(ctx, workbenchExecuteRequest{
-		SourceCID:    scanCID,
-		ConfirmTrash: false,
-		Items:        safe,
-	})
-	if execErr != nil {
-		return "安全归档执行失败：" + execErr.Error()
-	}
-	succ, _ := res["succeeded"].(int)
-	fail, _ := res["failed"].(int)
-	skipped := len(items) - len(safe)
-	return fmt.Sprintf("安全归档完成：成功 %d 项，失败 %d 项，跳过待复核/压缩包/超限 %d 项。", succ, fail, skipped)
+	return fmt.Sprintf("本地解压扫描完成：共发现 %d 个压缩包（其中分卷缺失 %d 个），请前往 Web 端「解压中心」操作。", localTotal, missCnt)
 }
 
 func (s *Server) telegramBarkStatusText(ctx context.Context) string {
