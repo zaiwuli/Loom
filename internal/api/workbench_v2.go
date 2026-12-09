@@ -521,6 +521,23 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	needsMove := map[string]bool{}
+	for _, fids := range moveGroups {
+		for _, id := range fids {
+			needsMove[id] = true
+		}
+	}
+	sleepCtx := func(d time.Duration) bool {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+			return false
+		case <-timer.C:
+			return true
+		}
+	}
+
 	const rbChunk = 50
 	wave := newWriteWaveLimiter()
 	movedOK := map[string]bool{}
@@ -554,8 +571,9 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 			wave.AfterBatch(r.Context(), len(chunk), func(total int) {
 				s.store.AppendLog(r.Context(), "workbench", "info", fmt.Sprintf("防风控波次休眠：撤回已连续处理 %d 项，休眠 30 秒", total))
 			})
-			if end < len(fids) {
-				time.Sleep(2500 * time.Millisecond)
+			if end < len(fids) && !sleepCtx(2500*time.Millisecond) {
+				fatalStop = true
+				break
 			}
 		}
 	}
@@ -584,7 +602,7 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 				}
 			} else {
 				for id := range batch {
-					if !movedOK[id] {
+					if !needsMove[id] {
 						restored++
 					}
 				}
@@ -593,12 +611,19 @@ func (s *Server) handleRollbackUndoRun(w http.ResponseWriter, r *http.Request) {
 			return true
 		}
 		for fid, tn := range renameGroups[dCID] {
+			// Never rename an item whose rollback move failed (it is still in its previous folder).
+			if needsMove[fid] && !movedOK[fid] {
+				continue
+			}
 			batch[fid] = tn
 			if len(batch) >= rbChunk {
 				if !flushRename() {
 					break
 				}
-				time.Sleep(2500 * time.Millisecond)
+				if !sleepCtx(2500 * time.Millisecond) {
+					fatalStop = true
+					break
+				}
 			}
 		}
 		if !fatalStop {

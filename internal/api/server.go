@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -70,6 +71,8 @@ type Server struct {
 	workbenchExecMu  sync.Mutex
 	exportDirMu      sync.Mutex
 	foldingMu        sync.Mutex
+	schedulesMu      sync.Mutex
+	schedRunMu       sync.Mutex
 	cidMetaMu        sync.Mutex
 	cidMetaCache     map[string]cachedCIDMeta
 	apiTokensMu      sync.RWMutex
@@ -81,6 +84,7 @@ type Server struct {
 }
 
 func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.FS) *Server {
+	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
 	s := &Server{
 		cfg:       cfg,
 		store:     st,

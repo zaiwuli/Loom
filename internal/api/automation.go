@@ -297,12 +297,30 @@ func (s *Server) startAutomation(ctx context.Context) {
 					minKey := now.Format("2006-01-02 15:04")
 					if minKey != lastSchedMinute {
 						lastSchedMinute = minKey
-						s.runDueSchedules(ctx, now)
+						if s.schedRunMu.TryLock() {
+							runAt := now
+							go func() {
+								defer s.schedRunMu.Unlock()
+								defer func() {
+									if r := recover(); r != nil {
+										log.Printf("loom schedule run panic: %v", r)
+									}
+								}()
+								s.runDueSchedules(ctx, runAt)
+							}()
+						}
 					}
 					dayKey := now.Format("2006-01-02")
 					if now.Hour() == 4 && now.Minute() >= 45 && lastFoldDay != dayKey {
 						lastFoldDay = dayKey
-						_, _ = s.executeDateFolding(ctx)
+						go func() {
+							defer func() {
+								if r := recover(); r != nil {
+									log.Printf("loom folding run panic: %v", r)
+								}
+							}()
+							_, _ = s.executeDateFolding(ctx)
+						}()
 					}
 				}()
 			}
@@ -544,13 +562,21 @@ func (s *Server) handleRunFolding(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "moved": moved})
 }
 
+type scheduleRunUpdate struct {
+	lastRunAt   int64
+	lastStatus  string
+	lastSummary string
+}
+
 func (s *Server) runDueSchedules(ctx context.Context, now time.Time) {
+	s.schedulesMu.Lock()
 	var list []archive.ScheduleConfig
 	_, _ = s.store.GetJSON(ctx, "schedules_config", &list)
+	s.schedulesMu.Unlock()
 	if len(list) == 0 {
 		return
 	}
-	changed := false
+	updates := make(map[string]scheduleRunUpdate)
 	for i := range list {
 		sc := &list[i]
 		if !sc.Enabled || strings.TrimSpace(sc.TargetCID) == "" {
@@ -561,17 +587,17 @@ func (s *Server) runDueSchedules(ctx context.Context, now time.Time) {
 		}
 		items, err := s.scanWorkbenchItemsWithPriority(ctx, sc.TargetCID, p115.P2Background)
 		if err != nil {
-			sc.LastRunAt = now.Unix()
-			sc.LastStatus = "failed"
-			sc.LastSummary = err.Error()
-			changed = true
+			updates[sc.ID] = scheduleRunUpdate{
+				lastRunAt:   now.Unix(),
+				lastStatus:  "failed",
+				lastSummary: err.Error(),
+			}
 			s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("定时计划「%s」扫描失败：%v", sc.Name, err))
 			s.notifyEvent(ctx, "failed", "Loom 定时归档失败", fmt.Sprintf("计划「%s」扫描失败：%v", sc.Name, err))
 			continue
 		}
-		sc.LastRunAt = now.Unix()
-		sc.LastStatus = "done"
-		sc.LastSummary = fmt.Sprintf("扫描到 %d 项待整理资源（仅预览）", len(items))
+		runStatus := "done"
+		runSummary := fmt.Sprintf("扫描到 %d 项待整理资源（仅预览）", len(items))
 
 		if sc.Policy == "auto_safe_only" && len(items) > 0 {
 			maxAuto := sc.MaxAutoItems
@@ -580,7 +606,7 @@ func (s *Server) runDueSchedules(ctx context.Context, now time.Time) {
 			}
 			safeItems := filterSafeScheduleItems(items, maxAuto)
 			if len(safeItems) == 0 {
-				sc.LastSummary = fmt.Sprintf("扫描到 %d 项，其中 0 项满足安全自动执行条件（需人工复核）", len(items))
+				runSummary = fmt.Sprintf("扫描到 %d 项，其中 0 项满足安全自动执行条件（需人工复核）", len(items))
 			} else {
 				execRes, _, execErr := s.executeWorkbenchPlan(ctx, workbenchExecuteRequest{
 					SourceCID:    sc.TargetCID,
@@ -589,28 +615,51 @@ func (s *Server) runDueSchedules(ctx context.Context, now time.Time) {
 					Items:        safeItems,
 				})
 				if execErr != nil {
-					sc.LastStatus = "failed"
-					sc.LastSummary = fmt.Sprintf("扫描到 %d 项，自动安全执行失败：%v", len(items), execErr)
-					changed = true
+					runStatus = "failed"
+					runSummary = fmt.Sprintf("扫描到 %d 项，自动安全执行失败：%v", len(items), execErr)
+					updates[sc.ID] = scheduleRunUpdate{
+						lastRunAt:   now.Unix(),
+						lastStatus:  runStatus,
+						lastSummary: runSummary,
+					}
 					s.store.AppendLog(ctx, "archive", "warn", fmt.Sprintf("定时计划「%s」自动执行失败：%v", sc.Name, execErr))
-					s.notifyEvent(ctx, "failed", "Loom 定时归档失败", fmt.Sprintf("计划「%s」：%s", sc.Name, sc.LastSummary))
+					s.notifyEvent(ctx, "failed", "Loom 定时归档失败", fmt.Sprintf("计划「%s」：%s", sc.Name, runSummary))
 					continue
 				}
 				succ, _ := execRes["succeeded"].(int)
 				fail, _ := execRes["failed"].(int)
 				skipped := len(items) - len(safeItems)
-				sc.LastSummary = fmt.Sprintf("自动安全执行：成功 %d 项，失败 %d 项，跳过待复核/超限 %d 项", succ, fail, skipped)
+				runSummary = fmt.Sprintf("自动安全执行：成功 %d 项，失败 %d 项，跳过待复核/超限 %d 项", succ, fail, skipped)
 			}
 		}
 
-		changed = true
-		s.store.AppendLog(ctx, "archive", "info", fmt.Sprintf("定时计划「%s」执行完成：%s", sc.Name, sc.LastSummary))
+		updates[sc.ID] = scheduleRunUpdate{
+			lastRunAt:   now.Unix(),
+			lastStatus:  runStatus,
+			lastSummary: runSummary,
+		}
+		s.store.AppendLog(ctx, "archive", "info", fmt.Sprintf("定时计划「%s」执行完成：%s", sc.Name, runSummary))
 		if len(items) > 0 && sc.Policy != "auto_safe_only" {
-			s.notifyEvent(ctx, "archive", "Loom 定时扫描完成", fmt.Sprintf("计划「%s」：%s", sc.Name, sc.LastSummary))
+			s.notifyEvent(ctx, "archive", "Loom 定时扫描完成", fmt.Sprintf("计划「%s」：%s", sc.Name, runSummary))
 		}
 	}
-	if changed {
-		_ = s.store.SetJSON(ctx, "schedules_config", list)
+	if len(updates) > 0 {
+		s.schedulesMu.Lock()
+		var latest []archive.ScheduleConfig
+		_, _ = s.store.GetJSON(ctx, "schedules_config", &latest)
+		merged := false
+		for i := range latest {
+			if u, ok := updates[latest[i].ID]; ok {
+				latest[i].LastRunAt = u.lastRunAt
+				latest[i].LastStatus = u.lastStatus
+				latest[i].LastSummary = u.lastSummary
+				merged = true
+			}
+		}
+		if merged {
+			_ = s.store.SetJSON(ctx, "schedules_config", latest)
+		}
+		s.schedulesMu.Unlock()
 	}
 }
 

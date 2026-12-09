@@ -309,12 +309,15 @@ func sevenZipPreflight(ctx context.Context, opt Options, password string) (bool,
 
 	limited := io.LimitReader(stdout, maxMetadataBytes+1)
 	raw, readErr := io.ReadAll(limited)
+	if len(raw) > maxMetadataBytes {
+		_ = stdout.Close()
+		cancel()
+		_ = cmd.Wait()
+		return false, ErrSizeLimit
+	}
 	waitErr := cmd.Wait()
 	if readErr != nil || waitErr != nil {
 		return false, ErrPasswordOrCorrupt
-	}
-	if len(raw) > maxMetadataBytes {
-		return false, ErrSizeLimit
 	}
 
 	var totalBytes int64

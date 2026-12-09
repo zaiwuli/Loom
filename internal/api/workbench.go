@@ -768,6 +768,9 @@ func (s *Server) executeWorkbenchPlan(ctx context.Context, req workbenchExecuteR
 		if it.ActionType != "trash" {
 			baseDest := outputRoot
 			if baseDest == "" {
+				baseDest = strings.TrimSpace(req.SourceCID)
+			}
+			if baseDest == "" {
 				baseDest = strings.TrimSpace(it.SourceCID)
 			}
 			destKey := strings.ToLower(baseDest + "/" + cleanSub + "::" + name)
