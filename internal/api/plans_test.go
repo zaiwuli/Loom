@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/zaiwuli/Loom/internal/archive"
 	"github.com/zaiwuli/Loom/internal/p115"
 	"github.com/zaiwuli/Loom/internal/plan"
 	"github.com/zaiwuli/Loom/internal/storage"
@@ -442,5 +443,43 @@ func TestResolvePlanItemsAutoFallbackOnSearchFailure(t *testing.T) {
 	loaded2, ok := s.loadPlanPathIndex(t.Context(), "cid_123")
 	if !ok || loaded2.Entries["离线下载/2026-10-23/片1.mp4"].FID != "" {
 		t.Fatalf("expected moved FID to be invalidated from cache, got %+v", loaded2.Entries)
+	}
+}
+
+func TestMatchCategoryHotelCamNoShellYearBorrow(t *testing.T) {
+	cfg := archive.DefaultRuleConfig()
+	cfg.Normalize()
+
+	// 1. "11-22流出酒店偷拍" inside outer download folder "2026-12-09/":
+	//    Must NOT be hijacked by generic "流出" -> 私拍泄密, AND must NOT borrow outer year 2026!
+	cat, subdir, act, review := matchCategory(
+		"www.98T.la@11-22流出酒店偷拍❤️红内裤眼镜小伙.mp4",
+		"2026-12-09/www.98T.la@11-22流出酒店偷拍❤️红内裤眼镜小伙.mp4",
+		"", 300*1024*1024, false, cfg, nil,
+	)
+	if cat != archive.CatHotel || subdir != "酒店偷拍/未标注日期/仅标注月日_无年份" || act != "move" || !review {
+		t.Fatalf("got (%q, %q, %q, %v), want (酒店偷拍, 酒店偷拍/未标注日期/仅标注月日_无年份, move, true)", cat, subdir, act, review)
+	}
+
+	// 2. Explicit FolderYearOverride MUST still assign year cleanly.
+	cfg.FolderYearOverrides = []archive.FolderYearOverride{{Keyword: "2026人工确认", Year: 2026}}
+	cat2, subdir2, _, review2 := matchCategory(
+		"www.98T.la@11-22流出酒店偷拍❤️红内裤眼镜小伙.mp4",
+		"2026人工确认/www.98T.la@11-22流出酒店偷拍❤️红内裤眼镜小伙.mp4",
+		"", 300*1024*1024, false, cfg, nil,
+	)
+	if cat2 != archive.CatHotel || subdir2 != "酒店偷拍/2026年/2026-11" || review2 {
+		t.Fatalf("explicit year override got (%q, %q, review=%v), want (酒店偷拍, 酒店偷拍/2026年/2026-11, false)", cat2, subdir2, review2)
+	}
+
+	// 3. Named author + 酒店偷拍 still routes to the named author rule.
+	cfg.Categories[2].SubRules = append(cfg.Categories[2].SubRules, archive.AuthorRule{Folder: "乐橙", Keywords: []string{"乐橙"}})
+	cat3, subdir3, _, _ := matchCategory(
+		"www.98T.la@1-2流出乐橙酒店偷拍.mp4",
+		"2026-12-09/www.98T.la@1-2流出乐橙酒店偷拍.mp4",
+		"", 300*1024*1024, false, cfg, nil,
+	)
+	if cat3 != archive.CatAuthor || subdir3 != "大神约拍与私拍泄密/乐橙" {
+		t.Fatalf("named author got (%q, %q), want (大神约拍与私拍泄密, 大神约拍与私拍泄密/乐橙)", cat3, subdir3)
 	}
 }

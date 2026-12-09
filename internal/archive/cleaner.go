@@ -36,6 +36,9 @@ func (d ExtractedDate) PrefixString() string {
 	if d.HasYear() {
 		return fmt.Sprintf("%04d", d.Year)
 	}
+	if d.HasMonth() && d.HasDay() {
+		return fmt.Sprintf("%02d-%02d", d.Month, d.Day)
+	}
 	return ""
 }
 
@@ -225,11 +228,19 @@ func CleanNameWithOptions(rawName string, isDir bool, hintYM string, stripPrefix
 		stem = reYearMonth.ReplaceAllString(stem, " ")
 		stem = stripPreservingBoundary(stem, reYearOnly)
 	}
-	if dt.HasMonth() && dt.HasDay() && dateFmt != "none" {
+	// Only strip MM-DD from stem when a date prefix containing month/day will actually be emitted
+	// (prevents dropping "11-22" when no year is present and dateFmt omits MM-DD).
+	willEmitMD := dateFmt == "" || dateFmt == "auto" || (dt.HasYear() && dateFmt != "none")
+	if dt.HasMonth() && dt.HasDay() && willEmitMD {
 		mmdd1 := fmt.Sprintf("%02d-%02d", dt.Month, dt.Day)
 		mmdd2 := fmt.Sprintf("%d-%d", dt.Month, dt.Day)
-		stem = strings.ReplaceAll(stem, mmdd1, "")
-		stem = strings.ReplaceAll(stem, mmdd2, "")
+		mmdd3 := fmt.Sprintf("%02d月%02d日", dt.Month, dt.Day)
+		mmdd4 := fmt.Sprintf("%d月%d日", dt.Month, dt.Day)
+		mmdd5 := fmt.Sprintf("%02d月%02d", dt.Month, dt.Day)
+		mmdd6 := fmt.Sprintf("%d月%d", dt.Month, dt.Day)
+		for _, tok := range []string{mmdd1, mmdd2, mmdd3, mmdd4, mmdd5, mmdd6} {
+			stem = strings.ReplaceAll(stem, tok, "")
+		}
 	}
 
 	// 6. Strip trailing scraper suffixes _1 / (1) (legacy mode; in RegexRules mode handled above + re-applied after date strip).
@@ -316,7 +327,7 @@ func stripEmojiAndDecor(s string) string {
 		if r >= 0x1F000 && r <= 0x1FFFF {
 			continue
 		}
-		if r == '⭐' || r == '✨' || r == '🔥' || r == '🔞' || r == '❤' || r == '❗' {
+		if r == '⭐' || r == '✨' || r == '🔥' || r == '🔞' || r == '❤' || r == '❗' || r == '\uFE0E' || r == '\uFE0F' || r == '\u200D' {
 			continue
 		}
 		b.WriteRune(r)

@@ -233,13 +233,17 @@ func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archi
 
 	var dateTreeCat *archive.CategoryRule
 	for i := range cats {
-		cat := cats[i]
-		if cat.Mode == "fallback" || cat.Mode == "junk" || cat.Mode == "quarantine" {
-			continue
-		}
-		if cat.Mode == "date_tree" && dateTreeCat == nil {
-			cCopy := cat
+		if cats[i].Mode == "date_tree" && dateTreeCat == nil {
+			cCopy := cats[i]
 			dateTreeCat = &cCopy
+			break
+		}
+	}
+	strongDateTreeHit := dateTreeCat != nil && matchesStrongDateTree(lower, dateTreeCat)
+
+	for i := range cats {
+		cat := cats[i]
+		if cat.Mode == "fallback" || cat.Mode == "junk" || cat.Mode == "quarantine" || cat.Mode == "date_tree" {
 			continue
 		}
 		baseTarget := strings.Trim(cat.TargetPath, "/")
@@ -248,6 +252,11 @@ func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archi
 		}
 		if len(cat.SubRules) > 0 && (cat.Mode == "keyword_sub" || (cat.Mode == "archive" && hasExtMatch(ext, cat.Extensions))) {
 			for _, sr := range cat.SubRules {
+				// Prevent generic leak/selfie catch-all sub-rules (e.g. keyword "流出") from hijacking
+				// items explicitly tagged as hotel/camera captures (while preserving named author rules).
+				if strongDateTreeHit && isGenericLeakSubRule(sr.Folder) {
+					continue
+				}
 				for _, kw := range sr.Keywords {
 					kw = strings.TrimSpace(strings.ToLower(kw))
 					if kw != "" && strings.Contains(lower, kw) {
@@ -271,7 +280,7 @@ func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archi
 		}
 	}
 
-	// 4. Date-Tree classification (YYYY年/YYYY-MM or undated review bucket)
+	// 4. Date-Tree classification (YYYY年/YYYY-MM, explicit FolderYearOverrides only — never borrow outer download date shell)
 	if dateTreeCat != nil {
 		baseTarget := strings.Trim(dateTreeCat.TargetPath, "/")
 		if baseTarget == "" {
@@ -282,21 +291,44 @@ func matchCategory(name, relPath, sha1 string, size int64, isDir bool, cfg archi
 		if yr == 0 {
 			yr = cfg.MatchFolderYearOverride(relPath)
 		}
-		if yr == 0 && mo >= 1 && mo <= 12 {
-			if shellYr := archive.ExtractDate(relPath).Year; shellYr > 1990 {
-				yr = shellYr
-			}
-		}
 		if yr > 1990 && mo >= 1 && mo <= 12 {
 			return dateTreeCat.Name, fmt.Sprintf("%s/%d年/%04d-%02d", baseTarget, yr, yr, mo), "move", false
 		}
 		if yr > 1990 {
 			return dateTreeCat.Name, fmt.Sprintf("%s/%d年/未标注月份", baseTarget, yr), "move", false
 		}
+		if mo >= 1 && mo <= 12 {
+			return dateTreeCat.Name, baseTarget + "/未标注日期/仅标注月日_无年份", "move", true
+		}
 		return dateTreeCat.Name, baseTarget + "/未标注日期/未标注年份_有文字描述", "move", true
 	}
 
 	return "默认归档", "", "move", false
+}
+
+func matchesStrongDateTree(lower string, cat *archive.CategoryRule) bool {
+	if cat == nil {
+		return false
+	}
+	for _, kw := range cat.Keywords {
+		kw = strings.TrimSpace(strings.ToLower(kw))
+		if kw != "" && strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	if strings.Contains(cat.Name, "酒店") || strings.Contains(cat.Name, "偷拍") || strings.Contains(cat.TargetPath, "酒店") {
+		for _, kw := range []string{"酒店偷拍", "酒店摄像头", "监控破解", "居家摄像头", "宾馆偷拍", "民宿偷拍", "开房偷拍"} {
+			if strings.Contains(lower, kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isGenericLeakSubRule(folder string) bool {
+	f := strings.TrimSpace(folder)
+	return f == "私拍泄密" || f == "其他自拍与人设"
 }
 
 func hasExtMatch(ext string, list []string) bool {

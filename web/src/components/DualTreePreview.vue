@@ -1,9 +1,11 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import PluginIcon from './PluginIcon.vue'
+import { buildCategoryOptions, applyCategoryToItem } from '../utils/categoryTarget'
 
 const props = defineProps({
   items: { type: Array, required: true },
+  categories: { type: Array, default: () => [] },
   bundleLabels: { type: Object, required: true },
   extractingPickcode: { type: String, default: '' },
   failedIds: { type: Array, default: () => [] },
@@ -33,6 +35,22 @@ const showNewFolderBox = ref(false)
 const undoStack = ref([])
 const confirmResetOpen = ref(false)
 const showBatchBar = ref(false)
+const categoryModalItems = ref([])
+const categoryOptions = computed(() => buildCategoryOptions(props.categories))
+
+function openCategoryModal(list) {
+  if (!list || !list.length) return
+  categoryModalItems.value = list
+}
+
+function applyQuickCategory(catOpt, subFolder = '') {
+  if (!categoryModalItems.value.length || !catOpt) return
+  pushUndoSnapshot()
+  for (const it of categoryModalItems.value) {
+    applyCategoryToItem(it, catOpt, subFolder)
+  }
+  categoryModalItems.value = []
+}
 const batchDirInput = ref('')
 const batchYMInput = ref('')
 
@@ -1024,6 +1042,15 @@ function confirmReset() {
               >
                 <button
                   type="button"
+                  title="指定分类"
+                  aria-label="指定分类"
+                  class="w-7 h-7 rounded-md hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center"
+                  @click="openCategoryModal([e.item])"
+                >
+                  <PluginIcon icon="folder" class="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
                   title="重命名"
                   aria-label="重命名文件"
                   class="w-7 h-7 rounded-md hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center"
@@ -1125,6 +1152,9 @@ function confirmReset() {
               :class="e.item.selected ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'"
             />
             <div class="absolute top-1.5 right-1.5 flex items-center gap-0.5 bg-surface/95 border border-subtle rounded-md p-0.5 transition-opacity opacity-100 md:opacity-0 md:group-hover:opacity-100">
+              <button type="button" title="指定分类" aria-label="指定分类" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-accent flex items-center justify-center" @click="openCategoryModal([e.item])">
+                <PluginIcon icon="folder" class="w-3.5 h-3.5" />
+              </button>
               <button type="button" title="重命名" aria-label="重命名文件" class="w-6 h-6 rounded hover:bg-subtle text-ink-secondary hover:text-ink flex items-center justify-center" @click="startRename(e.key, e.item.proposed_name)">
                 <PluginIcon icon="edit" class="w-3.5 h-3.5" />
               </button>
@@ -1198,6 +1228,57 @@ function confirmReset() {
       <button type="button" class="shrink-0 px-2.5 py-1 rounded-md bg-white/20 hover:bg-white/30 font-semibold" @click="clipboardKeys = []">
         取消
       </button>
+    </div>
+
+    <!-- Quick Category Picker Modal (Dual-Pane) -->
+    <div
+      v-if="categoryModalItems.length"
+      role="dialog"
+      aria-modal="true"
+      class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-0 sm:p-6"
+      @click.self="categoryModalItems = []"
+    >
+      <div class="loom-overlay w-full sm:max-w-md max-h-[80vh] bg-surface rounded-t-xl sm:rounded-xl border border-subtle overflow-hidden flex flex-col">
+        <div class="px-4 py-3 border-b border-subtle flex items-center justify-between">
+          <h3 class="text-sm font-semibold text-ink">指定分类种类（{{ categoryModalItems.length }} 项）</h3>
+          <button type="button" class="w-7 h-7 rounded-md border border-subtle text-ink-secondary flex items-center justify-center" @click="categoryModalItems = []">
+            <PluginIcon icon="x" class="w-4 h-4" />
+          </button>
+        </div>
+        <div class="p-4 space-y-2 overflow-y-auto loom-scroll text-xs">
+          <div class="text-ink-muted">点选分类立即重新归类（酒店偷拍按自身日期计算，不借外层年份）：</div>
+          <div
+            v-for="cat in categoryOptions"
+            :key="cat.id"
+            class="rounded-lg border border-subtle bg-subtle/30 p-2.5 space-y-1.5"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                class="flex-1 text-left font-semibold hover:text-accent transition-colors flex items-center gap-1.5 min-w-0"
+                :class="cat.mode === 'junk' ? 'text-red-600 dark:text-red-400' : 'text-ink'"
+                @click="applyQuickCategory(cat, '')"
+              >
+                <PluginIcon :icon="cat.mode === 'junk' ? 'trash' : 'folder'" class="w-3.5 h-3.5 shrink-0" />
+                <span class="truncate">{{ cat.name }}</span>
+              </button>
+              <span v-if="cat.mode === 'date_tree'" class="text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent shrink-0">按自身日期</span>
+              <span v-else-if="cat.mode === 'junk'" class="text-[10px] px-1.5 py-0.5 rounded bg-red-500/10 text-red-600 dark:text-red-400 shrink-0">移入回收站</span>
+            </div>
+            <div v-if="cat.subs.length" class="flex flex-wrap gap-1 pt-0.5">
+              <button
+                v-for="sub in cat.subs"
+                :key="sub"
+                type="button"
+                class="px-2 py-0.5 rounded-md border border-subtle bg-surface hover:border-accent/50 hover:text-accent text-[11px] text-ink-secondary transition-colors"
+                @click="applyQuickCategory(cat, sub)"
+              >
+                {{ sub }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Confirm Reset Modal -->

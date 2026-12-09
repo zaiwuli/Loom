@@ -60,6 +60,12 @@ func TestCleanNameWithOptionsDateAndPartNumbers(t *testing.T) {
 			isDir: false,
 			want:  "2026-11-27 短尾小喵.mp4",
 		},
+		{
+			name:  "preserve month-day prefix when year is absent and strip emoji variation selector",
+			input: "www.98T.la@11-22流出酒店偷拍❤️红内裤眼镜小伙.mp4",
+			isDir: false,
+			want:  "11-22 流出红内裤眼镜小伙.mp4",
+		},
 	}
 
 	for _, tc := range cases {
@@ -69,6 +75,14 @@ func TestCleanNameWithOptionsDateAndPartNumbers(t *testing.T) {
 				t.Fatalf("CleanNameWithOptions(%q) = %q, want %q", tc.input, got, tc.want)
 			}
 		})
+	}
+
+	// dateFmt="year" with month-day only must NOT drop 11-22 from stem since no year prefix is emitted.
+	yearOnlyOpts := cfg.CleanOptions
+	yearOnlyOpts.DatePrefixFormat = "year"
+	gotYearFmt := CleanNameWithOptions("www.98T.la@11-22流出酒店偷拍❤️测试.mp4", false, "", cfg.StripPrefixes, yearOnlyOpts)
+	if gotYearFmt != "11-22流出测试.mp4" {
+		t.Fatalf("year-only dateFmt dropped month-day: got %q, want %q", gotYearFmt, "11-22流出测试.mp4")
 	}
 }
 

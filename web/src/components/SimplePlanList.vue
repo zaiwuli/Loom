@@ -2,9 +2,11 @@
 import { ref, computed, watch, onUnmounted } from 'vue'
 import PluginIcon from './PluginIcon.vue'
 import { pushOverlay, popOverlay } from '../utils/overlayStack'
+import { buildCategoryOptions, applyCategoryToItem } from '../utils/categoryTarget'
 
 const props = defineProps({
   items: { type: Array, required: true },
+  categories: { type: Array, default: () => [] },
   extractingPickcode: { type: String, default: '' },
   failedIds: { type: Array, default: () => [] },
   outputLabel: { type: String, default: '' }
@@ -172,6 +174,8 @@ const existingFolders = computed(() => {
   return Array.from(set).sort((a, b) => a.localeCompare(b, 'zh-CN'))
 })
 
+const categoryOptions = computed(() => buildCategoryOptions(props.categories))
+
 const selectableFiltered = computed(() =>
   filteredEntries.value.filter((e) => (e.item.fid || e.item.deferred_fid) && !e.item.locked)
 )
@@ -296,6 +300,16 @@ function applyMoveFolder(dest) {
     if (it.action_type === 'trash') it.action_type = 'move'
     it.review_required = false
     it._manual = true
+  }
+  moveTargetItems.value = []
+  moveCustomDir.value = ''
+}
+
+function applyMoveCategory(catOpt, subFolder = '') {
+  if (!moveTargetItems.value.length || !catOpt) return
+  pushUndo()
+  for (const it of moveTargetItems.value) {
+    applyCategoryToItem(it, catOpt, subFolder)
   }
   moveTargetItems.value = []
   moveCustomDir.value = ''
@@ -591,6 +605,14 @@ defineExpose({
 
               <button
                 type="button"
+                title="指定分类 / 换文件夹"
+                class="hidden sm:inline-flex h-7 px-2 rounded-md border border-subtle bg-surface hover:border-accent/50 hover:text-accent text-ink-secondary text-[11px] font-medium items-center whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                @click="openMoveModal([e.item])"
+              >
+                改分类
+              </button>
+              <button
+                type="button"
                 title="更多操作"
                 aria-label="文件更多操作"
                 class="w-7 h-7 rounded-md hover:bg-subtle text-ink-muted hover:text-ink flex items-center justify-center"
@@ -615,7 +637,7 @@ defineExpose({
         class="h-7 px-2.5 rounded-md bg-accent text-accent-fg font-semibold"
         @click="openMoveModal(selectedInView)"
       >
-        换个文件夹
+        指定分类 / 文件夹
       </button>
       <button
         type="button"
@@ -662,7 +684,7 @@ defineExpose({
               修改整理后的文件名
             </button>
             <button type="button" class="w-full h-9 px-3 rounded-lg border border-subtle bg-surface hover:bg-subtle text-left font-medium text-ink" @click="openMoveModal([menuItem.item])">
-              换个目标文件夹（当前：{{ targetDirOf(menuItem.item) || '原文件夹内' }}）
+              指定分类 / 换目标文件夹（当前：{{ targetDirOf(menuItem.item) || '原文件夹内' }}）
             </button>
             <button
               v-if="(menuItem.item.extract_route === 'cloud_115' || menuItem.item.extract_route === 'local_7zz') && menuItem.item.pickcode"
@@ -704,16 +726,57 @@ defineExpose({
     >
       <div class="loom-overlay w-full sm:max-w-md max-h-[80vh] bg-surface rounded-t-xl sm:rounded-xl border border-subtle overflow-hidden flex flex-col">
         <div class="px-4 py-3 border-b border-subtle flex items-center justify-between">
-          <h3 class="text-sm font-semibold text-ink">换个目标文件夹（{{ moveTargetItems.length }} 项）</h3>
+          <h3 class="text-sm font-semibold text-ink">指定分类 / 目标文件夹（{{ moveTargetItems.length }} 项）</h3>
           <button type="button" class="w-7 h-7 rounded-md border border-subtle text-ink-secondary flex items-center justify-center" @click="moveTargetItems = []">
             <PluginIcon icon="x" class="w-4 h-4" />
           </button>
         </div>
-        <div class="p-4 space-y-3 overflow-y-auto loom-scroll text-xs">
+        <div class="p-4 space-y-3.5 overflow-y-auto loom-scroll text-xs">
+          <!-- Direct Category Picker -->
+          <div v-if="categoryOptions.length" class="space-y-2">
+            <div class="text-ink-muted font-medium">快速指定分类种类（酒店偷拍按自身日期归类，不借外层年份）：</div>
+            <div class="space-y-1.5 max-h-56 overflow-y-auto loom-scroll pr-0.5">
+              <div
+                v-for="cat in categoryOptions"
+                :key="cat.id"
+                class="rounded-lg border border-subtle bg-subtle/30 p-2 space-y-1.5"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    class="flex-1 text-left font-semibold hover:text-accent transition-colors flex items-center gap-1.5 min-w-0"
+                    :class="cat.mode === 'junk' ? 'text-red-600 dark:text-red-400' : 'text-ink'"
+                    @click="applyMoveCategory(cat, '')"
+                  >
+                    <PluginIcon :icon="cat.mode === 'junk' ? 'trash' : 'folder'" class="w-3.5 h-3.5 shrink-0" />
+                    <span class="truncate">{{ cat.name }}</span>
+                  </button>
+                  <span v-if="cat.mode === 'date_tree'" class="text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent shrink-0">
+                    按自身日期
+                  </span>
+                  <span v-else-if="cat.mode === 'junk'" class="text-[10px] px-1.5 py-0.5 rounded bg-red-500/10 text-red-600 dark:text-red-400 shrink-0">
+                    移入回收站
+                  </span>
+                </div>
+                <div v-if="cat.subs.length" class="flex flex-wrap gap-1 pt-0.5">
+                  <button
+                    v-for="sub in cat.subs"
+                    :key="sub"
+                    type="button"
+                    class="px-2 py-0.5 rounded-md border border-subtle bg-surface hover:border-accent/50 hover:text-accent text-[11px] text-ink-secondary transition-colors"
+                    @click="applyMoveCategory(cat, sub)"
+                  >
+                    {{ sub }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="flex gap-2">
             <input
               v-model="moveCustomDir"
-              placeholder="输入文件夹路径，如 电影/2026（留空放根目录）"
+              placeholder="或手动输入路径，如 酒店偷拍/2026年/2026-11（留空不移动）"
               class="flex-1 h-9 px-3 rounded-lg border border-subtle bg-subtle/50 focus:bg-surface focus:outline-none focus:border-accent"
               @keyup.enter="applyMoveFolder(moveCustomDir)"
             />
