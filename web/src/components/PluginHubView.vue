@@ -102,7 +102,7 @@ const pwdLineModel = computed({
 const activeSaving = computed(() => {
   const id = effectivePlugin.value?.id
   if (id === 'storage') return !!pathCenterRef.value?.saving
-  if (['bark_trigger', 'telegram', 'webhook', 'api'].includes(id)) return !!extraFormRef.value?.saving
+  if (['bark_trigger', 'sorter_link', 'telegram', 'webhook', 'api'].includes(id)) return !!extraFormRef.value?.saving
   return false
 })
 
@@ -131,7 +131,7 @@ async function handleSaveActive() {
   if (id === 'cloud115') emit('save-p115')
   else if (id === 'unpack' || id === 'passwords') emit('save-unpack')
   else if (id === 'storage') pathCenterRef.value?.save?.()
-  else if (['bark_trigger', 'telegram', 'webhook'].includes(id)) extraFormRef.value?.save?.()
+  else if (['bark_trigger', 'sorter_link', 'telegram', 'webhook'].includes(id)) extraFormRef.value?.save?.()
   else customPluginRef.value?.save?.()
 }
 
@@ -380,9 +380,9 @@ defineExpose({ refreshPathCenter })
       />
     </div>
 
-    <!-- 5. Extra Built-in Modules: bark_trigger / telegram / webhook / api -->
+    <!-- 5. Extra Built-in Modules: bark_trigger / sorter_link / telegram / webhook / api -->
     <PluginFormsExtra
-      v-else-if="['bark_trigger', 'telegram', 'webhook', 'api'].includes(effectivePlugin.id)"
+      v-else-if="['bark_trigger', 'sorter_link', 'telegram', 'webhook', 'api'].includes(effectivePlugin.id)"
       ref="extraFormRef"
       :plugin-id="effectivePlugin.id"
       @toast="(m) => emit('toast', m)"

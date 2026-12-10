@@ -276,6 +276,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/settings/tokens", s.handleListTokens)
 	s.mux.HandleFunc("POST /api/v1/settings/tokens", s.handleCreateToken)
 	s.mux.HandleFunc("DELETE /api/v1/settings/tokens/{id}", s.handleDeleteToken)
+	s.mux.HandleFunc("GET /api/v1/settings/sorter-link", s.handleGetSorterLink)
+	s.mux.HandleFunc("PUT /api/v1/settings/sorter-link", s.handlePutSorterLink)
+	s.mux.HandleFunc("POST /api/v1/settings/sorter-link/pair", s.handlePairWithSorter)
+	s.mux.HandleFunc("POST /api/v1/link/handshake", s.handleLinkHandshake)
+	s.mux.HandleFunc("GET /api/v1/link/tasks", s.handleLinkTasks)
+	s.mux.HandleFunc("POST /api/v1/link/task-sorted", s.handleLinkTaskSorted)
 	s.pluginMgr.RegisterAllRoutes(s.mux, s)
 
 	fileServer := http.FileServer(http.FS(s.distFS))
@@ -336,6 +342,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	decryptErr := s.cookieDecryptErr
 	s.mu.RUnlock()
 	risk := s.gov.Status(time.Now())
+	linkCfg, _ := s.loadSorterLinkConfig(r.Context())
+	sorterLinked := linkCfg.Enabled && strings.TrimSpace(linkCfg.SorterURL) != ""
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                   true,
 		"name":                 "Loom",
@@ -346,6 +354,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"cloud_root_cid":       rootCID,
 		"cookie_decrypt_error": decryptErr,
 		"p115_risk":            risk,
+		"sorter_linked":        sorterLinked,
+		"sorter_url":           linkCfg.SorterURL,
 	})
 }
 
@@ -380,6 +390,13 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 		statuses["bark_trigger"] = map[string]string{"state": "active", "label": fmt.Sprintf("已启用 · %ds窗口", barkCfg.WindowSec)}
 	} else {
 		statuses["bark_trigger"] = map[string]string{"state": "off", "label": "未启用"}
+	}
+
+	sorterCfg, _ := s.loadSorterLinkConfig(ctx)
+	if sorterCfg.Enabled && strings.TrimSpace(sorterCfg.SorterURL) != "" {
+		statuses["sorter_link"] = map[string]string{"state": "active", "label": "已双向配对"}
+	} else {
+		statuses["sorter_link"] = map[string]string{"state": "off", "label": "未配对"}
 	}
 
 	for k, v := range s.pluginMgr.Statuses(ctx, s) {

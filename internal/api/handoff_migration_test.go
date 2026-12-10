@@ -158,8 +158,8 @@ func TestRemovedRoutesReturn404AndPluginsCatalogHas8Entries(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal plugins: %v", err)
 	}
-	if len(resp.Plugins) != 8 {
-		t.Fatalf("expected exactly 8 retained plugins, got %d: %+v", len(resp.Plugins), resp.Plugins)
+	if len(resp.Plugins) != 9 {
+		t.Fatalf("expected exactly 9 plugins (including sorter_link), got %d: %+v", len(resp.Plugins), resp.Plugins)
 	}
 	for _, p := range resp.Plugins {
 		if p.Category == "archive" {

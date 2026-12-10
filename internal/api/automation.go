@@ -31,7 +31,7 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 		}()
 
 		// Enforce Bearer token auth on all /api/* routes (including /api/v1/handoff/*) when tokens exist.
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/health" && !strings.HasPrefix(r.URL.Path, "/api/v1/bark/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/health" && !strings.HasPrefix(r.URL.Path, "/api/v1/bark/") && !strings.HasPrefix(r.URL.Path, "/api/v1/link/") {
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 			tokens := s.loadAPITokensCached(r.Context())
 
@@ -141,6 +141,7 @@ func (s *Server) onPollerTaskEvent(ctx context.Context, t worker.TaskItem, statu
 		} else {
 			s.handleOfflineAutoExtract(ctx, t)
 		}
+		s.notifySorterTaskDone(ctx, t, detail)
 		s.notifyEvent(ctx, "done", "Loom 任务完成", fmt.Sprintf("%s\n%s", t.Title, detail))
 	} else if status == "failed" {
 		s.notifyEvent(ctx, "failed", "Loom 任务失败告警", fmt.Sprintf("%s\n%s", t.Title, detail))

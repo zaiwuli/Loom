@@ -33,7 +33,9 @@ const health = ref({
   p115_connected: false,
   cloud_root_cid: '',
   cookie_decrypt_error: false,
-  p115_risk: { circuit_open: false, hour_used: 0, hour_limit: 400, day_used: 0, day_limit: 2800 }
+  p115_risk: { circuit_open: false, hour_used: 0, hour_limit: 400, day_used: 0, day_limit: 2800 },
+  sorter_linked: false,
+  sorter_url: ''
 })
 const plugins = ref([])
 const pluginStatuses = ref({})
@@ -449,6 +451,9 @@ function connectSSE() {
       if (data.type === 'task_updated' || data.type === 'extract.task.updated' || data.type === 'handoff.ready') {
         scheduleRefreshTasks()
       }
+      if (data.type === 'config_updated' && data.topic === 'sorter_link') {
+        loadAll(false)
+      }
       if (data.message) {
         logs.value.unshift({
           id: `sse-${Date.now()}-${localLogSeq++}`,
@@ -650,6 +655,18 @@ onUnmounted(() => {
             <span>重新连接中</span>
           </span>
 
+          <a
+            v-if="health.sorter_linked && health.sorter_url"
+            :href="health.sorter_url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="h-8 px-2.5 sm:px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-ink-secondary hover:text-ink text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            title="打开已配对的 Loom Sorter 整理工具"
+          >
+            <PluginIcon icon="externalLink" class="w-3.5 h-3.5 text-accent" />
+            <span class="hidden sm:inline">整理工具</span>
+          </a>
+
           <button
             type="button"
             class="h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
@@ -701,6 +718,7 @@ onUnmounted(() => {
           :tasks="tasks"
           :initial-loading="initialLoading"
           :busy-task-ids="busyTaskIds"
+          :sorter-url="health.sorter_linked ? health.sorter_url : ''"
           @open-import="importDrawerOpen = true"
           @select-task="(t) => (detailTask = t)"
           @refresh="refreshTasks"

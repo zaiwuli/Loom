@@ -5,8 +5,14 @@ import PluginIcon from './PluginIcon.vue'
 const props = defineProps({
   tasks: { type: Array, required: true },
   initialLoading: { type: Boolean, default: false },
-  busyTaskIds: { type: Object, default: () => ({}) }
+  busyTaskIds: { type: Object, default: () => ({}) },
+  sorterUrl: { type: String, default: '' }
 })
+
+function sorterTaskHref(t) {
+  if (!props.sorterUrl || !t?.id) return ''
+  return `${props.sorterUrl.replace(/\/$/, '')}/?sort_task=${t.id}`
+}
 
 const emit = defineEmits([
   'open-import',
@@ -287,7 +293,7 @@ onUnmounted(() => {
       </div>
 
       <!-- Desktop Table Header -->
-      <div class="hidden md:grid md:grid-cols-[minmax(0,1fr)_136px_96px_116px_148px] md:items-center md:gap-4 px-4 h-9 border-b border-subtle bg-subtle/50 text-xs font-medium text-ink-muted">
+      <div class="hidden md:grid md:grid-cols-[minmax(0,1fr)_136px_112px_116px_172px] md:items-center md:gap-4 px-4 h-9 border-b border-subtle bg-subtle/50 text-xs font-medium text-ink-muted">
         <span>任务名称与详情</span>
         <span>类型 / 阶段</span>
         <span class="text-center">状态</span>
@@ -336,7 +342,7 @@ onUnmounted(() => {
         <div
           v-for="t in pagedTasks"
           :key="t.id"
-          class="px-4 py-3 flex flex-col gap-2.5 md:grid md:grid-cols-[minmax(0,1fr)_136px_96px_116px_148px] md:items-center md:gap-4 hover:bg-subtle/40 transition-colors cursor-pointer"
+          class="px-4 py-3 flex flex-col gap-2.5 md:grid md:grid-cols-[minmax(0,1fr)_136px_112px_116px_172px] md:items-center md:gap-4 hover:bg-subtle/40 transition-colors cursor-pointer"
           @click="emit('select-task', t)"
         >
           <div class="flex items-start gap-3 min-w-0">
@@ -358,7 +364,7 @@ onUnmounted(() => {
           </div>
 
           <div class="flex items-center justify-between md:contents" @click.stop>
-            <div class="md:flex md:justify-center">
+            <div class="md:flex md:justify-center md:flex-wrap md:gap-1">
               <span
                 class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium whitespace-nowrap"
                 :class="{
@@ -381,6 +387,12 @@ onUnmounted(() => {
                 />
                 {{ STATUS_LABELS[t.status] || t.status }}
               </span>
+              <span
+                v-if="t.sorter_sorted"
+                class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-accent/10 text-accent whitespace-nowrap"
+              >
+                已整理
+              </span>
             </div>
 
             <span class="text-xs font-mono num-tabular text-ink-muted md:text-right whitespace-nowrap">
@@ -388,6 +400,17 @@ onUnmounted(() => {
             </span>
 
             <div class="flex items-center justify-end gap-1.5 shrink-0">
+              <a
+                v-if="sorterUrl && t.status === 'done' && t.target_cid && t.target_cid !== '0'"
+                :href="sorterTaskHref(t)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="h-7 px-2.5 rounded-md border border-accent/35 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                @click.stop
+              >
+                <span>{{ t.sorter_sorted ? '再整理' : '去整理' }}</span>
+                <PluginIcon icon="externalLink" class="w-3 h-3" />
+              </a>
               <button
                 type="button"
                 class="h-7 px-2.5 rounded-md border border-subtle bg-surface hover:border-strong text-xs font-medium text-ink-secondary hover:text-ink whitespace-nowrap transition-colors"

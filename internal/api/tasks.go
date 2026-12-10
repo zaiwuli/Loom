@@ -23,7 +23,22 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	sortedMap := s.loadSorterSortedMap(r.Context())
+	type taskWithSort struct {
+		storage.Task
+		SorterSorted   bool   `json:"sorter_sorted,omitempty"`
+		SorterSortedAt string `json:"sorter_sorted_at,omitempty"`
+	}
+	out := make([]taskWithSort, 0, len(items))
+	for _, it := range items {
+		row := taskWithSort{Task: it}
+		if meta, ok := sortedMap[strconv.FormatInt(it.ID, 10)]; ok {
+			row.SorterSorted = true
+			row.SorterSortedAt = meta.SortedAt
+		}
+		out = append(out, row)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
 func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {

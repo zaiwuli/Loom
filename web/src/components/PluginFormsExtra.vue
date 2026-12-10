@@ -45,6 +45,21 @@ const bark = ref({
 })
 const barkMeta = ref({ active_signals: 0, last_signal_at: 0, last_summary: '' })
 
+const sorterLink = ref({
+  enabled: false,
+  sorter_url: '',
+  self_url: '',
+  secret: '',
+  has_secret: false,
+  notify_on_extract_done: true,
+  notify_on_offline_done: false,
+  last_paired_at: '',
+  last_notify_at: ''
+})
+const pairing = ref(false)
+const pairMsg = ref('')
+const pairOk = ref(false)
+
 const tokens = ref([])
 const newTokenName = ref('')
 const createdPlainToken = ref('')
@@ -89,6 +104,10 @@ async function loadData(id) {
         last_signal_at: res.last_signal_at || 0,
         last_summary: res.last_summary || ''
       }
+    } else if (id === 'sorter_link') {
+      const res = await api('/api/v1/settings/sorter-link')
+      sorterLink.value = { ...sorterLink.value, ...res, secret: '' }
+      pairMsg.value = ''
     } else if (id === 'api') {
       const res = await api('/api/v1/settings/tokens')
       tokens.value = res.items || []
@@ -244,10 +263,77 @@ async function copyVal(text, okMsg) {
   }
 }
 
+async function saveSorterLink() {
+  saving.value = true
+  try {
+    const res = await api('/api/v1/settings/sorter-link', {
+      method: 'PUT',
+      body: {
+        enabled: sorterLink.value.enabled,
+        sorter_url: sorterLink.value.sorter_url.trim(),
+        self_url: sorterLink.value.self_url.trim(),
+        secret: sorterLink.value.secret.trim(),
+        notify_on_extract_done: sorterLink.value.notify_on_extract_done,
+        notify_on_offline_done: sorterLink.value.notify_on_offline_done
+      }
+    })
+    sorterLink.value = { ...sorterLink.value, ...res, secret: '' }
+    emit('toast', '整理工具联动配置已保存')
+    emit('reload-all')
+  } catch (e) {
+    emit('toast', e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function pairWithSorter() {
+  if (!sorterLink.value.sorter_url.trim()) {
+    emit('toast', '请先填写整理工具的访问地址')
+    return
+  }
+  pairing.value = true
+  pairMsg.value = ''
+  pairOk.value = false
+  try {
+    const selfOrigin = sorterLink.value.self_url.trim() || (typeof window !== 'undefined' ? window.location.origin : '')
+    const res = await api('/api/v1/settings/sorter-link/pair', {
+      method: 'POST',
+      body: {
+        sorter_url: sorterLink.value.sorter_url.trim(),
+        self_url: selfOrigin,
+        secret: sorterLink.value.secret.trim(),
+        notify_on_extract_done: sorterLink.value.notify_on_extract_done,
+        notify_on_offline_done: sorterLink.value.notify_on_offline_done
+      }
+    })
+    if (res.ok) {
+      pairOk.value = true
+      const modeMap = { queue_only: '仅入队待确认', auto_preview: '自动生成预案', auto_safe: '安全项自动执行' }
+      const modeText = modeMap[res.on_notify_mode] || '仅入队待确认'
+      pairMsg.value = `配对成功！对方策略：${modeText}${res.cd2_connected ? ' · CD2 已在线' : ''}`
+      emit('toast', '已与整理工具完成双向配对')
+      await loadData('sorter_link')
+      emit('reload-all')
+    } else {
+      pairOk.value = false
+      pairMsg.value = res.error || '配对失败，请检查地址和网络连通性'
+      emit('toast', pairMsg.value)
+    }
+  } catch (e) {
+    pairOk.value = false
+    pairMsg.value = e.message || '配对请求失败'
+    emit('toast', pairMsg.value)
+  } finally {
+    pairing.value = false
+  }
+}
+
 function save() {
   if (props.pluginId === 'telegram') return saveTelegram(false)
   if (props.pluginId === 'webhook') return saveWebhook()
   if (props.pluginId === 'bark_trigger') return saveBarkTrigger()
+  if (props.pluginId === 'sorter_link') return saveSorterLink()
 }
 
 defineExpose({ save, saving })
@@ -395,6 +481,92 @@ defineExpose({ save, saving })
     <div class="flex items-center justify-between gap-2 flex-wrap pt-1">
       <button type="button" :disabled="testing" class="h-9 px-4 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold disabled:opacity-50" @click="testBarkTrigger">{{ testing ? '发送中...' : '模拟收到一条 Bark 信号' }}</button>
       <span v-if="barkMeta.last_summary" class="text-xs text-ink-muted">{{ barkMeta.last_summary }}</span>
+    </div>
+  </div>
+
+  <!-- 3.5. Loom Sorter Bidirectional Link -->
+  <div v-else-if="pluginId === 'sorter_link'" class="loom-card rounded-2xl p-5 space-y-4">
+    <div class="flex items-center justify-between gap-3 flex-wrap">
+      <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
+        <ToggleSwitch v-model="sorterLink.enabled" />
+        <span>启用与整理工具（Loom Sorter）的双向联动</span>
+      </label>
+      <a
+        v-if="sorterLink.enabled && sorterLink.sorter_url"
+        :href="sorterLink.sorter_url"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="h-8 px-3 rounded-lg border border-accent/30 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-semibold inline-flex items-center gap-1 transition"
+      >
+        <span>打开整理工具 ↗</span>
+      </a>
+    </div>
+
+    <p class="text-xs text-ink-muted leading-relaxed">
+      只需在一边填写对方地址并点击「一键配对连接」，两边就会自动记住彼此。以后你在 Loom 解压完压缩包，整理工具会立刻收到新任务提醒（默认仅加入待整理列表，不会自动乱扫网盘，最防风控）。
+    </p>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div>
+        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">整理工具地址（Loom Sorter）</label>
+        <input
+          v-model="sorterLink.sorter_url"
+          placeholder="例如 http://192.168.1.10:5657"
+          class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"
+        />
+      </div>
+      <div>
+        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">配对码（可选，两边一致即可）</label>
+        <input
+          v-model="sorterLink.secret"
+          type="password"
+          :placeholder="sorterLink.has_secret ? '已加密保存（留空保持不变）' : '局域网内可留空，公网建议设置'"
+          class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"
+        />
+      </div>
+    </div>
+
+    <div>
+      <label class="block text-sm font-semibold text-ink-secondary mb-1.5">本机 Loom 访问地址（可选，留空自动识别）</label>
+      <input
+        v-model="sorterLink.self_url"
+        placeholder="容器跨主机或反代时可填，如 http://192.168.1.10:5656"
+        class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"
+      />
+    </div>
+
+    <div class="rounded-xl bg-subtle/50 border border-subtle p-3.5 space-y-2.5">
+      <div class="text-xs font-semibold text-ink-secondary">何时实时通知整理工具</div>
+      <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
+        <input type="checkbox" v-model="sorterLink.notify_on_extract_done" class="w-4 h-4 accent-[rgb(var(--accent))]" />
+        <span>115 云端解压完成后立刻通知整理工具（推荐）</span>
+      </label>
+      <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
+        <input type="checkbox" v-model="sorterLink.notify_on_offline_done" class="w-4 h-4 accent-[rgb(var(--accent))]" />
+        <span>115 离线下载完成后也通知整理工具（纯视频不需解压时可选）</span>
+      </label>
+    </div>
+
+    <div class="flex items-center gap-3 flex-wrap pt-1">
+      <button
+        type="button"
+        :disabled="pairing || !sorterLink.sorter_url.trim()"
+        class="h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-semibold disabled:opacity-45 transition"
+        @click="pairWithSorter"
+      >
+        {{ pairing ? '正在握手配对...' : '一键配对连接' }}
+      </button>
+      <span v-if="sorterLink.last_paired_at" class="text-xs text-ink-muted">
+        上次配对：{{ sorterLink.last_paired_at.replace('T', ' ').slice(0, 19) }}
+      </span>
+    </div>
+
+    <div
+      v-if="pairMsg"
+      class="rounded-xl px-3.5 py-2.5 text-xs border"
+      :class="pairOk ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'"
+    >
+      {{ pairMsg }}
     </div>
   </div>
 
