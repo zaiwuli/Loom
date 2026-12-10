@@ -186,7 +186,10 @@ func (s *Store) ClearTasks(ctx context.Context, scope string) (int64, error) {
 func (s *Store) ListRetryableTasks(ctx context.Context) ([]Task, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, kind, source_uri, identity, title, status, stage, detail, target_cid, created_at, updated_at
-		 FROM tasks WHERE status IN ('failed', 'paused') AND kind IN ('magnet', 'ed2k', 'http', 'https', 'ftp') ORDER BY id ASC LIMIT 100`,
+		 FROM tasks
+		 WHERE status IN ('failed', 'paused')
+		   AND (kind IN ('magnet', 'ed2k', 'http', 'https', 'ftp') OR (kind = 'extract' AND stage IN ('cloud_extract_queue', 'extract_poll')))
+		 ORDER BY id ASC LIMIT 100`,
 	)
 	if err != nil {
 		return nil, err
@@ -215,4 +218,110 @@ func (s *Store) CountActiveExtractTasks(ctx context.Context) (active int, queued
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE kind = 'extract' AND status = 'running'`).Scan(&active)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE kind = 'extract' AND status = 'queued'`).Scan(&queued)
 	return active, queued
+}
+
+// FindActiveCloudExtractByPickcode checks whether a cloud extract task for the given pickcode
+// is already queued or running (used for deduplication across Bark/manual/offline triggers).
+func (s *Store) FindActiveCloudExtractByPickcode(ctx context.Context, pickcode string) (*Task, error) {
+	pickcode = strings.TrimSpace(pickcode)
+	if pickcode == "" {
+		return nil, nil
+	}
+	var t Task
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, kind, source_uri, identity, title, status, stage, detail, target_cid, created_at, updated_at
+		 FROM tasks
+		 WHERE kind = 'extract'
+		   AND status IN ('queued', 'running')
+		   AND stage IN ('cloud_extract_queue', 'extract_poll')
+		   AND (source_uri = ? OR source_uri LIKE ?)
+		 ORDER BY id DESC LIMIT 1`,
+		pickcode, pickcode+"|%",
+	).Scan(&t.ID, &t.Kind, &t.SourceURI, &t.Identity, &t.Title, &t.Status, &t.Stage, &t.Detail, &t.TargetCID, &t.CreatedAt, &t.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// HasRunningCloudExtractTask reports whether a 115 cloud extraction is currently active in extract_poll.
+func (s *Store) HasRunningCloudExtractTask(ctx context.Context) (bool, error) {
+	var one int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT 1 FROM tasks WHERE kind = 'extract' AND status = 'running' AND stage = 'extract_poll' LIMIT 1`,
+	).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// NextQueuedCloudExtractTask returns the oldest queued 115 cloud extract task in FIFO order.
+func (s *Store) NextQueuedCloudExtractTask(ctx context.Context) (*Task, error) {
+	var t Task
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, kind, source_uri, identity, title, status, stage, detail, target_cid, created_at, updated_at
+		 FROM tasks
+		 WHERE kind = 'extract' AND status = 'queued' AND stage = 'cloud_extract_queue'
+		 ORDER BY id ASC LIMIT 1`,
+	).Scan(&t.ID, &t.Kind, &t.SourceURI, &t.Identity, &t.Title, &t.Status, &t.Stage, &t.Detail, &t.TargetCID, &t.CreatedAt, &t.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// ActivateCloudExtractTask atomically transitions a claimed cloud_extract_queue task into extract_poll
+// with its 115 extract_id, resolved source metadata, and resolved target CID.
+func (s *Store) ActivateCloudExtractTask(ctx context.Context, id int64, identity, sourceURI, targetCID, detail string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE tasks
+		 SET identity = ?, source_uri = ?, target_cid = ?, status = 'running', stage = 'extract_poll', detail = ?, updated_at = ?
+		 WHERE id = ? AND status = 'running' AND stage = 'cloud_extract_queue'`,
+		identity, sourceURI, targetCID, detail, time.Now().Unix(), id,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// RequeueCloudExtractTask atomically resets a failed/paused cloud extract task back to the FIFO queue.
+func (s *Store) RequeueCloudExtractTask(ctx context.Context, id int64, detail string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE tasks
+		 SET status = 'queued', stage = 'cloud_extract_queue', identity = '', detail = ?, updated_at = ?
+		 WHERE id = ? AND kind = 'extract' AND status IN ('failed', 'paused') AND stage IN ('cloud_extract_queue', 'extract_poll')`,
+		detail, time.Now().Unix(), id,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// RequeueOrphanedCloudExtractSubmissions restores cloud_extract_queue tasks that were mid-submission
+// when the server stopped back to queued so they are retried in FIFO order after restart.
+func (s *Store) RequeueOrphanedCloudExtractSubmissions(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE tasks
+		 SET status = 'queued', detail = '服务重启后已重新排队，等待 115 云端依次解压', updated_at = ?
+		 WHERE status = 'running' AND stage = 'cloud_extract_queue'`,
+		time.Now().Unix(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

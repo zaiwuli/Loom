@@ -85,68 +85,72 @@ func (s *Server) handleClearCache(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed})
 }
 
-// handleLocalExtract streams an archive from 115 via fixed 32KB buffer and runs single-threaded 7-Zip fallback, purging temp cache on exit.
-func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Pickcode  string `json:"pickcode"`
-		FID       string `json:"fid"`
-		SourceCID string `json:"source_cid"`
-		FileName  string `json:"file_name"`
-		Password  string `json:"password"`
+type localExtract115Params struct {
+	Pickcode         string
+	FID              string
+	SourceCID        string
+	FileName         string
+	ExplicitPassword string
+	Trigger          string
+	Reason           string
+}
+
+func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract115Params) (storage.Task, int, error) {
+	if s.localExtract115Enqueuer != nil {
+		return s.localExtract115Enqueuer(ctx, p)
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
-		return
-	}
-	req.Pickcode = strings.TrimSpace(req.Pickcode)
-	if req.Pickcode == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pickcode 不能为空"})
-		return
+	pickcode := strings.TrimSpace(p.Pickcode)
+	if pickcode == "" {
+		return storage.Task{}, http.StatusBadRequest, fmt.Errorf("pickcode 不能为空")
 	}
 	s.mu.RLock()
 	client := s.client
 	s.mu.RUnlock()
 	if client == nil {
-		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie"})
-		return
+		return storage.Task{}, http.StatusPreconditionFailed, fmt.Errorf("请先配置 115 Cookie")
 	}
 	bin := detectSevenZipBin()
 	if bin == "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "容器未检测到 7zz/7z 二进制，无法执行本地解压兜底"})
-		return
+		return storage.Task{}, http.StatusServiceUnavailable, fmt.Errorf("容器未检测到 7zz/7z 二进制，无法执行本地解压兜底")
 	}
 
-	name := strings.TrimSpace(req.FileName)
+	name := strings.TrimSpace(p.FileName)
 	if name == "" {
-		name = req.Pickcode + ".archive"
+		name = pickcode + ".archive"
 	}
 	select {
 	case s.localExtractSem <- struct{}{}:
 	default:
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "本地 7-Zip 解压队列已满，请等待当前任务完成后再试"})
-		return
+		return storage.Task{}, http.StatusTooManyRequests, fmt.Errorf("本地 7-Zip 解压队列已满，请等待当前任务完成后再试")
 	}
 
-	ident := "p115_local:" + req.Pickcode
-	if existing, err := s.store.FindActiveTaskByIdentity(r.Context(), ident); err == nil && existing != nil {
+	ident := "p115_local:" + pickcode
+	if existing, err := s.store.FindActiveTaskByIdentity(ctx, ident); err == nil && existing != nil {
 		<-s.localExtractSem
-		writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("该压缩包已在解压队列或已处理过（任务 #%d）", existing.ID)})
-		return
+		return *existing, http.StatusConflict, fmt.Errorf("该压缩包已在解压队列或已处理过（任务 #%d）", existing.ID)
 	}
 
-	t, createErr := s.store.CreateTask(r.Context(), storage.Task{
+	trigger := strings.TrimSpace(p.Trigger)
+	if trigger == "" {
+		trigger = "manual"
+	}
+	detail := "已加入本地 7z 单并发队列，等待执行..."
+	if r := strings.TrimSpace(p.Reason); r != "" {
+		detail = r + "，已加入本地 7z 下载解压队列，等待执行..."
+	}
+	sourceURI := buildCloudExtractSourceMeta(pickcode, p.FID, p.SourceCID, "", trigger)
+	t, createErr := s.store.CreateTask(ctx, storage.Task{
 		Kind:      "extract",
-		SourceURI: req.Pickcode,
+		SourceURI: sourceURI,
 		Identity:  ident,
 		Title:     "本地 7z 兜底：" + name,
 		Status:    "queued",
 		Stage:     "local_extract",
-		Detail:    "已加入本地 7z 单并发队列，等待执行...",
+		Detail:    detail,
 	})
 	if createErr != nil {
 		<-s.localExtractSem
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "创建本地解压任务失败：" + createErr.Error()})
-		return
+		return storage.Task{}, http.StatusInternalServerError, fmt.Errorf("创建本地解压任务失败：%w", createErr)
 	}
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交本地 7z 流式兜底解压：" + name})
 
@@ -157,7 +161,7 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 	bgCtx, cancel := context.WithTimeout(parentCtx, 20*time.Minute)
 	s.taskCancels.Store(t.ID, cancel)
 
-	go func(taskID int64, pickcode, fileName, explicitPwd, sevenBin string) {
+	go func(taskID int64, pickcode, fid, sourceCID, fileName, explicitPwd, triggerName, sevenBin string) {
 		defer func() {
 			s.taskCancels.Delete(taskID)
 			cancel()
@@ -301,18 +305,18 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if len(res.Files) > 0 {
-			if origFID := strings.TrimSpace(req.FID); origFID != "" && strings.TrimSpace(req.SourceCID) != "" {
+			if origFID := strings.TrimSpace(fid); origFID != "" && strings.TrimSpace(sourceCID) != "" {
 				s.handlePostExtractOriginal(bgCtx, worker.TaskItem{
 					ID:        taskID,
 					Kind:      "extract",
 					Title:     "本地 7z 兜底：" + fileName,
-					SourceURI: pickcode + "|" + origFID + "|" + strings.TrimSpace(req.SourceCID),
+					SourceURI: pickcode + "|" + origFID + "|" + strings.TrimSpace(sourceCID),
 				})
 			}
 		}
 		manifestID := ""
 		if len(res.Files) > 0 {
-			manifestID = s.emitLocalHandoffManifest(bgCtx, taskID, "manual", fileName, 1, written, string(extract.RouteLocal7zz), dateDir, res, unpackCfg.OriginalAction)
+			manifestID = s.emitLocalHandoffManifest(bgCtx, taskID, triggerName, fileName, 1, written, string(extract.RouteLocal7zz), dateDir, res, unpackCfg.OriginalAction)
 		}
 		handoffNote := ""
 		if manifestID != "" {
@@ -324,7 +328,35 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
 		s.notifyEvent(bgCtx, "done", "Loom 本地 7z 解压完成", msg)
-	}(t.ID, req.Pickcode, name, req.Password, bin)
+	}(t.ID, pickcode, strings.TrimSpace(p.FID), strings.TrimSpace(p.SourceCID), name, strings.TrimSpace(p.ExplicitPassword), trigger, bin)
 
+	return t, http.StatusAccepted, nil
+}
+
+// handleLocalExtract streams an archive from 115 via fixed 32KB buffer and runs single-threaded 7-Zip fallback, purging temp cache on exit.
+func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Pickcode  string `json:"pickcode"`
+		FID       string `json:"fid"`
+		SourceCID string `json:"source_cid"`
+		FileName  string `json:"file_name"`
+		Password  string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	t, code, err := s.enqueueLocalExtractFrom115(r.Context(), localExtract115Params{
+		Pickcode:         req.Pickcode,
+		FID:              req.FID,
+		SourceCID:        req.SourceCID,
+		FileName:         req.FileName,
+		ExplicitPassword: req.Password,
+		Trigger:          "manual",
+	})
+	if err != nil {
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "task_id": t.ID})
 }

@@ -51,8 +51,14 @@ type Server struct {
 	client           *p115.Client
 	p115             P115Config
 	cookieDecryptErr bool
-	cloudExtractMu   sync.Mutex
-	localExtractMu   sync.Mutex
+	cloudExtractMu           sync.Mutex
+	cloudExtractWake         chan struct{}
+	cloudExtractParams       sync.Map
+	cloudExtractBackoffMu    sync.Mutex
+	cloudExtractBackoffUntil time.Time
+	cloudExtractSubmitter    func(ctx context.Context, p cloudExtractParams) (cloudExtractSubmitResult, error)
+	localExtract115Enqueuer  func(ctx context.Context, p localExtract115Params) (storage.Task, int, error)
+	localExtractMu           sync.Mutex
 	localExtractSem  chan struct{}
 	taskCancels      sync.Map
 	monitorStoreMu   sync.Mutex
@@ -78,8 +84,9 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 		gov:             p115.NewGovernorWithLimits(cfg.P115HourlyLimit, cfg.P115DailyLimit),
 		bgCtx:           context.Background(),
 		distFS:          distFS,
-		startedAt:       time.Now(),
-		localExtractSem: make(chan struct{}, 20),
+		startedAt:        time.Now(),
+		cloudExtractWake: make(chan struct{}, 1),
+		localExtractSem:  make(chan struct{}, 20),
 		httpClient:      &http.Client{Timeout: 30 * time.Second},
 		pluginMgr:       plugins.NewDefaultManager(),
 		mux:             http.NewServeMux(),
@@ -132,6 +139,7 @@ type cachedCIDMeta struct {
 func (s *Server) StartBackground(ctx context.Context) {
 	s.bgCtx = ctx
 	_, _ = s.store.FailOrphanedLocalExtractTasks(ctx)
+	_, _ = s.store.RequeueOrphanedCloudExtractSubmissions(ctx)
 	poller := worker.NewPoller(pollerStoreAdapter{store: s.store}, s.bus, s.gateway, func() worker.OfflineClient {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
@@ -142,6 +150,7 @@ func (s *Server) StartBackground(ctx context.Context) {
 	}, 20*time.Second)
 	poller.SetOnTaskEvent(s.onPollerTaskEvent)
 	poller.Start(ctx)
+	s.startCloudExtractQueueWorker(ctx)
 	s.startLocalMonitor(ctx)
 	s.startTelegramBotPoller(ctx)
 	s.pluginMgr.StartBackground(ctx, s)

@@ -295,6 +295,11 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 			cancelFn()
 		}
 	}
+	s.cloudExtractParams.Delete(id)
+	if t.Kind == "extract" {
+		s.clearCloudExtractBackoff()
+		s.wakeCloudExtractQueue()
+	}
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: fmt.Sprintf("任务 #%d 已取消", id)})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -312,6 +317,68 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if t == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "task not found"})
+		return
+	}
+	if t.Kind == "extract" {
+		if t.Stage == "cloud_extract_queue" || t.Stage == "extract_poll" {
+			if s.cloudExtractSubmitter == nil {
+				s.mu.RLock()
+				client := s.client
+				s.mu.RUnlock()
+				if client == nil {
+					writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie 后再重试"})
+					return
+				}
+			}
+			ok, err := s.store.RequeueCloudExtractTask(r.Context(), id, "用户手动重试，已重新加入 115 云端解压队列")
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+			if !ok {
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "任务已在执行中或已结束，无需重复重试"})
+				return
+			}
+			s.clearCloudExtractBackoff()
+			s.wakeCloudExtractQueue()
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: fmt.Sprintf("云端解压任务 #%d 已重新加入队列", id)})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "queued": true})
+			return
+		}
+		if t.Stage == "local_extract" && strings.HasPrefix(t.Identity, "p115_local:") {
+			if t.Status != "failed" && t.Status != "paused" {
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "任务已在执行中或已结束，无需重复重试"})
+				return
+			}
+			parts := strings.Split(t.SourceURI, "|")
+			pickcode := strings.TrimPrefix(t.Identity, "p115_local:")
+			if len(parts) >= 1 && strings.TrimSpace(parts[0]) != "" {
+				pickcode = strings.TrimSpace(parts[0])
+			}
+			var fid, srcCID string
+			if len(parts) >= 2 {
+				fid = strings.TrimSpace(parts[1])
+			}
+			if len(parts) >= 3 {
+				srcCID = strings.TrimSpace(parts[2])
+			}
+			fileName := strings.TrimPrefix(strings.TrimSpace(t.Title), "本地 7z 兜底：")
+			newTask, code, lerr := s.enqueueLocalExtractFrom115(r.Context(), localExtract115Params{
+				Pickcode:  pickcode,
+				FID:       fid,
+				SourceCID: srcCID,
+				FileName:  fileName,
+				Trigger:   "manual_retry",
+				Reason:    "用户手动重试本地 7zz 解压",
+			})
+			if lerr != nil {
+				writeJSON(w, code, map[string]any{"error": lerr.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task_id": newTask.ID})
+			return
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "该解压任务暂不支持直接续跑，请在解压中心重新提交"})
 		return
 	}
 	if t.Kind != "magnet" && t.Kind != "ed2k" && t.Kind != "http" && t.Kind != "https" && t.Kind != "ftp" {
@@ -395,7 +462,7 @@ func (s *Server) retryFailedTasks(ctx context.Context) (retried int, failed int,
 	s.mu.RLock()
 	client := s.client
 	s.mu.RUnlock()
-	if client == nil {
+	if client == nil && s.cloudExtractSubmitter == nil {
 		return 0, 0, http.StatusPreconditionFailed, fmt.Errorf("请先配置 115 Cookie")
 	}
 	items, err := s.store.ListRetryableTasks(ctx)
@@ -405,7 +472,19 @@ func (s *Server) retryFailedTasks(ctx context.Context) (retried int, failed int,
 	if len(items) == 0 {
 		return 0, 0, http.StatusOK, nil
 	}
+	requeuedCloud := false
 	for _, t := range items {
+		if t.Kind == "extract" {
+			ok, rerr := s.store.RequeueCloudExtractTask(ctx, t.ID, "批量重试，已重新加入 115 云端解压队列")
+			if rerr == nil && ok {
+				retried++
+				requeuedCloud = true
+			}
+			continue
+		}
+		if client == nil {
+			continue
+		}
 		claimed, cerr := s.store.TransitionTaskStatus(ctx, t.ID, []string{"failed", "paused"}, "queued", "offline_submit", "正在批量重试提交 115 离线...")
 		if cerr != nil || !claimed {
 			continue
@@ -425,6 +504,10 @@ func (s *Server) retryFailedTasks(ctx context.Context) (retried int, failed int,
 		}
 		_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "running", "offline_poll", "已重新提交至 115 云端离线")
 		retried++
+	}
+	if requeuedCloud {
+		s.clearCloudExtractBackoff()
+		s.wakeCloudExtractQueue()
 	}
 	msg := fmt.Sprintf("批量重试完成：重新提交 %d 条，仍失败 %d 条", retried, failed)
 	s.store.AppendLog(ctx, "tasks", "info", msg)

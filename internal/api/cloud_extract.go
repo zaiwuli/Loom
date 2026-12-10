@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -28,13 +29,29 @@ type cloudExtractParams struct {
 	EmitLogAndEvent   bool
 }
 
+type cloudExtractSubmitResult struct {
+	ExtractID string
+	SourceURI string
+	TargetCID string
+	DateLabel string
+	DetailMsg string
+}
+
+type cloudExtractEnqueueResult struct {
+	TaskID  int64
+	Deduped bool
+}
+
 type cloudExtractError struct {
 	HTTPStatus    int
 	ExtractStatus string
 	Message       string
+	Retryable     bool
+	Cause         error
 }
 
 func (e *cloudExtractError) Error() string { return e.Message }
+func (e *cloudExtractError) Unwrap() error { return e.Cause }
 
 type cloudArchiveCandidate struct {
 	FID         string
@@ -154,17 +171,313 @@ func (s *Server) scanCloudArchivesShallow(ctx context.Context, targetCID string,
 	return out, topDirs, nil
 }
 
-func (s *Server) startCloudExtract(ctx context.Context, p cloudExtractParams) (string, error) {
+func buildCloudExtractSourceMeta(pickcode, fid, sourceCID, dateLabel, trigger string) string {
+	pickcode = strings.TrimSpace(pickcode)
+	fid = strings.TrimSpace(fid)
+	sourceCID = strings.TrimSpace(sourceCID)
+	dateLabel = strings.TrimSpace(dateLabel)
+	trigger = strings.TrimSpace(trigger)
+	if fid != "" || sourceCID != "" || dateLabel != "" || trigger != "" {
+		return fmt.Sprintf("%s|%s|%s|%s|%s", pickcode, fid, sourceCID, dateLabel, trigger)
+	}
+	return pickcode
+}
+
+func (s *Server) wakeCloudExtractQueue() {
+	if s.cloudExtractWake == nil {
+		return
+	}
+	select {
+	case s.cloudExtractWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) setCloudExtractBackoff(d time.Duration) {
+	s.cloudExtractBackoffMu.Lock()
+	s.cloudExtractBackoffUntil = time.Now().Add(d)
+	s.cloudExtractBackoffMu.Unlock()
+}
+
+func (s *Server) isCloudExtractBackedOff() bool {
+	s.cloudExtractBackoffMu.Lock()
+	until := s.cloudExtractBackoffUntil
+	s.cloudExtractBackoffMu.Unlock()
+	return !until.IsZero() && time.Now().Before(until)
+}
+
+func (s *Server) clearCloudExtractBackoff() {
+	s.cloudExtractBackoffMu.Lock()
+	s.cloudExtractBackoffUntil = time.Time{}
+	s.cloudExtractBackoffMu.Unlock()
+}
+
+// enqueueCloudExtract persists a 115 cloud extraction into the FIFO queue so multiple
+// archives are extracted strictly one-at-a-time without hitting 115 error 51012.
+func (s *Server) enqueueCloudExtract(ctx context.Context, p cloudExtractParams) (cloudExtractEnqueueResult, error) {
+	if s.cloudExtractSubmitter == nil {
+		s.mu.RLock()
+		client := s.client
+		s.mu.RUnlock()
+		if client == nil {
+			return cloudExtractEnqueueResult{}, &cloudExtractError{HTTPStatus: http.StatusPreconditionFailed, Message: "请先配置 115 Cookie"}
+		}
+	}
+	p.Pickcode = strings.TrimSpace(p.Pickcode)
+	if p.Pickcode == "" {
+		return cloudExtractEnqueueResult{}, &cloudExtractError{HTTPStatus: http.StatusBadRequest, Message: "缺少 pickcode"}
+	}
+	p.FID = strings.TrimSpace(p.FID)
+	p.SourceCID = strings.TrimSpace(p.SourceCID)
+	p.FileName = strings.TrimSpace(p.FileName)
+	p.Trigger = strings.TrimSpace(p.Trigger)
+	p.OutputCID = strings.TrimSpace(p.OutputCID)
+
+	s.cloudExtractMu.Lock()
+	existing, err := s.store.FindActiveCloudExtractByPickcode(ctx, p.Pickcode)
+	if err != nil {
+		s.cloudExtractMu.Unlock()
+		return cloudExtractEnqueueResult{}, &cloudExtractError{HTTPStatus: http.StatusInternalServerError, Message: "查询云解压队列失败：" + err.Error(), Cause: err}
+	}
+	if existing != nil {
+		s.cloudExtractMu.Unlock()
+		return cloudExtractEnqueueResult{TaskID: existing.ID, Deduped: true}, nil
+	}
+
+	taskTitle := p.FileName
+	if taskTitle == "" {
+		taskTitle = p.Pickcode
+	}
+	sourceMeta := buildCloudExtractSourceMeta(p.Pickcode, p.FID, p.SourceCID, "", p.Trigger)
+	created, err := s.store.CreateTask(ctx, storage.Task{
+		Kind:      "extract",
+		SourceURI: sourceMeta,
+		Identity:  "",
+		Title:     fmt.Sprintf("云端解压：%s", taskTitle),
+		Status:    "queued",
+		Stage:     "cloud_extract_queue",
+		Detail:    "已加入 115 云端解压队列，等待依次执行",
+		TargetCID: p.OutputCID,
+	})
+	if err != nil {
+		s.cloudExtractMu.Unlock()
+		return cloudExtractEnqueueResult{}, &cloudExtractError{HTTPStatus: http.StatusInternalServerError, Message: "创建云解压排队任务失败：" + err.Error(), Cause: err}
+	}
+	s.cloudExtractParams.Store(created.ID, p)
+	s.cloudExtractMu.Unlock()
+
+	if p.EmitLogAndEvent {
+		s.store.AppendLog(ctx, "extract", "info", fmt.Sprintf("已加入 115 云端解压队列：%s（任务 #%d）", taskTitle, created.ID))
+		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: fmt.Sprintf("已加入 115 云端解压队列：%s", taskTitle)})
+	}
+	s.wakeCloudExtractQueue()
+	return cloudExtractEnqueueResult{TaskID: created.ID, Deduped: false}, nil
+}
+
+func (s *Server) startCloudExtractQueueWorker(ctx context.Context) {
+	go func() {
+		s.processCloudExtractQueueOnce(ctx)
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.cloudExtractWake:
+				s.processCloudExtractQueueOnce(ctx)
+			case <-ticker.C:
+				s.processCloudExtractQueueOnce(ctx)
+			}
+		}
+	}()
+}
+
+func (s *Server) resolveCloudExtractParams(t *storage.Task) cloudExtractParams {
+	if raw, ok := s.cloudExtractParams.Load(t.ID); ok {
+		if p, ok := raw.(cloudExtractParams); ok {
+			return p
+		}
+	}
+	parts := strings.Split(t.SourceURI, "|")
+	p := cloudExtractParams{
+		OutputCID:         strings.TrimSpace(t.TargetCID),
+		FileName:          strings.TrimPrefix(strings.TrimSpace(t.Title), "云端解压："),
+		TaskDetailDefault: "115 云端解压进行中，后台将自动同步完成状态",
+		TaskDetailDateFmt: "115 云端解压至 %s 日期目录，后台自动追踪进度",
+	}
+	if len(parts) >= 1 {
+		p.Pickcode = strings.TrimSpace(parts[0])
+	}
+	if len(parts) >= 2 {
+		p.FID = strings.TrimSpace(parts[1])
+	}
+	if len(parts) >= 3 {
+		p.SourceCID = strings.TrimSpace(parts[2])
+	}
+	if len(parts) >= 5 {
+		p.Trigger = strings.TrimSpace(parts[4])
+	}
+	switch p.Trigger {
+	case "bark":
+		p.FallbackToSource = true
+		p.TaskDetailDefault = "Bark 联动触发 115 云端解压，后台自动追踪进度"
+		p.TaskDetailDateFmt = "Bark 联动解压至 %s 日期目录，后台自动追踪进度"
+	case "offline_chain":
+		p.FallbackToSource = true
+		p.TaskDetailDefault = "离线完成后自动接力 115 云端解压，后台自动追踪进度"
+		p.TaskDetailDateFmt = "离线接力解压至 %s 日期目录，后台自动追踪进度"
+	default:
+		if p.Trigger == "" {
+			p.Trigger = "manual"
+		}
+	}
+	return p
+}
+
+func isRetryableCloudExtractError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ce *cloudExtractError
+	if errors.As(err, &ce) && ce.Retryable {
+		return true
+	}
+	var ae *p115.AdapterError
+	if errors.As(err, &ae) {
+		if strings.TrimSpace(ae.RemoteCode) == "51012" || ae.Code == "REMOTE_RATE_LIMIT" {
+			return true
+		}
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "51012") || strings.Contains(msg, "已有文件正在解压中")
+}
+
+func (s *Server) processCloudExtractQueueOnce(ctx context.Context) {
+	for i := 0; i < 20; i++ {
+		if ctx.Err() != nil {
+			return
+		}
+		if s.isCloudExtractBackedOff() {
+			return
+		}
+		if s.cloudExtractSubmitter == nil {
+			s.mu.RLock()
+			client := s.client
+			s.mu.RUnlock()
+			if client == nil {
+				return
+			}
+		}
+		busy, err := s.store.HasRunningCloudExtractTask(ctx)
+		if err != nil || busy {
+			return
+		}
+		task, err := s.store.NextQueuedCloudExtractTask(ctx)
+		if err != nil || task == nil {
+			return
+		}
+		claimed, err := s.store.TransitionTaskStatus(ctx, task.ID, []string{"queued"}, "running", "cloud_extract_queue", "正在向 115 提交云端解压...")
+		if err != nil || !claimed {
+			continue
+		}
+		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: fmt.Sprintf("开始提交云端解压：%s", task.Title)})
+
+		p := s.resolveCloudExtractParams(task)
+		subCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		s.taskCancels.Store(task.ID, cancel)
+
+		submitFn := s.submitCloudExtractTo115
+		if s.cloudExtractSubmitter != nil {
+			submitFn = s.cloudExtractSubmitter
+		}
+		res, subErr := submitFn(subCtx, p)
+		wasCanceled := subCtx.Err() != nil && ctx.Err() == nil
+		cancel()
+		s.taskCancels.Delete(task.ID)
+
+		if subErr == nil {
+			s.cloudExtractParams.Delete(task.ID)
+			s.clearCloudExtractBackoff()
+			ok, _ := s.store.ActivateCloudExtractTask(ctx, task.ID, res.ExtractID, res.SourceURI, res.TargetCID, res.DetailMsg)
+			if ok {
+				s.store.AppendLog(ctx, "extract", "info", fmt.Sprintf("已启动 115 云端解压：%s（extract_id=%s）", task.Title, res.ExtractID))
+				s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: fmt.Sprintf("已启动 115 云端解压：%s", task.Title)})
+			}
+			// Only one cloud extract can run on 115 at a time; wait for Poller completion to wake next.
+			return
+		}
+
+		// If the user canceled this task while submitting, move on to the next queued task.
+		if wasCanceled {
+			s.cloudExtractParams.Delete(task.ID)
+			continue
+		}
+
+		if isRetryableCloudExtractError(subErr) {
+			retryDetail := "115 云端正有其他解压任务进行中，等待空闲后自动重试"
+			if !strings.Contains(subErr.Error(), "51012") && !strings.Contains(subErr.Error(), "已有文件正在解压中") {
+				retryDetail = "115 接口暂时受限，排队等待自动重试：" + subErr.Error()
+			}
+			_, _ = s.store.TransitionTaskStatus(ctx, task.ID, []string{"running"}, "queued", "cloud_extract_queue", retryDetail)
+			s.setCloudExtractBackoff(20 * time.Second)
+			s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云端解压排队等待重试（%s）：%v", task.Title, subErr))
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: retryDetail})
+			return
+		}
+
+		s.cloudExtractParams.Delete(task.ID)
+		failDetail := subErr.Error()
+		shouldFallback := true
+		var ce *cloudExtractError
+		if errors.As(subErr, &ce) && ce.ExtractStatus == "password" {
+			unpackCfg := s.loadUnpackConfig(ctx)
+			shouldFallback = len(unpackCfg.Passwords) > extract.Cloud115MaxPasswordTries
+		}
+		if shouldFallback {
+			if localID, ok := s.tryFallbackCloudToLocalExtract(ctx, p, "云端解压失败自动兜底"); ok {
+				failDetail += fmt.Sprintf("（已自动转入本地 7zz 下载解压队列，任务 #%d）", localID)
+			}
+		}
+		if ok, _ := s.store.TransitionTaskStatus(ctx, task.ID, []string{"running"}, "failed", "cloud_extract_queue", failDetail); ok {
+			s.store.AppendLog(ctx, "extract", "error", fmt.Sprintf("云端解压提交失败（%s）：%s", task.Title, failDetail))
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: fmt.Sprintf("云端解压失败：%s", task.Title)})
+			s.notifyEvent(ctx, "failed", "Loom 任务失败告警", fmt.Sprintf("%s\n%s", task.Title, failDetail))
+		}
+		// Continue immediately to the next queued archive so a bad archive does not block the queue.
+	}
+}
+
+func (s *Server) tryFallbackCloudToLocalExtract(ctx context.Context, p cloudExtractParams, reason string) (int64, bool) {
+	if strings.TrimSpace(p.Pickcode) == "" {
+		return 0, false
+	}
+	localTask, code, err := s.enqueueLocalExtractFrom115(ctx, localExtract115Params{
+		Pickcode:         p.Pickcode,
+		FID:              p.FID,
+		SourceCID:        p.SourceCID,
+		FileName:         p.FileName,
+		ExplicitPassword: p.ExplicitPassword,
+		Trigger:          "cloud_fallback",
+		Reason:           reason,
+	})
+	if err != nil {
+		if code == http.StatusConflict && localTask.ID > 0 {
+			return localTask.ID, true
+		}
+		s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云解压失败后转本地 7zz 兜底未触发（%s）：%v", p.FileName, err))
+		return 0, false
+	}
+	s.store.AppendLog(ctx, "extract", "info", fmt.Sprintf("云解压失败，已自动转入本地 7zz 下载解压队列：%s（任务 #%d）", p.FileName, localTask.ID))
+	return localTask.ID, true
+}
+
+func (s *Server) submitCloudExtractTo115(ctx context.Context, p cloudExtractParams) (cloudExtractSubmitResult, error) {
 	s.mu.RLock()
 	client := s.client
 	s.mu.RUnlock()
 	if client == nil {
-		return "", &cloudExtractError{HTTPStatus: http.StatusPreconditionFailed, Message: "请先配置 115 Cookie"}
+		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusPreconditionFailed, Message: "请先配置 115 Cookie", Retryable: true}
 	}
-	if !s.cloudExtractMu.TryLock() {
-		return "", &cloudExtractError{HTTPStatus: http.StatusConflict, Message: "当前已有云端解压任务在排队执行，请等待完成后再提交"}
-	}
-	defer s.cloudExtractMu.Unlock()
 
 	unpackCfg := s.loadUnpackConfig(ctx)
 	attempts := []string{p.ExplicitPassword}
@@ -181,11 +494,11 @@ func (s *Server) startCloudExtract(ctx context.Context, p cloudExtractParams) (s
 	var err error
 	for _, pwd := range attempts {
 		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-			return "", &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error()}
+			return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error(), Retryable: true, Cause: err}
 		}
 		st, err = client.PrepareExtract(ctx, p.Pickcode, pwd)
 		if err != nil {
-			return "", &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "提交云解压预处理失败：" + err.Error()}
+			return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "提交云解压预处理失败：" + err.Error(), Retryable: isRetryableCloudExtractError(err), Cause: err}
 		}
 		if st == "password" {
 			continue
@@ -196,15 +509,15 @@ func (s *Server) startCloudExtract(ctx context.Context, p cloudExtractParams) (s
 			}
 			select {
 			case <-ctx.Done():
-				return "", &cloudExtractError{HTTPStatus: http.StatusRequestTimeout, Message: "请求已取消"}
+				return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusRequestTimeout, Message: "请求已取消", Cause: ctx.Err()}
 			case <-time.After(wait):
 			}
 			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-				return "", &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error()}
+				return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error(), Retryable: true, Cause: err}
 			}
 			st, err = client.InspectExtract(ctx, p.Pickcode)
 			if err != nil {
-				return "", &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "查询云解压预处理状态失败：" + err.Error()}
+				return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "查询云解压预处理状态失败：" + err.Error(), Retryable: isRetryableCloudExtractError(err), Cause: err}
 			}
 		}
 		if st == "success" || st == "failed" {
@@ -212,13 +525,13 @@ func (s *Server) startCloudExtract(ctx context.Context, p cloudExtractParams) (s
 		}
 	}
 	if st == "password" {
-		return "", &cloudExtractError{HTTPStatus: http.StatusUnprocessableEntity, ExtractStatus: st, Message: "压缩包需要密码或密码错误"}
+		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusUnprocessableEntity, ExtractStatus: st, Message: "压缩包需要密码或密码错误"}
 	}
 	if st == "failed" {
-		return "", &cloudExtractError{HTTPStatus: http.StatusUnprocessableEntity, ExtractStatus: st, Message: "115 云端解压预处理失败（格式不支持或包已损坏）"}
+		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusUnprocessableEntity, ExtractStatus: st, Message: "115 云端解压预处理失败（格式不支持或包已损坏）"}
 	}
 	if st != "success" {
-		return "", &cloudExtractError{HTTPStatus: http.StatusGatewayTimeout, ExtractStatus: st, Message: "115 云端准备解压超时，请稍后重试"}
+		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusGatewayTimeout, ExtractStatus: st, Message: "115 云端准备解压超时，请稍后重试", Retryable: true}
 	}
 
 	targetCID := strings.TrimSpace(p.OutputCID)
@@ -236,7 +549,7 @@ func (s *Server) startCloudExtract(ctx context.Context, p cloudExtractParams) (s
 	if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
 		today := time.Now().Format("2006-01-02")
 		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-			return "", &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error()}
+			return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error(), Retryable: true, Cause: err}
 		}
 		if dateCID, derr := client.EnsureFolder(ctx, targetCID, today); derr == nil && dateCID != "" {
 			targetCID = dateCID
@@ -245,43 +558,28 @@ func (s *Server) startCloudExtract(ctx context.Context, p cloudExtractParams) (s
 	}
 
 	if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-		return "", &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error()}
+		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error(), Retryable: true, Cause: err}
 	}
 	extractID, err := client.StartExtract(ctx, p.Pickcode, targetCID)
 	if err != nil {
-		return "", &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "启动云端解压失败：" + err.Error()}
+		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "启动云端解压失败：" + err.Error(), Retryable: isRetryableCloudExtractError(err), Cause: err}
 	}
 
 	detailMsg := p.TaskDetailDefault
 	if dateLabel != "" && p.TaskDetailDateFmt != "" {
 		detailMsg = fmt.Sprintf(p.TaskDetailDateFmt, dateLabel)
 	}
-	taskTitle := strings.TrimSpace(p.FileName)
-	if taskTitle == "" {
-		taskTitle = p.Pickcode
+	if detailMsg == "" {
+		detailMsg = "115 云端解压进行中，后台将自动同步完成状态"
 	}
-	sourceMeta := p.Pickcode
-	if strings.TrimSpace(p.FID) != "" && strings.TrimSpace(p.SourceCID) != "" {
-		sourceMeta = fmt.Sprintf("%s|%s|%s", p.Pickcode, strings.TrimSpace(p.FID), strings.TrimSpace(p.SourceCID))
-		if dateLabel != "" || strings.TrimSpace(p.Trigger) != "" {
-			sourceMeta = fmt.Sprintf("%s|%s|%s|%s|%s", p.Pickcode, strings.TrimSpace(p.FID), strings.TrimSpace(p.SourceCID), dateLabel, strings.TrimSpace(p.Trigger))
-		}
-	}
-	_, _ = s.store.CreateTask(ctx, storage.Task{
-		Kind:      "extract",
+	sourceMeta := buildCloudExtractSourceMeta(p.Pickcode, p.FID, p.SourceCID, dateLabel, p.Trigger)
+	return cloudExtractSubmitResult{
+		ExtractID: extractID,
 		SourceURI: sourceMeta,
-		Identity:  extractID,
-		Title:     fmt.Sprintf("云端解压：%s", taskTitle),
-		Status:    "running",
-		Stage:     "extract_poll",
-		Detail:    detailMsg,
 		TargetCID: targetCID,
-	})
-	if p.EmitLogAndEvent {
-		s.store.AppendLog(ctx, "extract", "info", fmt.Sprintf("已提交 115 云端解压任务（extract_id=%s）", extractID))
-		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交 115 云端解压任务，后台自动追踪进度"})
-	}
-	return extractID, nil
+		DateLabel: dateLabel,
+		DetailMsg: detailMsg,
+	}, nil
 }
 
 func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
@@ -302,7 +600,7 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 pickcode"})
 		return
 	}
-	extractID, err := s.startCloudExtract(r.Context(), cloudExtractParams{
+	res, err := s.enqueueCloudExtract(r.Context(), cloudExtractParams{
 		Pickcode:          req.Pickcode,
 		FID:               req.FID,
 		SourceCID:         req.SourceCID,
@@ -326,5 +624,10 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "extract_id": extractID})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"queued":  true,
+		"task_id": res.TaskID,
+		"deduped": res.Deduped,
+	})
 }

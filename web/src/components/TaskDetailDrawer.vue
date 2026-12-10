@@ -22,6 +22,7 @@ const STATUS_LABELS = {
 const STAGE_LABELS = {
   offline_submit: '离线提交',
   offline_poll: '离线下载中',
+  cloud_extract_queue: '115 云解压排队',
   extract_poll: '115 云解压中',
   local_extract: '本地 7zz 解压',
   done: '已完成'

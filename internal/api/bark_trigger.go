@@ -436,13 +436,8 @@ func (s *Server) fireBarkWindow(winID string) {
 	totalScanned := 0
 	submitted := 0
 	failedTargets := 0
-	const maxBarkWindowAutoExtract = 5
 	for _, t := range targets {
-		quota := 0
-		if cfg.AutoExtract && submitted < maxBarkWindowAutoExtract {
-			quota = maxBarkWindowAutoExtract - submitted
-		}
-		scanned, sub, err := s.scanBarkTarget(ctx, "0", t, quota)
+		scanned, sub, err := s.scanBarkTarget(ctx, "0", t, cfg.AutoExtract)
 		if err != nil {
 			failedTargets++
 			disp := "/"
@@ -459,7 +454,7 @@ func (s *Server) fireBarkWindow(winID string) {
 		submitted += sub
 	}
 
-	summary := fmt.Sprintf("Bark 窗口到期（合并 %d 条信号 / %d 组定向路径）：刷新 %d 项，自动提交云解压 %d 个压缩包", count, len(targets), totalScanned, submitted)
+	summary := fmt.Sprintf("Bark 窗口到期（合并 %d 条信号 / %d 组定向路径）：刷新 %d 项，自动加入云解压队列 %d 个压缩包", count, len(targets), totalScanned, submitted)
 	if failedTargets > 0 {
 		summary += fmt.Sprintf("（%d 组路径未找到）", failedTargets)
 	}
@@ -514,8 +509,7 @@ func matchUniqueDir(files []p115.CloudFile, name string) (p115.CloudFile, int) {
 
 // scanBarkTarget walks only the exact relative path under scanCID (Ark-aligned).
 // If the final segment is a primary archive file, it submits that file directly without extra directory sweeps.
-func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target barkTarget, maxAutoExtract int) (scanned int, submitted int, err error) {
-	autoExtract := maxAutoExtract > 0
+func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target barkTarget, autoExtract bool) (scanned int, submitted int, err error) {
 	s.mu.RLock()
 	client := s.client
 	s.mu.RUnlock()
@@ -575,12 +569,12 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 									Name:      f.Name,
 									Route:     extract.RouteCloud115,
 								}
-								if exErr := s.submitCloudExtractFromBark(ctx, cand); exErr != nil {
-									s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 自动提交云解压失败（%s）：%v", f.Name, exErr))
+								if enqueued, exErr := s.submitCloudExtractFromBark(ctx, cand); exErr != nil {
+									s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 自动加入云解压队列失败（%s）：%v", f.Name, exErr))
 									if p115.IsFatalRiskError(exErr) {
 										return 1, 0, exErr
 									}
-								} else {
+								} else if enqueued {
 									return 1, 1, nil
 								}
 							}
@@ -616,16 +610,26 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 	if autoExtract {
 		for _, c := range cands {
 			if c.Route == extract.RouteCloud115 && c.Pickcode != "" {
-				if submitted >= maxAutoExtract {
-					break
-				}
-				if exErr := s.submitCloudExtractFromBark(ctx, c); exErr != nil {
-					s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 自动提交云解压失败（%s）：%v", c.Name, exErr))
+				if enqueued, exErr := s.submitCloudExtractFromBark(ctx, c); exErr != nil {
+					s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 自动加入云解压队列失败（%s）：%v", c.Name, exErr))
 					if p115.IsFatalRiskError(exErr) {
 						return scannedCount, submitted, exErr
 					}
-				} else {
+				} else if enqueued {
 					submitted++
+				}
+			} else if c.Route == extract.RouteLocal7zz && c.Pickcode != "" {
+				if _, code, lerr := s.enqueueLocalExtractFrom115(ctx, localExtract115Params{
+					Pickcode:  c.Pickcode,
+					FID:       c.FID,
+					SourceCID: c.SourceCID,
+					FileName:  c.Name,
+					Trigger:   "bark",
+					Reason:    "Bark 联动自动路由至本地 7zz",
+				}); lerr == nil {
+					submitted++
+				} else if code != http.StatusConflict {
+					s.store.AppendLog(ctx, "bark", "warn", fmt.Sprintf("Bark 联动推送本地 7zz 失败（%s）：%v", c.Name, lerr))
 				}
 			} else {
 				reason := strings.TrimSpace(c.Reason)
@@ -639,8 +643,8 @@ func (s *Server) scanBarkTarget(ctx context.Context, scanCID string, target bark
 	return scannedCount, submitted, nil
 }
 
-func (s *Server) submitCloudExtractFromBark(ctx context.Context, c cloudArchiveCandidate) error {
-	_, err := s.startCloudExtract(ctx, cloudExtractParams{
+func (s *Server) submitCloudExtractFromBark(ctx context.Context, c cloudArchiveCandidate) (bool, error) {
+	res, err := s.enqueueCloudExtract(ctx, cloudExtractParams{
 		Pickcode:          c.Pickcode,
 		FID:               c.FID,
 		SourceCID:         c.SourceCID,
@@ -651,5 +655,8 @@ func (s *Server) submitCloudExtractFromBark(ctx context.Context, c cloudArchiveC
 		TaskDetailDateFmt: "Bark 联动解压至 %s 日期目录，后台自动追踪进度",
 		EmitLogAndEvent:   false,
 	})
-	return err
+	if err != nil {
+		return false, err
+	}
+	return !res.Deduped, nil
 }

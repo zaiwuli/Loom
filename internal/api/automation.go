@@ -138,12 +138,36 @@ func (s *Server) onPollerTaskEvent(ctx context.Context, t worker.TaskItem, statu
 			}
 			unpackCfg := s.loadUnpackConfig(ctx)
 			s.emitCloudHandoffManifest(ctx, t.ID, trigger, t.Title, t.TargetCID, dateDir, unpackCfg.OriginalAction)
+			s.clearCloudExtractBackoff()
+			s.wakeCloudExtractQueue()
 		} else {
 			s.handleOfflineAutoExtract(ctx, t)
 		}
 		s.notifySorterTaskDone(ctx, t, detail)
 		s.notifyEvent(ctx, "done", "Loom 任务完成", fmt.Sprintf("%s\n%s", t.Title, detail))
 	} else if status == "failed" {
+		if t.Kind == "extract" {
+			parts := strings.Split(t.SourceURI, "|")
+			p := cloudExtractParams{
+				FileName: strings.TrimPrefix(strings.TrimSpace(t.Title), "云端解压："),
+			}
+			if len(parts) >= 1 {
+				p.Pickcode = strings.TrimSpace(parts[0])
+			}
+			if len(parts) >= 2 {
+				p.FID = strings.TrimSpace(parts[1])
+			}
+			if len(parts) >= 3 {
+				p.SourceCID = strings.TrimSpace(parts[2])
+			}
+			if localID, ok := s.tryFallbackCloudToLocalExtract(ctx, p, "115 云端解压失败自动兜底"); ok {
+				detail += fmt.Sprintf("（已自动转入本地 7zz 下载解压队列，任务 #%d）", localID)
+				_ = s.store.UpdateTaskStatus(ctx, t.ID, "failed", t.Stage, detail)
+				s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: fmt.Sprintf("云端解压失败，已自动转本地 7zz 兜底（任务 #%d）", localID)})
+			}
+			s.clearCloudExtractBackoff()
+			s.wakeCloudExtractQueue()
+		}
 		s.notifyEvent(ctx, "failed", "Loom 任务失败告警", fmt.Sprintf("%s\n%s", t.Title, detail))
 	}
 }
@@ -164,10 +188,28 @@ func (s *Server) handleOfflineAutoExtract(ctx context.Context, t worker.TaskItem
 	}
 	submitted := 0
 	for _, c := range cands {
-		if c.Route != extract.RouteCloud115 || c.Pickcode == "" {
+		if c.Pickcode == "" {
 			continue
 		}
-		_, err := s.startCloudExtract(ctx, cloudExtractParams{
+		if c.Route == extract.RouteLocal7zz {
+			if _, code, lerr := s.enqueueLocalExtractFrom115(ctx, localExtract115Params{
+				Pickcode:  c.Pickcode,
+				FID:       c.FID,
+				SourceCID: c.SourceCID,
+				FileName:  c.Name,
+				Trigger:   "offline_chain",
+				Reason:    "离线接力自动路由至本地 7zz",
+			}); lerr == nil {
+				submitted++
+			} else if code != http.StatusConflict {
+				s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("离线接力推送本地 7zz 失败（%s）：%v", c.Name, lerr))
+			}
+			continue
+		}
+		if c.Route != extract.RouteCloud115 {
+			continue
+		}
+		res, err := s.enqueueCloudExtract(ctx, cloudExtractParams{
 			Pickcode:          c.Pickcode,
 			FID:               c.FID,
 			SourceCID:         c.SourceCID,
@@ -179,9 +221,8 @@ func (s *Server) handleOfflineAutoExtract(ctx context.Context, t worker.TaskItem
 			EmitLogAndEvent:   false,
 		})
 		if err == nil {
-			submitted++
-			if submitted >= 5 {
-				break
+			if !res.Deduped {
+				submitted++
 			}
 		} else if p115.IsFatalRiskError(err) {
 			break
