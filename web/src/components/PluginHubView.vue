@@ -280,10 +280,10 @@ defineExpose({ refreshPathCenter })
           <div class="min-w-0 flex-1">
             <div class="text-[15px] font-semibold text-ink">默认解压输出目录</div>
           </div>
-          <div class="flex gap-2 w-full sm:w-auto shrink-0">
+          <div class="flex gap-2 w-full sm:w-72 shrink-0">
             <button
               type="button"
-              class="flex-1 sm:w-48 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition"
+              class="flex-1 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition"
               @click="emit('open-picker', (f) => { unpackForm.extract_output_cid = f.cid; unpackForm.extract_output_name = f.name })"
             >
               <span class="truncate" :class="unpackForm.extract_output_cid ? 'text-ink font-medium' : 'text-ink-muted'">
@@ -298,8 +298,14 @@ defineExpose({ refreshPathCenter })
           <div class="min-w-0 flex-1">
             <div class="text-[15px] font-semibold text-ink">解压成功后原包处置</div>
             <div class="text-xs text-ink-muted mt-0.5">云端与本地通用</div>
+            <div
+              v-if="unpackForm.original_action === 'archive' && !unpackForm.original_archive_cid"
+              class="text-xs text-amber-600 dark:text-amber-400 mt-1"
+            >
+              未配置「原包留存目录」，请先到「目录与路径中心」选择，否则原包不会移走
+            </div>
           </div>
-          <select :value="unpackForm.original_action" class="w-full sm:w-52 shrink-0 h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" @change="onOriginalActionChange">
+          <select :value="unpackForm.original_action" class="w-full sm:w-72 shrink-0 h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" @change="onOriginalActionChange">
             <option value="archive">移入原包留存（推荐）</option>
             <option value="keep">保留在原目录</option>
             <option value="delete">直接删除原包（高危）</option>

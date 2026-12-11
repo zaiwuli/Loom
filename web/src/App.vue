@@ -60,6 +60,7 @@ const unpackForm = ref({
   original_action: 'archive',
   extract_output_cid: '',
   extract_output_name: '',
+  original_archive_cid: '',
   has_passwords: false,
   password_count: 0
 })
@@ -219,6 +220,7 @@ async function loadAll(includeLogs = true) {
       original_action: u.original_action || 'archive',
       extract_output_cid: u.extract_output_cid || '',
       extract_output_name: u.extract_output_name || '',
+      original_archive_cid: u.original_archive_cid || '',
       has_passwords: !!u.has_passwords,
       password_count: u.password_count || 0
     }

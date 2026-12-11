@@ -322,6 +322,7 @@ func (s *Server) handlePostExtractOriginal(ctx context.Context, t worker.TaskIte
 	// Default: archive -> move into 原包留存/YYYY-MM-DD
 	archiveRoot := strings.TrimSpace(unpackCfg.OriginalArchiveCID)
 	if archiveRoot == "" {
+		s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("原包处置为「移入原包留存」，但未配置原包留存目录 CID，已跳过移动：%s", t.Title))
 		return
 	}
 	today := time.Now().Format("2006-01-02")
