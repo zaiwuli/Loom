@@ -343,11 +343,6 @@ func (s *Server) checkFreeSpaceWithReserve(ctx context.Context, dir string, extr
 	return nil
 }
 
-// checkStagingFreeSpace verifies that dir's filesystem has at least min_free_space_gb available.
-func (s *Server) checkStagingFreeSpace(ctx context.Context, dir string) error {
-	return s.checkFreeSpaceWithReserve(ctx, dir, 0, "暂存盘")
-}
-
 func round1(v float64) float64 {
 	return math.Round(v*10) / 10
 }
