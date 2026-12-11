@@ -676,10 +676,10 @@ onUnmounted(() => {
             target="_blank"
             rel="noopener noreferrer"
             class="h-8 px-2.5 sm:px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-ink-secondary hover:text-ink text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            title="打开已配对的 Loom Sorter 整理工具"
+            title="打开已联动的云锦整理"
           >
             <PluginIcon icon="externalLink" class="w-3.5 h-3.5 text-accent" />
-            <span class="hidden sm:inline">整理工具</span>
+            <span class="hidden sm:inline">云锦整理</span>
           </a>
 
           <button

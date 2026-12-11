@@ -59,6 +59,20 @@ const sorterLink = ref({
 const pairing = ref(false)
 const pairMsg = ref('')
 const pairOk = ref(false)
+const generatedSecret = ref('')
+
+function generatePairSecret() {
+  const bytes = new Uint8Array(16)
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  sorterLink.value.secret = hex
+  generatedSecret.value = hex
+  copyVal(hex, '已生成 128 位配对码并复制到剪贴板')
+}
 
 const tokens = ref([])
 const newTokenName = ref('')
@@ -484,12 +498,12 @@ defineExpose({ save, saving })
     </div>
   </div>
 
-  <!-- 3.5. Loom Sorter Bidirectional Link -->
+  <!-- 3.5. 云锦整理 Bidirectional Link -->
   <div v-else-if="pluginId === 'sorter_link'" class="loom-card rounded-2xl p-5 space-y-4">
     <div class="flex items-center justify-between gap-3 flex-wrap">
       <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
         <ToggleSwitch v-model="sorterLink.enabled" />
-        <span>启用与整理工具（Loom Sorter）的双向联动</span>
+        <span>启用与云锦整理的双向联动</span>
       </label>
       <a
         v-if="sorterLink.enabled && sorterLink.sorter_url"
@@ -498,17 +512,17 @@ defineExpose({ save, saving })
         rel="noopener noreferrer"
         class="h-8 px-3 rounded-lg border border-accent/30 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-semibold inline-flex items-center gap-1 transition"
       >
-        <span>打开整理工具 ↗</span>
+        <span>打开云锦整理 ↗</span>
       </a>
     </div>
 
     <p class="text-xs text-ink-muted leading-relaxed">
-      只需在一边填写对方地址并点击「一键配对连接」，两边就会自动记住彼此。以后你在 Loom 解压完压缩包，整理工具会立刻收到新任务提醒（默认仅加入待整理列表，不会自动乱扫网盘，最防风控）。
+      点击「生成配对码」并复制到云锦整理，填写对方地址后点击「一键配对连接」即可互通。以后你在云锦解压完压缩包，云锦整理会立刻收到新任务提醒（默认仅加入待整理，不自动乱扫网盘）。
     </p>
 
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
       <div>
-        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">整理工具地址（Loom Sorter）</label>
+        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">云锦整理地址</label>
         <input
           v-model="sorterLink.sorter_url"
           placeholder="例如 http://192.168.1.10:5657"
@@ -516,18 +530,29 @@ defineExpose({ save, saving })
         />
       </div>
       <div>
-        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">配对码（必填，两边保持一致）</label>
+        <div class="flex items-center justify-between mb-1.5">
+          <label class="block text-sm font-semibold text-ink-secondary">配对码（必填，两边保持一致）</label>
+          <button type="button" class="text-xs text-accent hover:underline font-semibold" @click="generatePairSecret">生成配对码</button>
+        </div>
         <input
           v-model="sorterLink.secret"
           type="password"
-          :placeholder="sorterLink.has_secret ? '已加密保存（留空保持不变）' : '请输入配对码（与整理工具保持一致）'"
+          :placeholder="sorterLink.has_secret ? '已加密保存（留空保持不变）' : '点击上方「生成配对码」或手动输入'"
           class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"
         />
       </div>
     </div>
 
+    <div v-if="generatedSecret" class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2 text-xs">
+      <div class="min-w-0">
+        <div class="font-semibold text-emerald-700 dark:text-emerald-300">已生成新配对码（请复制到云锦整理中粘贴）：</div>
+        <code class="font-mono break-all text-ink">{{ generatedSecret }}</code>
+      </div>
+      <button type="button" class="shrink-0 h-8 px-3 rounded-lg bg-emerald-600 text-white font-semibold" @click="copyVal(generatedSecret, '已复制配对码')">复制</button>
+    </div>
+
     <div>
-      <label class="block text-sm font-semibold text-ink-secondary mb-1.5">本机 Loom 访问地址（可选，留空自动识别）</label>
+      <label class="block text-sm font-semibold text-ink-secondary mb-1.5">本机云锦访问地址（可选，留空自动识别）</label>
       <input
         v-model="sorterLink.self_url"
         placeholder="容器跨主机或反代时可填，如 http://192.168.1.10:5656"
@@ -536,14 +561,14 @@ defineExpose({ save, saving })
     </div>
 
     <div class="rounded-xl bg-subtle/50 border border-subtle p-3.5 space-y-2.5">
-      <div class="text-xs font-semibold text-ink-secondary">何时实时通知整理工具</div>
+      <div class="text-xs font-semibold text-ink-secondary">何时实时通知云锦整理</div>
       <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
         <input type="checkbox" v-model="sorterLink.notify_on_extract_done" class="w-4 h-4 accent-[rgb(var(--accent))]" />
-        <span>115 云端解压完成后立刻通知整理工具（推荐）</span>
+        <span>115 云端解压完成后立刻通知云锦整理（推荐）</span>
       </label>
       <label class="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
         <input type="checkbox" v-model="sorterLink.notify_on_offline_done" class="w-4 h-4 accent-[rgb(var(--accent))]" />
-        <span>115 离线下载完成后也通知整理工具（纯视频不需解压时可选）</span>
+        <span>115 离线下载完成后也通知云锦整理（纯视频不需解压时可选）</span>
       </label>
     </div>
 
