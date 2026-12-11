@@ -117,6 +117,9 @@ for arg in "$@"; do
     -o*) out="${arg#-o}" ;;
   esac
 done
+if [ -z "$pwd" ]; then
+  IFS= read -r pwd || true
+fi
 if [ "$mode" = "l" ]; then
   printf "Path = secret.txt\nSize = 5\nEncrypted = +\n\n"
   exit 0
