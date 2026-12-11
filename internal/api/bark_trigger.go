@@ -282,11 +282,6 @@ func normalizeBarkPath(raw string) string {
 	return "/" + strings.Join(parts, "/")
 }
 
-func matchBarkPrefix(reportedPath, prefix string) (relPath string, matched bool) {
-	rel, ok, _ := matchBarkPath(reportedPath, "", prefix)
-	return rel, ok
-}
-
 // matchBarkPath strips an optional virtual mount prefix (e.g. "/115open" from OpenList/AList/CD2),
 // then enforces an optional listen-filter prefix before returning the relative 115 path.
 func matchBarkPath(reportedPath, stripPrefix, filterPrefix string) (relPath string, matched bool, stripped bool) {
@@ -340,7 +335,7 @@ func (s *Server) ingestBarkSignal(ctx context.Context, cfg BarkTriggerConfig, ti
 		fwdURL, t, b, g := cfg.ForwardURL, title, body, group
 		s.safeGo("bark_forward", func() {
 			payload, _ := json.Marshal(map[string]any{"title": t, "body": b, "group": g})
-			hc := &http.Client{Timeout: 10 * time.Second}
+			hc := newNoRedirectClient(10 * time.Second)
 			if resp, err := hc.Post(fwdURL, "application/json", bytes.NewReader(payload)); err == nil {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 				resp.Body.Close()

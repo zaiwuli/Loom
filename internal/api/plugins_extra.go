@@ -307,15 +307,12 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先填写并保存回调 URL"})
 		return
 	}
-	var body []byte
-	switch cfg.Preset {
-	case "wecom":
-		body, _ = json.Marshal(map[string]any{"msgtype": "text", "text": map[string]string{"content": "Loom 测试通知：Webhook 回调连接正常"}})
-	case "feishu":
-		body, _ = json.Marshal(map[string]any{"msg_type": "text", "content": map[string]string{"text": "Loom 测试通知：Webhook 回调连接正常"}})
-	default:
-		body, _ = json.Marshal(map[string]any{"title": "Loom 通知测试", "body": "Webhook 回调连接正常", "source": "Loom"})
-	}
+	body := buildWebhookPayload(cfg.Preset, notifyMessage{
+		Icon:    "🔔",
+		Title:   "Loom 通知测试",
+		Summary: "Webhook 回调连接正常",
+		Source:  "Loom",
+	})
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, cfg.URL, bytes.NewReader(body))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "构造 Webhook 请求失败：" + err.Error()})
@@ -325,9 +322,7 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 	if secret != "" {
 		req.Header.Set("X-Webhook-Secret", secret)
 	}
-	hc := &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
+	hc := newNoRedirectClient(12 * time.Second)
 	resp, err := hc.Do(req)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "请求 Webhook 失败：" + err.Error()})
@@ -414,11 +409,6 @@ func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// notifyEvent dispatches real-time Telegram & Webhook alerts when enabled by user config.
-func (s *Server) notifyEvent(ctx context.Context, category, title, text string) {
-	s.notifyEventFields(ctx, category, notifyMessage{Title: title, Summary: text})
 }
 
 // notifyEventFields is the structured dispatch path: Telegram receives the
@@ -509,46 +499,7 @@ func (s *Server) sendWebhookNotify(category string, msg notifyMessage) {
 		s.store.AppendLog(context.Background(), "notify", "warn", "Webhook URL 无效，跳过发送："+err.Error())
 		return
 	}
-	plain := plainNotifyText(msg)
-	plainLines := strings.Split(plain, "\n")
-	plainBody := ""
-	if len(plainLines) > 1 {
-		plainBody = strings.Join(plainLines[1:], "\n")
-	}
-	source := strings.TrimSpace(msg.Source)
-	if source == "" {
-		source = "Loom"
-	}
-	var body []byte
-	switch whCfg.Preset {
-	case "wecom":
-		body, _ = json.Marshal(map[string]any{"msgtype": "text", "text": map[string]string{"content": plain}})
-	case "feishu":
-		body, _ = json.Marshal(map[string]any{"msg_type": "text", "content": map[string]string{"text": plain}})
-	case "bark":
-		// Bark JSON push: title carries the status icon, body falls back to
-		// the full plain text so it is never empty. Bark's icon field expects
-		// an image URL, so emoji icons travel in the title instead.
-		barkTitle := strings.TrimSpace(msg.Title)
-		if icon := strings.TrimSpace(msg.Icon); icon != "" {
-			barkTitle = icon + " " + barkTitle
-		}
-		barkBody := plainBody
-		if strings.TrimSpace(barkBody) == "" {
-			barkBody = plain
-		}
-		payload := map[string]any{"title": barkTitle, "body": barkBody, "source": source}
-		if strings.TrimSpace(msg.Event) != "" {
-			payload["event"] = msg.Event
-		}
-		body, _ = json.Marshal(payload)
-	default:
-		payload := map[string]any{"title": msg.Title, "body": plainBody, "source": source}
-		if strings.TrimSpace(msg.Event) != "" {
-			payload["event"] = msg.Event
-		}
-		body, _ = json.Marshal(payload)
-	}
+	body := buildWebhookPayload(whCfg.Preset, msg)
 	req, err := http.NewRequestWithContext(whCtx, http.MethodPost, whCfg.URL, bytes.NewReader(body))
 	if err != nil {
 		s.store.AppendLog(context.Background(), "notify", "warn", "构造 Webhook 请求失败："+err.Error())
@@ -558,9 +509,7 @@ func (s *Server) sendWebhookNotify(category string, msg notifyMessage) {
 	if whSec != "" {
 		req.Header.Set("X-Webhook-Secret", whSec)
 	}
-	hc := &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
+	hc := newNoRedirectClient(12 * time.Second)
 	resp, err := hc.Do(req)
 	if err != nil {
 		s.store.AppendLog(context.Background(), "notify", "warn", "Webhook 通知发送失败："+scrubWebhookSecret(err.Error(), whSec))
@@ -638,12 +587,52 @@ func getSharedProxyTransport(proxyRaw string) *http.Transport {
 	return tr
 }
 
+func buildWebhookPayload(preset string, msg notifyMessage) []byte {
+	plain := plainNotifyText(msg)
+	plainLines := strings.Split(plain, "\n")
+	plainBody := ""
+	if len(plainLines) > 1 {
+		plainBody = strings.Join(plainLines[1:], "\n")
+	}
+	source := strings.TrimSpace(msg.Source)
+	if source == "" {
+		source = "Loom"
+	}
+	var body []byte
+	switch preset {
+	case "wecom":
+		body, _ = json.Marshal(map[string]any{"msgtype": "text", "text": map[string]string{"content": plain}})
+	case "feishu":
+		body, _ = json.Marshal(map[string]any{"msg_type": "text", "content": map[string]string{"text": plain}})
+	case "bark":
+		// Bark JSON push: title carries the status icon, body falls back to
+		// the full plain text so it is never empty. Bark's icon field expects
+		// an image URL, so emoji icons travel in the title instead.
+		barkTitle := strings.TrimSpace(msg.Title)
+		if icon := strings.TrimSpace(msg.Icon); icon != "" {
+			barkTitle = icon + " " + barkTitle
+		}
+		barkBody := plainBody
+		if strings.TrimSpace(barkBody) == "" {
+			barkBody = plain
+		}
+		payload := map[string]any{"title": barkTitle, "body": barkBody, "source": source}
+		if strings.TrimSpace(msg.Event) != "" {
+			payload["event"] = msg.Event
+		}
+		body, _ = json.Marshal(payload)
+	default:
+		payload := map[string]any{"title": msg.Title, "body": plainBody, "source": source}
+		if strings.TrimSpace(msg.Event) != "" {
+			payload["event"] = msg.Event
+		}
+		body, _ = json.Marshal(payload)
+	}
+	return body
+}
+
 func buildProxyHTTPClient(proxyRaw string, timeout time.Duration) *http.Client {
-	hc := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
-		// Never follow redirects on outbound notification/API calls: a
-		// redirect could leak Authorization/Cookie headers to another host.
-		return http.ErrUseLastResponse
-	}}
+	hc := newNoRedirectClient(timeout)
 	if tr := getSharedProxyTransport(proxyRaw); tr != nil {
 		hc.Transport = tr
 	}
