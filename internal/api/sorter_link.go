@@ -201,6 +201,9 @@ func (s *Server) handlePutSorterLink(w http.ResponseWriter, r *http.Request) {
 		normSorterURL = &v
 	} else if req.SorterURL != nil {
 		u, err := normalizeLinkHTTPURL(*req.SorterURL)
+		if err == nil && u != "" {
+			u, err = validateHTTPURLWithOptions(u, s.allowLoopbackLinks)
+		}
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -209,6 +212,9 @@ func (s *Server) handlePutSorterLink(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.SelfURL != nil && strings.TrimSpace(*req.SelfURL) != "" {
 		u, err := normalizeLinkHTTPURL(*req.SelfURL)
+		if err == nil && u != "" {
+			u, err = validateHTTPURLWithOptions(u, s.allowLoopbackLinks)
+		}
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -226,6 +232,9 @@ func (s *Server) handlePutSorterLink(w http.ResponseWriter, r *http.Request) {
 			cur.Enabled = *req.Enabled
 		}
 		if normSorterURL != nil {
+			if !sameURLHost(cur.SorterURL, *normSorterURL) && sealedSecret == nil {
+				cur.SecretSealed = ""
+			}
 			cur.SorterURL = *normSorterURL
 		}
 		if normSelfURL != nil {
@@ -319,7 +328,7 @@ func (s *Server) handlePairWithSorter(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": fmt.Sprintf("整理工具拒绝配对 (HTTP %d)", resp.StatusCode)})
 		return
 	}
@@ -633,6 +642,10 @@ func (s *Server) postSorterLinkNotify(payload []byte, secret, sorterURL, title s
 	s.safeGo("notify_sorter_task_done", func() {
 		reqCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
+		if _, err := validateHTTPURLWithOptions(sorterURL, s.allowLoopbackLinks); err != nil {
+			s.store.AppendLog(reqCtx, "system", "warn", fmt.Sprintf("已拒绝向不合法地址通知整理工具（%s）：%v", title, err))
+			return
+		}
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, sorterURL+"/api/v1/link/notify", bytes.NewReader(payload))
 		if err != nil {
 			return
@@ -649,7 +662,7 @@ func (s *Server) postSorterLinkNotify(payload []byte, secret, sorterURL, title s
 		}
 		defer resp.Body.Close()
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		if resp.StatusCode >= 400 {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			s.store.AppendLog(reqCtx, "system", "warn", fmt.Sprintf("整理工具返回异常 HTTP %d（%s）", resp.StatusCode, title))
 			return
 		}
