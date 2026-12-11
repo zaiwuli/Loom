@@ -1285,11 +1285,6 @@ func (c *Client) DownloadURL(ctx context.Context, pickcode string) (DownloadInfo
 	return DownloadInfo{}, &AdapterError{Code: "DOWNLOAD_CAPABILITY_UNAVAILABLE"}
 }
 
-func verifyBreadcrumb(raw any, cid string) bool {
-	parts := extractBreadcrumb(raw)
-	return len(parts) > 0 && parts[len(parts)-1] == cid
-}
-
 type PathSegment struct {
 	CID  string `json:"cid"`
 	Name string `json:"name"`
