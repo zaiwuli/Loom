@@ -149,7 +149,7 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	apiBase, baseErr := validateHTTPURL(req.APIBase)
+	apiBase, baseErr := validateHTTPURLWithOptions(req.APIBase, false)
 	if baseErr != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Telegram 反代地址无效：" + baseErr.Error()})
 		return
