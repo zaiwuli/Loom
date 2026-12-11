@@ -307,6 +307,10 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先填写并保存回调 URL"})
 		return
 	}
+	if _, err := validateHTTPURL(cfg.URL); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
 	body := buildWebhookPayload(cfg.Preset, notifyMessage{
 		Icon:    "🔔",
 		Title:   "Loom 通知测试",
@@ -315,7 +319,7 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 	})
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, cfg.URL, bytes.NewReader(body))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "构造 Webhook 请求失败：" + err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "构造 Webhook 请求失败：" + scrubWebhookSecret(err.Error(), secret)})
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -325,7 +329,7 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 	hc := newNoRedirectClient(12 * time.Second)
 	resp, err := hc.Do(req)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "请求 Webhook 失败：" + err.Error()})
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "请求 Webhook 失败：" + scrubWebhookSecret(err.Error(), secret)})
 		return
 	}
 	defer resp.Body.Close()

@@ -194,7 +194,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		// Start execution timeout only after acquiring the local extract lock so queued tasks never time out while waiting.
 		bgCtx, runCancel := context.WithTimeout(queueCtx, 20*time.Minute)
 		defer runCancel()
-		claimed, _ := s.store.TransitionTaskStatus(bgCtx, taskID, []string{"queued"}, "running", "local_extract", "正在从 115 流式拉取并执行单线程本地解压...")
+		claimed, _ := s.store.TransitionTaskStatus(context.Background(), taskID, []string{"queued"}, "running", "local_extract", "正在从 115 流式拉取并执行单线程本地解压...")
 		if !claimed {
 			return
 		}
@@ -202,13 +202,13 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		cacheRoot := s.effectiveWorkCacheDir(bgCtx)
 		baseOut := s.effectiveLocalExtractBaseDir(bgCtx)
 		if err := s.checkFreeSpaceWithReserve(bgCtx, cacheRoot, 0, "暂存盘"); err != nil {
-			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", err.Error())
 			s.store.AppendLog(bgCtx, "extract", "error", err.Error())
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: err.Error()})
 			return
 		}
 		if err := s.checkFreeSpaceWithReserve(bgCtx, baseOut, 0, "本地解压输出盘"); err != nil {
-			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", err.Error())
 			s.store.AppendLog(bgCtx, "extract", "error", err.Error())
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: err.Error()})
 			return
@@ -220,7 +220,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		defer os.RemoveAll(tmpDir)
 
 		if err := s.gateway.Acquire(bgCtx, p115.P1ActiveTask); err != nil {
-			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", "限流中止："+err.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", "限流中止："+err.Error())
 			return
 		}
 		dl, err := client.DownloadURL(bgCtx, pickcode)
@@ -229,14 +229,14 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 			if err != nil {
 				errStr += "：" + err.Error()
 			}
-			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", errStr)
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", errStr)
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: errStr})
 			return
 		}
 
 		dlReq, err := http.NewRequestWithContext(bgCtx, http.MethodGet, dl.URL, nil)
 		if err != nil {
-			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", err.Error())
 			return
 		}
 		for k, v := range dl.Headers {
@@ -247,13 +247,13 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 			if resp != nil {
 				resp.Body.Close()
 			}
-			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", "流式下载原包失败")
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", "流式下载原包失败")
 			return
 		}
 		if resp.ContentLength > 0 {
 			if spErr := s.checkFreeSpaceWithReserve(bgCtx, cacheRoot, uint64(resp.ContentLength), "暂存盘"); spErr != nil {
 				resp.Body.Close()
-				_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", spErr.Error())
+				_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", spErr.Error())
 				s.store.AppendLog(bgCtx, "extract", "error", spErr.Error())
 				return
 			}
@@ -262,7 +262,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		outFile, err := os.Create(localArchive)
 		if err != nil {
 			resp.Body.Close()
-			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", err.Error())
 			return
 		}
 		bufPtr := downloadBufPool.Get().(*[]byte)
@@ -271,12 +271,12 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		outFile.Close()
 		resp.Body.Close()
 		if copyErr != nil {
-			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", "写入临时缓存失败："+copyErr.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", "写入临时缓存失败："+copyErr.Error())
 			return
 		}
 		if written > extract.DefaultMaxBytes {
 			msg := fmt.Sprintf("压缩包体积超过本地解压上限（%d GiB），已中止下载", extract.DefaultMaxBytes/(1024*1024*1024))
-			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", msg)
 			s.store.AppendLog(bgCtx, "extract", "error", msg+"："+fileName)
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
 			s.notifyEventFields(bgCtx, "failed", notifyMessage{Icon: "❌", Title: "本地解压失败", Fields: []notifyField{
@@ -319,7 +319,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 				return
 			}
 			msg := "本地 7z 解压失败：" + exErr.Error()
-			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", msg)
 			s.store.AppendLog(bgCtx, "extract", "error", msg)
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
 			s.notifyEventFields(bgCtx, "failed", notifyMessage{Icon: "❌", Title: "本地解压失败", Fields: []notifyField{
@@ -349,7 +349,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		}
 		aliasOut := s.toAliasLocalRef(bgCtx, res.OutputPath)
 		msg := fmt.Sprintf("本地 7z 解压完成（共 %d 个文件，已自动清理临时缓存），输出：%s%s", len(res.Files), aliasOut, handoffNote)
-		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
+		_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "done", "done", msg)
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		// Notify after the task is durably done; manifestID may be empty when
 		// handoff is disabled (notify still queues the task in Sorter inbox).
