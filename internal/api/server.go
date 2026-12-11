@@ -445,7 +445,10 @@ func isBlockedSSRFHost(host string, allowLoopback bool) bool {
 	if h == "" {
 		return true
 	}
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "metadata.google.internal" {
+	if h == "metadata.google.internal" {
+		return true
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
 		return !allowLoopback
 	}
 	ip := net.ParseIP(strings.Trim(h, "[]"))
@@ -474,8 +477,8 @@ func validateHTTPURLWithOptions(raw string, allowLoopback bool) (string, error) 
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("无效的服务地址，仅支持 http:// 或 https://")
 	}
-	if u.User != nil {
-		return "", fmt.Errorf("服务地址不允许包含内嵌凭据")
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("服务地址不允许包含内嵌凭据、查询或片段")
 	}
 	if isBlockedSSRFHost(u.Hostname(), allowLoopback) {
 		return "", fmt.Errorf("不允许指向回环或云元数据地址：%s", u.Hostname())
