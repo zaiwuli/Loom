@@ -948,7 +948,7 @@ func (tr *localMonitorTracker) resetInFlight(path string) {
 
 func (s *Server) startLocalMonitor(ctx context.Context) {
 	tracker := newLocalMonitorTracker()
-	go func() {
+	s.safeGo("local_monitor", func() {
 		ticker := time.NewTicker(localMonitorPollInterval)
 		defer ticker.Stop()
 		for {
@@ -959,7 +959,7 @@ func (s *Server) startLocalMonitor(ctx context.Context) {
 				s.pollLocalMonitoredDirs(ctx, tracker)
 			}
 		}
-	}()
+	})
 }
 
 func (s *Server) pollLocalMonitoredDirs(ctx context.Context, tracker *localMonitorTracker) {
