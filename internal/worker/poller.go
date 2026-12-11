@@ -60,6 +60,7 @@ type Poller struct {
 	extractNextPollAt map[int64]time.Time
 	cbCh              chan pollerCallbackJob
 	cbOnce            sync.Once
+	cbWG              sync.WaitGroup
 }
 
 // NextOfflinePollDelay implements Ark's 4-tier stepped backoff for long-running/stalled offline tasks:
@@ -111,60 +112,72 @@ func (p *Poller) warnThrottled(ctx context.Context, msg string) {
 	}
 }
 
-func (p *Poller) ensureCallbackWorker() {
+func (p *Poller) ensureCallbackWorker(ctx context.Context) {
 	p.cbOnce.Do(func() {
+		p.cbWG.Add(1)
 		go func() {
-			for job := range p.cbCh {
-				func() {
-					defer func() {
-						if rec := recover(); rec != nil {
-							log.Printf("loom poller task callback panic (task #%d): %v\n%s", job.task.ID, rec, string(debug.Stack()))
-							p.store.AppendLog(context.Background(), "tasks", "error", fmt.Sprintf("任务 #%d 完成回调异常：%v", job.task.ID, rec))
+			defer p.cbWG.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case job := <-p.cbCh:
+					func() {
+						defer func() {
+							if rec := recover(); rec != nil {
+								log.Printf("loom poller task callback panic (task #%d): %v\n%s", job.task.ID, rec, string(debug.Stack()))
+								p.store.AppendLog(context.Background(), "tasks", "error", fmt.Sprintf("任务 #%d 完成回调异常：%v", job.task.ID, rec))
+							}
+						}()
+						if p.onTaskEvent != nil {
+							p.onTaskEvent(job.ctx, job.task, job.status, job.detail)
 						}
 					}()
-					if p.onTaskEvent != nil {
-						p.onTaskEvent(job.ctx, job.task, job.status, job.detail)
-					}
-				}()
+				}
 			}
 		}()
 	})
 }
 
 func (p *Poller) emitTaskEvent(ctx context.Context, t TaskItem, status, detail string) {
-	if p.onTaskEvent == nil {
+	if p.onTaskEvent == nil || ctx.Err() != nil {
 		return
 	}
-	p.ensureCallbackWorker()
+	p.ensureCallbackWorker(ctx)
 	select {
 	case p.cbCh <- pollerCallbackJob{ctx: ctx, task: t, status: status, detail: detail}:
+	case <-ctx.Done():
 	default:
 		log.Printf("loom poller callback queue full, running inline for task #%d", t.ID)
 		p.onTaskEvent(ctx, t, status, detail)
 	}
 }
 
+// Run executes the polling loop until ctx is canceled and waits for the callback worker.
+func (p *Poller) Run(ctx context.Context) {
+	defer p.cbWG.Wait()
+	ticker := time.NewTicker(p.interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Printf("loom poller tick recovered from panic: %v", r)
+					}
+				}()
+				p.PollOnce(ctx)
+			}()
+		}
+	}
+}
+
 // Start runs the background polling loop until ctx is canceled, recovering per-tick panics.
 func (p *Poller) Start(ctx context.Context) {
-	go func() {
-		ticker := time.NewTicker(p.interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				func() {
-					defer func() {
-						if r := recover(); r != nil {
-							log.Printf("loom poller tick recovered from panic: %v", r)
-						}
-					}()
-					p.PollOnce(ctx)
-				}()
-			}
-		}
-	}()
+	go p.Run(ctx)
 }
 
 // PollOnce checks all active offline_poll and extract_poll tasks against 115.

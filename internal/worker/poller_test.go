@@ -100,3 +100,36 @@ func TestNextOfflinePollDelayFourTiers(t *testing.T) {
 		t.Fatalf(">60m want 300s, got %v", got)
 	}
 }
+
+func TestPollerCallbackWorkerExitsOnCancel(t *testing.T) {
+	st := &memTaskStore{}
+	p := NewPoller(st, events.NewBus(), nil, func() OfflineClient { return nil }, time.Hour)
+	called := make(chan struct{}, 1)
+	p.SetOnTaskEvent(func(ctx context.Context, task TaskItem, status, detail string) {
+		select {
+		case called <- struct{}{}:
+		default:
+		}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		p.Run(ctx)
+		close(done)
+	}()
+
+	p.emitTaskEvent(ctx, TaskItem{ID: 1}, "done", "")
+	select {
+	case <-called:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for callback worker")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Poller.Run did not exit after ctx cancel")
+	}
+}

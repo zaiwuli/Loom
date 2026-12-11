@@ -19,3 +19,9 @@ func TestTorrentDeeplyNestedDictDoesNotOverflow(t *testing.T) {
 		t.Fatalf("expected error for deeply nested bencode dict (depth=%d), got nil", depth)
 	}
 }
+
+func TestTorrentBencodeLengthOverflowDoesNotPanic(t *testing.T) {
+	if _, _, _, err := TorrentToMagnet([]byte("d9223372036854775807:e")); err == nil {
+		t.Fatalf("expected error for huge bencode string length, got nil")
+	}
+}

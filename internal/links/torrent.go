@@ -98,10 +98,10 @@ func readBencodeBytes(data []byte, pos int) ([]byte, int, error) {
 		return nil, 0, fmt.Errorf("invalid bencode length at %d", pos)
 	}
 	start := colon + 1
-	end := start + n
-	if end > len(data) {
+	if n > len(data)-start {
 		return nil, 0, errors.New("unexpected EOF in bencode string")
 	}
+	end := start + n
 	return data[start:end], end, nil
 }
 
