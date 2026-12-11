@@ -180,16 +180,18 @@ func (g *Governor) Failure(code string, now time.Time) {
 	switch code {
 	case "AUTH_OR_CHALLENGE_REQUIRED":
 		until = now.Add(45 * time.Minute)
-		g.circuitUntil = until
-		g.circuitCode = code
 	case "REMOTE_RATE_LIMIT":
 		until = now.Add(10 * time.Minute)
+	}
+	extended := false
+	if !until.IsZero() && until.After(g.circuitUntil) {
 		g.circuitUntil = until
 		g.circuitCode = code
+		extended = true
 	}
 	cb := g.onCircuit
 	g.mu.Unlock()
-	if !until.IsZero() && cb != nil {
+	if extended && cb != nil {
 		cb(until, code)
 	}
 }
