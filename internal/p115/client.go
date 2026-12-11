@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -510,13 +511,14 @@ func (c *Client) markNatsortCID(cid string) {
 
 func (c *Client) fetchFilesJSON(ctx context.Context, cid string, offset, limit int) (map[string]any, error) {
 	q := url.Values{
-		"aid":      {"1"},
-		"cid":      {cid},
-		"offset":   {strconv.Itoa(offset)},
-		"show_dir": {"1"},
-		"limit":    {strconv.Itoa(limit)},
-		"cur":      {"1"},
-		"format":   {"json"},
+		"aid":           {"1"},
+		"cid":           {cid},
+		"offset":        {strconv.Itoa(offset)},
+		"show_dir":      {"1"},
+		"limit":         {strconv.Itoa(limit)},
+		"cur":           {"1"},
+		"count_folders": {"1"}, // synced from p115client fs_files defaults
+		"format":        {"json"},
 	}
 	if c.isNatsortCID(cid) {
 		q.Set("natsort", "1")
@@ -702,15 +704,66 @@ func (c *Client) Rename(ctx context.Context, parentCID, fid, newName string) err
 	if fid == "" || newName == "" {
 		return fmt.Errorf("rename requires fid and newName")
 	}
-	form := url.Values{
-		"fid":  {fid},
-		"name": {newName},
+	// p115client's canonical web rename is /files/batch_rename (its fs_edit
+	// docs do not list a `name` attribute for the legacy edit endpoint).
+	// Note: the new name must keep any extension, or 115 truncates at the
+	// last dot. Callers always pass complete names.
+	return c.BatchRename(ctx, parentCID, map[string]string{fid: newName})
+}
+
+// BatchRename renames up to 50 files/folders per HTTP request via
+// /files/batch_rename (files_new_name[{fid}] = newName), retrying the
+// retryable 990009 busy code with backoff. New names must keep extensions.
+func (c *Client) BatchRename(ctx context.Context, sourceCID string, renames map[string]string) error {
+	if len(renames) == 0 {
+		return nil
 	}
-	if _, err := c.doJSON(ctx, http.MethodPost, c.webAPIBase+"/files/edit", form, true); err != nil {
-		return err
+	fids := make([]string, 0, len(renames))
+	for fid := range renames {
+		fids = append(fids, fid)
 	}
-	if parentCID != "" {
-		c.InvalidateDirCache(parentCID)
+	sort.Strings(fids)
+	anySucceeded := false
+	defer func() {
+		if !anySucceeded {
+			return
+		}
+		if sourceCID == "" {
+			c.InvalidateDirCache()
+		} else {
+			c.InvalidateDirCache(sourceCID)
+		}
+	}()
+	const chunkSize = 50
+	for i := 0; i < len(fids); i += chunkSize {
+		end := i + chunkSize
+		if end > len(fids) {
+			end = len(fids)
+		}
+		form := url.Values{}
+		for _, fid := range fids[i:end] {
+			form.Set(fmt.Sprintf("files_new_name[%s]", fid), renames[fid])
+		}
+		var lastErr error
+		for attempt := 0; attempt < 4; attempt++ {
+			_, lastErr = c.doJSON(ctx, http.MethodPost, c.webAPIBase+"/files/batch_rename", form, true)
+			if lastErr == nil {
+				break
+			}
+			var aErr *AdapterError
+			if !errors.As(lastErr, &aErr) || aErr.RemoteCode != "990009" {
+				return lastErr
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(4 * time.Second):
+			}
+		}
+		if lastErr != nil {
+			return lastErr
+		}
+		anySucceeded = true
 	}
 	return nil
 }
@@ -1011,7 +1064,7 @@ func (c *Client) StartExtract(ctx context.Context, pickcode, outputCID string) (
 			if !ok {
 				continue
 			}
-			name := firstString(m, "file_name")
+			name := strings.Trim(firstString(m, "file_name"), "/")
 			if name == "" {
 				continue
 			}
@@ -1072,7 +1125,11 @@ func (c *Client) DownloadURL(ctx context.Context, pickcode string) (DownloadInfo
 	if err != nil {
 		return DownloadInfo{}, &AdapterError{Code: "DOWNLOAD_CAPABILITY_UNAVAILABLE"}
 	}
-	payload, _ := json.Marshal(map[string]string{"pickcode": pickcode})
+	downPayload := map[string]string{"pickcode": pickcode}
+	if uid := extractUIDFromCookie(c.cookie); uid != "" {
+		downPayload["user_id"] = uid // p115client download_url_app always sends user_id
+	}
+	payload, _ := json.Marshal(downPayload)
 	encoded := M115Encode(payload, key)
 	rawURL := fmt.Sprintf("%s/app/chrome/downurl?t=%d", c.proAPIBase, time.Now().Unix())
 	resp, respCookies, err := c.doJSONWithCookies(ctx, http.MethodPost, rawURL, url.Values{"data": {encoded}}, false)

@@ -134,13 +134,14 @@ func (s *Server) onPollerTaskEvent(ctx context.Context, t worker.TaskItem, statu
 					s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云端解压自动提层失败（%s）：%v", t.Title, sqErr))
 				}
 			}
-			s.emitCloudHandoffManifest(ctx, t.ID, trigger, t.Title, t.TargetCID, dateDir, unpackCfg.OriginalAction)
+			manifestID := s.emitCloudHandoffManifest(ctx, t.ID, trigger, t.Title, t.TargetCID, dateDir, unpackCfg.OriginalAction)
 			s.clearCloudExtractBackoff()
 			s.wakeCloudExtractQueue()
+			s.notifySorterTaskDone(ctx, t, detail, manifestID)
 		} else {
 			s.handleOfflineAutoExtract(ctx, t)
+			s.notifySorterTaskDone(ctx, t, detail, "")
 		}
-		s.notifySorterTaskDone(ctx, t, detail)
 		s.notifyEvent(ctx, "done", "Loom 任务完成", fmt.Sprintf("%s\n%s", t.Title, detail))
 	} else if status == "failed" {
 		if t.Kind == "extract" {

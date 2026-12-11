@@ -65,6 +65,7 @@ type Server struct {
 	cloudExtractBackoffMu    sync.Mutex
 	cloudExtractBackoffUntil time.Time
 	cloudExtractSubmitter    func(ctx context.Context, p cloudExtractParams) (cloudExtractSubmitResult, error)
+	linkP115Override         linkP115Ops // test seam for link/p115 handlers; nil in production
 	localExtract115Enqueuer  func(ctx context.Context, p localExtract115Params) (storage.Task, int, error)
 	localExtractEngine       *extract.Engine
 	localDownloadClient      *http.Client
@@ -376,6 +377,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/link/handshake", s.handleLinkHandshake)
 	s.mux.HandleFunc("GET /api/v1/link/tasks", s.handleLinkTasks)
 	s.mux.HandleFunc("POST /api/v1/link/task-sorted", s.handleLinkTaskSorted)
+	s.mux.HandleFunc("GET /api/v1/link/p115/files", s.handleLinkP115Files)
+	s.mux.HandleFunc("POST /api/v1/link/p115/ensure-folder", s.handleLinkP115EnsureFolder)
+	s.mux.HandleFunc("POST /api/v1/link/p115/move", s.handleLinkP115Move)
+	s.mux.HandleFunc("POST /api/v1/link/p115/rename", s.handleLinkP115Rename)
+	s.mux.HandleFunc("POST /api/v1/link/p115/delete", s.handleLinkP115Delete)
+	s.mux.HandleFunc("GET /api/v1/link/p115/status", s.handleLinkP115Status)
 	s.pluginMgr.RegisterAllRoutes(s.mux, s)
 
 	fileServer := http.FileServer(http.FS(s.distFS))

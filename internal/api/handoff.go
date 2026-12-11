@@ -154,7 +154,10 @@ func (s *Server) toAliasLocalRef(ctx context.Context, absPath string) string {
 			}
 		}
 	}
-	return "media:/" + filepath.Base(clean)
+	// Path is outside every configured root: emit an explicit unsupported ref
+	// instead of a plausible-looking media:/ path that silently resolves to a
+	// wrong location on the sorter side.
+	return "unsupported:/" + filepath.Base(clean)
 }
 
 func (s *Server) writeHandoffManifest(ctx context.Context, m HandoffManifest) (HandoffManifest, error) {
@@ -270,6 +273,11 @@ func (s *Server) emitLocalHandoffManifest(ctx context.Context, taskID int64, tri
 	}
 	sort.Slice(renamed, func(i, j int) bool { return renamed[i].To < renamed[j].To })
 
+	outputRef := s.toAliasLocalRef(ctx, res.OutputPath)
+	if strings.HasPrefix(outputRef, "unsupported:/") {
+		s.store.AppendLog(ctx, "handoff", "warn", "本地解压输出不在已配置的媒体/工作根目录下，交接清单引用可能无法被整理工具解析："+res.OutputPath)
+	}
+
 	m, err := s.writeHandoffManifest(ctx, HandoffManifest{
 		TaskID:  strconv.FormatInt(taskID, 10),
 		Trigger: trigger,
@@ -281,10 +289,11 @@ func (s *Server) emitLocalHandoffManifest(ctx context.Context, taskID int64, tri
 			Route:      route,
 		},
 		Output: HandoffOutput{
-			Ref:      s.toAliasLocalRef(ctx, res.OutputPath),
-			CID:      nil,
-			DateDir:  dateDir,
-			Encoding: "utf-8",
+			Ref:         outputRef,
+			CID:         nil,
+			DateDir:     dateDir,
+			RootDirName: filepath.Base(res.OutputPath),
+			Encoding:    "utf-8",
 		},
 		Summary: HandoffSummary{
 			FileCount:      len(res.Files),
@@ -322,10 +331,11 @@ func (s *Server) emitCloudHandoffManifest(ctx context.Context, taskID int64, tri
 			Route:   string(extract.RouteCloud115),
 		},
 		Output: HandoffOutput{
-			Ref:      ref,
-			CID:      cidPtr,
-			DateDir:  dateDir,
-			Encoding: "utf-8",
+			Ref:         ref,
+			CID:         cidPtr,
+			DateDir:     dateDir,
+			RootDirName: safeArchiveFolderName(strings.TrimPrefix(title, "云端解压：")),
+			Encoding:    "utf-8",
 		},
 		OriginalAction: origAction,
 	})

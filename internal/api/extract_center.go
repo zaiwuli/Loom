@@ -790,6 +790,9 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 			handoffNote = " · 交接清单：" + manifestID
 		}
 		aliasOut := s.toAliasLocalRef(bgCtx, res.OutputPath)
+		if manifestID != "" {
+			s.notifySorterLocalDone(bgCtx, taskID, filepath.Base(srcFile), manifestID, aliasOut)
+		}
 		msg := fmt.Sprintf("NAS 本地 7zz 解压完成（共 %d 个文件），输出：%s%s%s", len(res.Files), aliasOut, origNote, handoffNote)
 		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
@@ -1128,7 +1131,7 @@ func moveLocalFile(src, dst string) error {
 		_ = in.Close()
 		return err
 	}
-	_, cpErr := io.Copy(out, in)
+	_, cpErr := io.CopyBuffer(out, in, make([]byte, 1024*1024))
 	closeInErr := in.Close()
 	closeOutErr := out.Close()
 	if cpErr != nil || closeInErr != nil || closeOutErr != nil {

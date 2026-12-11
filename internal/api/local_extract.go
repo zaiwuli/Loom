@@ -255,7 +255,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
 			return
 		}
-		buf := make([]byte, 32*1024)
+		buf := make([]byte, 1024*1024)
 		written, copyErr := io.CopyBuffer(outFile, io.LimitReader(resp.Body, extract.DefaultMaxBytes+1), buf)
 		outFile.Close()
 		resp.Body.Close()
@@ -331,6 +331,9 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 			handoffNote = " · 交接清单：" + manifestID
 		}
 		aliasOut := s.toAliasLocalRef(bgCtx, res.OutputPath)
+		if manifestID != "" {
+			s.notifySorterLocalDone(bgCtx, taskID, fileName, manifestID, aliasOut)
+		}
 		msg := fmt.Sprintf("本地 7z 解压完成（共 %d 个文件，已自动清理临时缓存），输出：%s%s", len(res.Files), aliasOut, handoffNote)
 		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
 		s.store.AppendLog(bgCtx, "extract", "info", msg)

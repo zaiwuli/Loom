@@ -567,7 +567,7 @@ func extractZipBuiltin(ctx context.Context, opt Options, staging string) error {
 	}
 	seen := make(map[string]bool)
 	var total int64
-	buf := make([]byte, 32*1024)
+	buf := make([]byte, 512*1024)
 
 	for _, f := range zr.File {
 		if ctx.Err() != nil {
@@ -630,7 +630,7 @@ func extractTarBuiltin(ctx context.Context, opt Options, staging string) error {
 	seen := make(map[string]bool)
 	var total int64
 	count := 0
-	buf := make([]byte, 32*1024)
+	buf := make([]byte, 512*1024)
 
 	for {
 		if ctx.Err() != nil {

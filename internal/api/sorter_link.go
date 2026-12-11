@@ -109,6 +109,24 @@ func (s *Server) verifyIncomingSorterSecret(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
 
+// verifyHandshakeSecret gates only the pairing handshake: with no secret
+// configured yet, the first handshake is accepted and its secret adopted by
+// the handler, making one-click pairing work from either direction. Once a
+// secret exists it must match. All other link endpoints stay fail-closed.
+func (s *Server) verifyHandshakeSecret(r *http.Request) bool {
+	_, expected := s.loadSorterLinkConfig(r.Context())
+	got := strings.TrimSpace(r.Header.Get("X-Link-Secret"))
+	if expected == "" {
+		// Adopt-on-first-pair requires a presented secret to adopt; a bare
+		// handshake with no secret anywhere stays rejected.
+		return got != ""
+	}
+	if got == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
+}
+
 func (s *Server) loadSorterSortedMap(ctx context.Context) map[string]sorterSortedMeta {
 	out := map[string]sorterSortedMeta{}
 	_, _ = s.store.GetJSON(ctx, "sorter_sorted_tasks", &out)
@@ -330,7 +348,7 @@ func (s *Server) handlePairWithSorter(w http.ResponseWriter, r *http.Request) {
 
 // handleLinkHandshake accepts pairing initiated by Loom Sorter -> Loom.
 func (s *Server) handleLinkHandshake(w http.ResponseWriter, r *http.Request) {
-	if !s.verifyIncomingSorterSecret(r) {
+	if !s.verifyHandshakeSecret(r) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "配对码不匹配"})
 		return
 	}
@@ -340,6 +358,10 @@ func (s *Server) handleLinkHandshake(w http.ResponseWriter, r *http.Request) {
 		Version   string `json:"version"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req)
+	adoptSecret := strings.TrimSpace(req.Secret)
+	if adoptSecret == "" {
+		adoptSecret = strings.TrimSpace(r.Header.Get("X-Link-Secret"))
+	}
 
 	cur, _ := s.loadSorterLinkConfig(r.Context())
 	if u, err := normalizeLinkHTTPURL(req.SorterURL); err == nil && u != "" {
@@ -348,8 +370,8 @@ func (s *Server) handleLinkHandshake(w http.ResponseWriter, r *http.Request) {
 		if cur.SelfURL == "" {
 			cur.SelfURL = inferLoomOrigin(r)
 		}
-		if strings.TrimSpace(req.Secret) != "" && cur.SecretSealed == "" {
-			if sealed, err := s.store.SealString(strings.TrimSpace(req.Secret)); err == nil {
+		if adoptSecret != "" && cur.SecretSealed == "" {
+			if sealed, err := s.store.SealString(adoptSecret); err == nil {
 				cur.SecretSealed = sealed
 			}
 		}
@@ -515,8 +537,40 @@ func (s *Server) handleLinkTaskSorted(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task_id": req.TaskID})
 }
 
+// postSorterLinkNotify asynchronously POSTs a link payload to Sorter.
+func (s *Server) postSorterLinkNotify(payload []byte, secret, sorterURL, title string) {
+	s.safeGo("notify_sorter_task_done", func() {
+		reqCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, sorterURL+"/api/v1/link/notify", bytes.NewReader(payload))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if secret != "" {
+			req.Header.Set("X-Link-Secret", secret)
+		}
+		cli := &http.Client{Timeout: 6 * time.Second}
+		resp, err := cli.Do(req)
+		if err != nil {
+			s.store.AppendLog(reqCtx, "system", "warn", fmt.Sprintf("通知整理工具失败（%s）：%v", title, err))
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode >= 400 {
+			s.store.AppendLog(reqCtx, "system", "warn", fmt.Sprintf("整理工具返回异常 HTTP %d（%s）", resp.StatusCode, title))
+			return
+		}
+		cur, _ := s.loadSorterLinkConfig(reqCtx)
+		cur.LastNotifyAt = time.Now().UTC().Format(time.RFC3339)
+		_ = s.saveSorterLinkConfig(reqCtx, cur)
+		s.store.AppendLog(reqCtx, "system", "info", fmt.Sprintf("已实时通知整理工具：%s", title))
+	})
+}
+
 // notifySorterTaskDone pushes a real-time completion event to Loom Sorter when a cloud task finishes.
-func (s *Server) notifySorterTaskDone(ctx context.Context, t worker.TaskItem, detail string) {
+func (s *Server) notifySorterTaskDone(ctx context.Context, t worker.TaskItem, detail, manifestID string) {
 	cfg, secret := s.loadSorterLinkConfig(ctx)
 	if !cfg.Enabled || strings.TrimSpace(cfg.SorterURL) == "" {
 		return
@@ -565,6 +619,7 @@ func (s *Server) notifySorterTaskDone(ctx context.Context, t worker.TaskItem, de
 		"stage":               "done",
 		"detail":              detail,
 		"target_cid":          cid,
+		"manifest_id":         manifestID,
 		"output_name":         outName,
 		"cloud_root_name":     cloudName,
 		"extract_output_name": extName,
@@ -572,34 +627,37 @@ func (s *Server) notifySorterTaskDone(ctx context.Context, t worker.TaskItem, de
 		"created_at":          createdAt,
 		"updated_at":          updatedAt,
 	})
+	s.postSorterLinkNotify(payload, secret, cfg.SorterURL, t.Title)
+}
 
-	sorterURL := cfg.SorterURL
-	s.safeGo("notify_sorter_task_done", func() {
-		reqCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, sorterURL+"/api/v1/link/notify", bytes.NewReader(payload))
-		if err != nil {
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if secret != "" {
-			req.Header.Set("X-Link-Secret", secret)
-		}
-		cli := &http.Client{Timeout: 6 * time.Second}
-		resp, err := cli.Do(req)
-		if err != nil {
-			s.store.AppendLog(reqCtx, "system", "warn", fmt.Sprintf("通知整理工具失败（%s）：%v", t.Title, err))
-			return
-		}
-		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		if resp.StatusCode >= 400 {
-			s.store.AppendLog(reqCtx, "system", "warn", fmt.Sprintf("整理工具返回异常 HTTP %d（%s）", resp.StatusCode, t.Title))
-			return
-		}
-		cur, _ := s.loadSorterLinkConfig(reqCtx)
-		cur.LastNotifyAt = time.Now().UTC().Format(time.RFC3339)
-		_ = s.saveSorterLinkConfig(reqCtx, cur)
-		s.store.AppendLog(reqCtx, "system", "info", fmt.Sprintf("已实时通知整理工具：%s", t.Title))
+// notifySorterLocalDone pushes a local 7zz extract completion to Sorter so it
+// can trigger its unified handoff reconcile immediately instead of waiting for
+// the next poll. aliasRef is the root-aliased output ref (media:/..., work:/...).
+func (s *Server) notifySorterLocalDone(ctx context.Context, taskID int64, title, manifestID, aliasRef string) {
+	cfg, secret := s.loadSorterLinkConfig(ctx)
+	if !cfg.Enabled || strings.TrimSpace(cfg.SorterURL) == "" {
+		return
+	}
+	if cfg.NotifyOnExtractDone != nil && !*cfg.NotifyOnExtractDone {
+		return
+	}
+	outName := aliasRef
+	if idx := strings.LastIndex(aliasRef, "/"); idx >= 0 && idx+1 < len(aliasRef) {
+		outName = aliasRef[idx+1:]
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"event":         "task_done",
+		"link_protocol": 1,
+		"task_id":       taskID,
+		"kind":          "extract",
+		"title":         title,
+		"status":        "done",
+		"stage":         "done",
+		"detail":        "本地解压完成",
+		"backend":       "local",
+		"output_ref":    aliasRef,
+		"manifest_id":   manifestID,
+		"output_name":   outName,
 	})
+	s.postSorterLinkNotify(payload, secret, cfg.SorterURL, title)
 }
