@@ -43,7 +43,7 @@ func NewSealer(keyPath string, overrideHex string) (*Sealer, error) {
 			if err := os.MkdirAll(filepath.Dir(keyPath), 0o755); err != nil {
 				return nil, err
 			}
-			if err := os.WriteFile(keyPath, []byte(hex.EncodeToString(raw)+"\n"), 0o600); err != nil {
+			if err := writeFileAtomic(keyPath, []byte(hex.EncodeToString(raw)+"\n"), 0o600); err != nil {
 				return nil, fmt.Errorf("persist secret key: %w", err)
 			}
 		} else {
@@ -85,4 +85,39 @@ func (s *Sealer) Open(encoded string) (string, error) {
 		return "", err
 	}
 	return string(plaintext), nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".secret.key.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

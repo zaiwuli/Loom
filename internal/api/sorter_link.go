@@ -97,11 +97,12 @@ func (s *Server) saveSorterLinkConfig(ctx context.Context, cfg SorterLinkConfig)
 func (s *Server) verifyIncomingSorterSecret(r *http.Request) bool {
 	_, expected := s.loadSorterLinkConfig(r.Context())
 	if expected == "" {
-		return true
+		// Fail-closed: require a configured pairing secret before accepting /api/v1/link/* requests.
+		return false
 	}
 	got := strings.TrimSpace(r.Header.Get("X-Link-Secret"))
 	if got == "" {
-		got = strings.TrimSpace(r.URL.Query().Get("secret"))
+		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
@@ -245,6 +246,10 @@ func (s *Server) handlePairWithSorter(w http.ResponseWriter, r *http.Request) {
 		"offline_name":        offName,
 	})
 
+	if _, err := validateHTTPURLWithOptions(sorterURL, s.allowLoopbackLinks); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, sorterURL+"/api/v1/link/handshake", bytes.NewReader(payload))
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
@@ -254,16 +259,21 @@ func (s *Server) handlePairWithSorter(w http.ResponseWriter, r *http.Request) {
 	if secret != "" {
 		httpReq.Header.Set("X-Link-Secret", secret)
 	}
-	cli := &http.Client{Timeout: 8 * time.Second}
+	cli := &http.Client{
+		Timeout: 8 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := cli.Do(httpReq)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "无法连接到整理工具：" + err.Error()})
 		return
 	}
 	defer resp.Body.Close()
-	rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode >= 400 {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": fmt.Sprintf("整理工具拒绝配对 (HTTP %d)：%s", resp.StatusCode, strings.TrimSpace(string(rawResp)))})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": fmt.Sprintf("整理工具拒绝配对 (HTTP %d)", resp.StatusCode)})
 		return
 	}
 

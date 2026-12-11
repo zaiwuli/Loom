@@ -307,6 +307,8 @@ func TestCloudExtractAutoFallbackToLocal7zzAndTaskRetry(t *testing.T) {
 
 type fakeCloudDirOps struct {
 	dirs        map[string][]p115.CloudFile
+	renamedFID  string
+	renamedTo   string
 	movedFrom   string
 	movedFIDs   []string
 	movedTo     string
@@ -317,10 +319,16 @@ type fakeCloudDirOps struct {
 func (f *fakeCloudDirOps) Files(_ context.Context, cid string, _ int) (p115.FilePage, error) {
 	return p115.FilePage{Files: f.dirs[cid]}, nil
 }
+func (f *fakeCloudDirOps) Rename(_ context.Context, _ string, fid, newName string) error {
+	f.renamedFID = fid
+	f.renamedTo = newName
+	return nil
+}
 func (f *fakeCloudDirOps) BatchMove(_ context.Context, sourceCID string, fids []string, targetCID string) error {
 	f.movedFrom = sourceCID
 	f.movedFIDs = append([]string(nil), fids...)
 	f.movedTo = targetCID
+	f.dirs[sourceCID] = nil
 	return nil
 }
 func (f *fakeCloudDirOps) BatchDelete(_ context.Context, sourceCID string, fids []string) error {

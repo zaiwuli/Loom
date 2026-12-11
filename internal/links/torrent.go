@@ -148,7 +148,7 @@ func skipBencodeValueDepth(data []byte, pos, depth int) (int, error) {
 			if err != nil {
 				return 0, err
 			}
-			valEnd, err := skipBencodeValue(data, next)
+			valEnd, err := skipBencodeValueDepth(data, next, depth+1)
 			if err != nil {
 				return 0, err
 			}

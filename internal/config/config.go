@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,9 +47,15 @@ func Load() Config {
 		dataDir = "/data"
 	}
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		dataDir = "./data"
-		_ = os.MkdirAll(dataDir, 0o755)
+		log.Fatalf("fatal: cannot create data directory %q (refusing to fall back to ephemeral container layer): %v", dataDir, err)
 	}
+	probe, err := os.CreateTemp(dataDir, ".loom-write-probe-*")
+	if err != nil {
+		log.Fatalf("fatal: data directory %q is not writable: %v", dataDir, err)
+	}
+	probeName := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(probeName)
 	mediaRoot := firstEnv("LOOM_MEDIA_ROOT", "ZHIJI_MEDIA_ROOT")
 	if mediaRoot == "" {
 		mediaRoot = "/media"

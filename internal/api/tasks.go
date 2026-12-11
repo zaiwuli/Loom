@@ -87,15 +87,9 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		rawText = strings.Join(parts, "\n")
-	case strings.Contains(ct, "application/x-www-form-urlencoded"):
-		_ = r.ParseForm()
-		if v := strings.TrimSpace(r.FormValue("target_cid")); v != "" {
-			reqTargetCID = v
-		}
-		rawText = strings.Join([]string{r.FormValue("text"), r.FormValue("urls"), r.FormValue("url"), r.FormValue("links")}, "\n")
-	case strings.Contains(ct, "text/plain"):
-		data, _ := io.ReadAll(io.LimitReader(r.Body, 512*1024))
-		rawText = string(data)
+	case strings.Contains(ct, "application/x-www-form-urlencoded"), strings.Contains(ct, "text/plain"):
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"error": "请使用 application/json 或 multipart/form-data 提交离线任务"})
+		return
 	default:
 		var req struct {
 			Text      string   `json:"text"`

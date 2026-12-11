@@ -9,9 +9,15 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
-var ErrRangeNotSupported = errors.New("remote server does not support HTTP Range requests")
+const MaxRemoteZipPeekBytes int64 = 16 << 20 // 16 MiB cap on central-directory range reads
+
+var (
+	ErrRangeNotSupported = errors.New("remote server does not support HTTP Range requests")
+	ErrPeekLimitExceeded = errors.New("remote zip central directory exceeds 16 MiB safety limit")
+)
 
 // ZipEntry summarizes a single entry read from a remote ZIP central directory.
 type ZipEntry struct {
@@ -25,11 +31,13 @@ type ZipEntry struct {
 
 // RangeReaderAt adapts an HTTP endpoint supporting Range requests to io.ReaderAt.
 type RangeReaderAt struct {
-	ctx    context.Context
-	client *http.Client
-	url    string
-	header http.Header
-	size   int64
+	ctx          context.Context
+	client       *http.Client
+	url          string
+	header       http.Header
+	size         int64
+	maxTotalRead int64
+	totalRead    int64
 }
 
 // NewRangeReaderAt probes remote file size via a 1-byte Range request and verifies
@@ -43,11 +51,12 @@ func NewRangeReaderAt(ctx context.Context, client *http.Client, rawURL string, h
 		return nil, err
 	}
 	return &RangeReaderAt{
-		ctx:    ctx,
-		client: client,
-		url:    rawURL,
-		header: header.Clone(),
-		size:   size,
+		ctx:          ctx,
+		client:       client,
+		url:          rawURL,
+		header:       header.Clone(),
+		size:         size,
+		maxTotalRead: MaxRemoteZipPeekBytes,
 	}, nil
 }
 
@@ -65,6 +74,10 @@ func (r *RangeReaderAt) ReadAt(p []byte, off int64) (int, error) {
 		end = r.size - 1
 	}
 
+	expected := int(end - off + 1)
+	if r.maxTotalRead > 0 && atomic.AddInt64(&r.totalRead, int64(expected)) > r.maxTotalRead {
+		return 0, ErrPeekLimitExceeded
+	}
 	req, err := http.NewRequestWithContext(r.ctx, http.MethodGet, r.url, nil)
 	if err != nil {
 		return 0, err
@@ -89,7 +102,6 @@ func (r *RangeReaderAt) ReadAt(p []byte, off int64) (int, error) {
 		return 0, fmt.Errorf("range request failed: HTTP %d", resp.StatusCode)
 	}
 
-	expected := int(end - off + 1)
 	n, err := io.ReadFull(resp.Body, p[:expected])
 	if err == io.ErrUnexpectedEOF {
 		return n, io.EOF

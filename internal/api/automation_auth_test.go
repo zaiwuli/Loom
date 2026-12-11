@@ -35,16 +35,32 @@ func TestAPITokenMiddlewareSameOriginUI(t *testing.T) {
 	srv := NewServer(config.Config{DataDir: dataDir, DBPath: filepath.Join(dataDir, "loom.db")}, st, events.NewBus(), fstest.MapFS{"index.html": {Data: []byte("ok")}})
 	h := srv.Handler()
 
+	// Obtain HttpOnly SameSite=Strict UI session cookie from GET /.
+	idxRec := httptest.NewRecorder()
+	h.ServeHTTP(idxRec, httptest.NewRequest(http.MethodGet, "http://192.168.1.10:5656/", nil))
+	var uiCookie *http.Cookie
+	for _, c := range idxRec.Result().Cookies() {
+		if c.Name == "loom_ui_session" {
+			uiCookie = c
+			break
+		}
+	}
+	if uiCookie == nil || !uiCookie.HttpOnly || uiCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("expected HttpOnly SameSite=Strict loom_ui_session cookie, got %+v", uiCookie)
+	}
+
 	cases := []struct {
 		name    string
 		headers map[string]string
+		cookie  *http.Cookie
 		want    int
 	}{
-		{"external without token", nil, http.StatusUnauthorized},
-		{"external with valid bearer", map[string]string{"Authorization": "Bearer secret-token"}, http.StatusOK},
-		{"browser Sec-Fetch-Site same-origin without Referer", map[string]string{"Sec-Fetch-Site": "same-origin"}, http.StatusOK},
-		{"HTTP LAN Referer without Sec-Fetch-Site", map[string]string{"Referer": "http://192.168.1.10:5656/"}, http.StatusOK},
-		{"cross-site Sec-Fetch-Site blocked even with Referer", map[string]string{"Sec-Fetch-Site": "cross-site", "Referer": "http://192.168.1.10:5656/"}, http.StatusUnauthorized},
+		{"external without token", nil, nil, http.StatusUnauthorized},
+		{"external with valid bearer", map[string]string{"Authorization": "Bearer secret-token"}, nil, http.StatusOK},
+		{"forged Sec-Fetch-Site same-origin rejected", map[string]string{"Sec-Fetch-Site": "same-origin"}, nil, http.StatusUnauthorized},
+		{"forged X-Forwarded-Host+Origin rejected", map[string]string{"X-Forwarded-Host": "evil.local", "Origin": "http://evil.local"}, nil, http.StatusUnauthorized},
+		{"forged LAN Referer rejected", map[string]string{"Referer": "http://192.168.1.10:5656/"}, nil, http.StatusUnauthorized},
+		{"valid HttpOnly UI session cookie allowed", nil, uiCookie, http.StatusOK},
 	}
 
 	for _, tc := range cases {
@@ -52,6 +68,9 @@ func TestAPITokenMiddlewareSameOriginUI(t *testing.T) {
 		req.Host = "192.168.1.10:5656"
 		for k, v := range tc.headers {
 			req.Header.Set(k, v)
+		}
+		if tc.cookie != nil {
+			req.AddCookie(tc.cookie)
 		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -104,9 +123,9 @@ func TestAPITokenCacheInvalidationOnCreateAndDelete(t *testing.T) {
 		t.Fatalf("expected 401 after token created, got %d", rec2.Code)
 	}
 
-	// Delete token via API -> cache invalidates and external request is allowed again.
+	// Delete token via API using valid Bearer token -> cache invalidates and external request is allowed again.
 	delReq := httptest.NewRequest(http.MethodDelete, "http://192.168.1.10:5656/api/v1/settings/tokens/"+created.Record.ID, nil)
-	delReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	delReq.Header.Set("Authorization", "Bearer "+created.Token)
 	delRec := httptest.NewRecorder()
 	h.ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusOK {

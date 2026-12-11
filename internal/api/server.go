@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -69,9 +72,19 @@ type Server struct {
 	apiTokensMu      sync.RWMutex
 	apiTokensCached  bool
 	apiTokens        []APITokenRecord
-	barkWin          barkWindowState
-	idemp            idempCache
-	mux              *http.ServeMux
+	barkWin            barkWindowState
+	idemp              idempCache
+	uiSessionToken     string
+	allowLoopbackLinks bool
+	mux                *http.ServeMux
+}
+
+func generateRandomSessionToken() string {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("loom-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
 }
 
 func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.FS) *Server {
@@ -89,6 +102,7 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 		localExtractSem:  make(chan struct{}, 20),
 		httpClient:      &http.Client{Timeout: 30 * time.Second},
 		pluginMgr:       plugins.NewDefaultManager(),
+		uiSessionToken:  generateRandomSessionToken(),
 		mux:             http.NewServeMux(),
 	}
 	s.runExtractOnlyMigration(context.Background())
@@ -318,6 +332,15 @@ func (s *Server) serveIndex(w http.ResponseWriter) {
 		http.Error(w, "frontend dist not built", http.StatusServiceUnavailable)
 		return
 	}
+	if s.uiSessionToken != "" {
+		http.SetCookie(w, &http.Cookie{
+			Name:     "loom_ui_session",
+			Value:    s.uiSessionToken,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.WriteHeader(http.StatusOK)
@@ -330,7 +353,32 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func isBlockedSSRFHost(host string, allowLoopback bool) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return true
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "metadata.google.internal" {
+		return !allowLoopback
+	}
+	ip := net.ParseIP(strings.Trim(h, "[]"))
+	if ip == nil {
+		return false
+	}
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return true
+	}
+	if ip.IsLoopback() {
+		return !allowLoopback
+	}
+	return false
+}
+
 func validateHTTPURL(raw string) (string, error) {
+	return validateHTTPURLWithOptions(raw, false)
+}
+
+func validateHTTPURLWithOptions(raw string, allowLoopback bool) (string, error) {
 	ep := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if ep == "" {
 		return "", nil
@@ -338,6 +386,12 @@ func validateHTTPURL(raw string) (string, error) {
 	u, err := url.Parse(ep)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("无效的服务地址，仅支持 http:// 或 https://")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("服务地址不允许包含内嵌凭据")
+	}
+	if isBlockedSSRFHost(u.Hostname(), allowLoopback) {
+		return "", fmt.Errorf("不允许指向回环或云元数据地址：%s", u.Hostname())
 	}
 	return ep, nil
 }

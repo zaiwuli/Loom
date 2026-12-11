@@ -162,12 +162,15 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	_, existingToken := s.loadTelegramConfig(r.Context())
+	oldCfg, existingToken := s.loadTelegramConfig(r.Context())
 	tokenToSave := existingToken
 	if req.ClearToken {
 		tokenToSave = ""
 	} else if incoming := strings.TrimSpace(req.BotToken); incoming != "" {
 		tokenToSave = incoming
+	} else if !sameURLHost(oldCfg.APIBase, apiBase) || strings.TrimSpace(oldCfg.ProxyURL) != proxyURL {
+		// Prevent exfiltrating previously stored Bot Token to a newly changed api_base or proxy_url.
+		tokenToSave = ""
 	}
 
 	save := TelegramConfig{

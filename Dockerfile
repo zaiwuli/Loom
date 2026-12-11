@@ -22,18 +22,22 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
 FROM alpine:3.21
 ARG TARGETARCH
 ARG LOOM_VERSION=v0.1.0
-RUN apk add --no-cache ca-certificates tzdata xz wget
+RUN apk add --no-cache ca-certificates tzdata xz wget su-exec
 COPY scripts/install_7zip.sh /tmp/install_7zip.sh
 RUN chmod +x /tmp/install_7zip.sh && /tmp/install_7zip.sh "${TARGETARCH:-amd64}" && \
     rm -f /tmp/install_7zip.sh && apk del xz
 WORKDIR /app
 COPY --from=go-builder /out/loom /usr/local/bin/loom
+COPY scripts/entrypoint.sh /usr/local/bin/loom-entrypoint.sh
+RUN chmod +x /usr/local/bin/loom-entrypoint.sh
 ENV LOOM_LISTEN=:5656 \
     LOOM_DATA_DIR=/data \
     LOOM_VERSION=${LOOM_VERSION} \
+    PUID=1000 \
+    PGID=1000 \
     GOMEMLIMIT=256MiB \
     GOGC=50
 VOLUME ["/data"]
 EXPOSE 5656
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD wget -qO- http://127.0.0.1:5656/api/v1/health >/dev/null || exit 1
-ENTRYPOINT ["/usr/local/bin/loom"]
+ENTRYPOINT ["/usr/local/bin/loom-entrypoint.sh"]

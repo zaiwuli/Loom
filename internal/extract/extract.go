@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -256,24 +258,78 @@ func runSevenZipSingleShot(ctx context.Context, opt Options, staging string) (st
 				return "", err
 			}
 		}
-		pArg := "-p__no_password__"
-		if pwd != "" {
-			pArg = "-p" + pwd
+		// Pass -snl to refuse symbolic links; feed non-empty password via stdin so it never appears in /proc/<pid>/cmdline.
+		args := []string{"x", "-mmt=1", "-y", "-spd", "-snl", "-sccUTF-8"}
+		if pwd == "" {
+			args = append(args, "-p")
 		}
-		args := []string{"x", "-mmt=1", "-y", "-spd", "-sccUTF-8", pArg, "-o" + staging, "--", opt.Source}
-		cmd := exec.CommandContext(ctx, opt.Binary, args...)
-		cmd.Stdin = nil
+		args = append(args, "-o"+staging, "--", opt.Source)
+
+		runCtx, cancelRun := context.WithCancel(ctx)
+		cmd := exec.CommandContext(runCtx, opt.Binary, args...)
+		if pwd != "" {
+			cmd.Stdin = strings.NewReader(pwd + "\n")
+		} else {
+			cmd.Stdin = nil
+		}
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
+
+		var quotaExceeded int32
+		stopWatch := make(chan struct{})
+		if opt.MaxBytes > 0 {
+			go func() {
+				ticker := time.NewTicker(1 * time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-stopWatch:
+						return
+					case <-runCtx.Done():
+						return
+					case <-ticker.C:
+						if dirTotalBytes(staging) > opt.MaxBytes {
+							atomic.StoreInt32(&quotaExceeded, 1)
+							cancelRun()
+							return
+						}
+					}
+				}
+			}()
+		}
+
+		runErr := cmd.Run()
+		close(stopWatch)
+		cancelRun()
+		if atomic.LoadInt32(&quotaExceeded) != 0 {
+			return "", ErrSizeLimit
+		}
+		if runErr != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
 			continue
 		}
+		if opt.MaxBytes > 0 && dirTotalBytes(staging) > opt.MaxBytes {
+			return "", ErrSizeLimit
+		}
 		return pwd, nil
 	}
 	return "", ErrPasswordOrCorrupt
+}
+
+func dirTotalBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, ierr := d.Info(); ierr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
 }
 
 func cleanDirContents(dir string) error {
@@ -290,14 +346,18 @@ func cleanDirContents(dir string) error {
 }
 
 func sevenZipPreflight(ctx context.Context, opt Options, password string) (bool, error) {
-	pArg := "-p__no_password__"
-	if password != "" {
-		pArg = "-p" + password
-	}
 	probeCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(probeCtx, opt.Binary, "l", "-slt", "-ba", "-sccUTF-8", pArg, "--", opt.Source)
+	args := []string{"l", "-slt", "-ba", "-sccUTF-8"}
+	if password == "" {
+		args = append(args, "-p")
+	}
+	args = append(args, "--", opt.Source)
+	cmd := exec.CommandContext(probeCtx, opt.Binary, args...)
+	if password != "" {
+		cmd.Stdin = strings.NewReader(password + "\n")
+	}
 	cmd.Stdin = nil
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -407,18 +467,19 @@ func sevenZipPreflight(ctx context.Context, opt Options, password string) (bool,
 }
 
 var (
-	lzmaPowRe  = regexp.MustCompile(`(?i)LZMA2?:(\d{1,2})(?:\b|$)`)
-	lzmaSizeRe = regexp.MustCompile(`(?i)LZMA2?:(\d+)([kmg])`)
+	lzmaPowRe   = regexp.MustCompile(`(?i)LZMA2?:(\d{1,2})(?:\b|$)`)
+	dictSizeRe  = regexp.MustCompile(`(?i)(?:LZMA2?|RAR5?):(\d+)([kmg])`)
+	ppmdMemRe   = regexp.MustCompile(`(?i)PPMd:[^\s]*mem(\d+)([kmg])?`)
 )
 
 // ParseMethodDictMB estimates the decoder dictionary memory in MB from 7-Zip's Method string.
-// Examples: "LZMA2:26" -> 64 MB, "LZMA2:128m" -> 128 MB, "LZMA2:24" -> 16 MB.
+// Examples: "LZMA2:26" -> 64 MB, "LZMA2:128m" -> 128 MB, "RAR5:512m" -> 512 MB, "PPMd:o6:mem28" -> 256 MB.
 func ParseMethodDictMB(method string) int {
 	if method == "" {
 		return 0
 	}
 	maxMB := 0
-	for _, m := range lzmaSizeRe.FindAllStringSubmatch(method, -1) {
+	for _, m := range dictSizeRe.FindAllStringSubmatch(method, -1) {
 		n, _ := strconv.Atoi(m[1])
 		switch strings.ToLower(m[2]) {
 		case "g":
@@ -428,6 +489,26 @@ func ParseMethodDictMB(method string) int {
 		}
 		if n > maxMB {
 			maxMB = n
+		}
+	}
+	for _, m := range ppmdMemRe.FindAllStringSubmatch(method, -1) {
+		n, _ := strconv.Atoi(m[1])
+		unit := strings.ToLower(m[2])
+		var mb int
+		switch unit {
+		case "g":
+			mb = n * 1024
+		case "m":
+			mb = n
+		case "k":
+			mb = (n + 1023) / 1024
+		default:
+			if n >= 20 && n <= 32 {
+				mb = 1 << (n - 20)
+			}
+		}
+		if mb > maxMB {
+			maxMB = mb
 		}
 	}
 	for _, m := range lzmaPowRe.FindAllStringSubmatch(method, -1) {

@@ -15,6 +15,7 @@ import (
 
 func TestSorterLinkPairTasksSortedAndNotify(t *testing.T) {
 	srv := newTestServer(t, t.TempDir(), t.TempDir())
+	srv.allowLoopbackLinks = true
 	ctx := context.Background()
 
 	// Seed one running cloud task (creates lock), one completed cloud extract task, and one local-only task.

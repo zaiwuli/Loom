@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -30,18 +29,29 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 			}
 		}()
 
-		// Enforce Bearer token auth on all /api/* routes (including /api/v1/handoff/*) when tokens exist.
+		// Enforce Bearer token or HttpOnly SameSite=Strict UI session cookie on /api/* routes.
 		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/health" && !strings.HasPrefix(r.URL.Path, "/api/v1/bark/") && !strings.HasPrefix(r.URL.Path, "/api/v1/link/") {
+			// Reject browser simple-request CSRF content types on state-changing API endpoints.
+			if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete {
+				ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+				if strings.HasPrefix(ct, "application/x-www-form-urlencoded") || strings.HasPrefix(ct, "text/plain") {
+					writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"error": "仅接受 application/json 或 multipart/form-data 请求"})
+					return
+				}
+			}
+
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 			tokens := s.loadAPITokensCached(r.Context())
+			hasUISession := s.hasValidUISession(r)
 
-			secFetch := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
-			isSameOriginUI := strings.EqualFold(secFetch, "same-origin") || (secFetch == "" && isSameHostHeader(r))
-			if authHeader != "" || (len(tokens) > 0 && !isSameOriginUI) {
+			if authHeader != "" {
 				if !validateBearerToken(authHeader, tokens) {
 					writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权：请提供有效的 Authorization: Bearer <token>"})
 					return
 				}
+			} else if len(tokens) > 0 && !hasUISession {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权：请提供有效的 Authorization: Bearer <token>"})
+				return
 			}
 		}
 
@@ -49,34 +59,15 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 	})
 }
 
-func isSameHostHeader(r *http.Request) bool {
-	reqHosts := make([]string, 0, 2)
-	if h := strings.TrimSpace(r.Host); h != "" {
-		reqHosts = append(reqHosts, h)
+func (s *Server) hasValidUISession(r *http.Request) bool {
+	if s.uiSessionToken == "" {
+		return false
 	}
-	if xf := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xf != "" {
-		if first := strings.TrimSpace(strings.Split(xf, ",")[0]); first != "" {
-			reqHosts = append(reqHosts, first)
-		}
+	c, err := r.Cookie("loom_ui_session")
+	if err != nil || c == nil || c.Value == "" {
+		return false
 	}
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	referer := strings.TrimSpace(r.Header.Get("Referer"))
-	for _, raw := range []string{origin, referer} {
-		if raw == "" {
-			continue
-		}
-		if u, err := url.Parse(raw); err == nil && u.Host != "" {
-			for _, h := range reqHosts {
-				if strings.EqualFold(u.Host, h) {
-					return true
-				}
-			}
-		}
-	}
-	if origin == "" && strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "same-origin") {
-		return true
-	}
-	return false
+	return subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.uiSessionToken)) == 1
 }
 
 func (s *Server) loadAPITokensCached(ctx context.Context) []APITokenRecord {

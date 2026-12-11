@@ -398,7 +398,9 @@ func (s *Server) processCloudExtractQueueOnce(ctx context.Context) {
 			submitFn = s.cloudExtractSubmitter
 		}
 		res, subErr := submitFn(subCtx, p)
-		wasCanceled := subCtx.Err() != nil && ctx.Err() == nil
+		subErrCtx := subCtx.Err()
+		userCanceled := errors.Is(subErrCtx, context.Canceled) && ctx.Err() == nil
+		timedOut := errors.Is(subErrCtx, context.DeadlineExceeded)
 		cancel()
 		s.taskCancels.Delete(task.ID)
 
@@ -414,10 +416,18 @@ func (s *Server) processCloudExtractQueueOnce(ctx context.Context) {
 			return
 		}
 
-		// If the user canceled this task while submitting, move on to the next queued task.
-		if wasCanceled {
+		// If the user explicitly canceled this task while submitting, move on to the next queued task.
+		if userCanceled {
 			s.cloudExtractParams.Delete(task.ID)
 			continue
+		}
+		if timedOut {
+			subErr = &cloudExtractError{
+				HTTPStatus: http.StatusGatewayTimeout,
+				Message:    "提交 115 云端解压超时（2 分钟），将稍后自动重试",
+				Retryable:  true,
+				Cause:      subErr,
+			}
 		}
 
 		if isRetryableCloudExtractError(subErr) {
@@ -664,31 +674,33 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 
 type cloudDirOps interface {
 	Files(ctx context.Context, cid string, offset int) (p115.FilePage, error)
+	Rename(ctx context.Context, parentCID, fid, newName string) error
 	BatchMove(ctx context.Context, sourceCID string, fids []string, targetCID string) error
 	BatchDelete(ctx context.Context, sourceCID string, fids []string) error
 	InvalidateDirCache(cids ...string)
 }
 
-func (s *Server) listCloudDirEntries(ctx context.Context, ops cloudDirOps, cid string) ([]p115.CloudFile, error) {
+func (s *Server) listCloudDirEntries(ctx context.Context, ops cloudDirOps, cid string) ([]p115.CloudFile, bool, error) {
 	var all []p115.CloudFile
 	offset := 0
 	for range 30 {
 		if s.gateway != nil {
 			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 		page, err := ops.Files(ctx, cid, offset)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		all = append(all, page.Files...)
 		if page.NextOffset == nil || *page.NextOffset <= offset {
-			break
+			return all, false, nil
 		}
 		offset = *page.NextOffset
 	}
-	return all, nil
+	// Exceeded max page cap while more pages remain: report truncated so caller aborts safely.
+	return all, true, nil
 }
 
 // squashCloudExtractRoot flattens redundant single-directory wrapper nesting inside
@@ -712,18 +724,26 @@ func (s *Server) squashCloudExtractRootWithOps(ctx context.Context, ops cloudDir
 
 	curCID := rootCID
 	var shellDirs []string
+	outerShellName := ""
 	var innerEntries []p115.CloudFile
 
 	const maxDepth = 8
 	for depth := 0; depth < maxDepth; depth++ {
-		entries, err := s.listCloudDirEntries(ctx, ops, curCID)
+		entries, truncated, err := s.listCloudDirEntries(ctx, ops, curCID)
 		if err != nil {
 			return 0, err
+		}
+		if truncated {
+			s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云端解压提层已中止（%s）：目录项超过分页上限，为防误删已保留原目录结构", taskTitle))
+			return 0, nil
 		}
 		if len(entries) == 1 && entries[0].IsDir && strings.TrimSpace(entries[0].FID) != "" {
 			nextCID := strings.TrimSpace(entries[0].FID)
 			if nextCID == curCID || nextCID == rootCID {
 				break
+			}
+			if len(shellDirs) == 0 {
+				outerShellName = strings.TrimSpace(entries[0].Name)
 			}
 			shellDirs = append(shellDirs, nextCID)
 			curCID = nextCID
@@ -736,6 +756,29 @@ func (s *Server) squashCloudExtractRootWithOps(ctx context.Context, ops cloudDir
 
 	if len(shellDirs) == 0 || len(innerEntries) == 0 {
 		return 0, nil
+	}
+
+	// Guard against name collision between any inner item and the outer shell directory.
+	if outerShellName != "" {
+		hasCollision := false
+		for _, item := range innerEntries {
+			if strings.EqualFold(strings.TrimSpace(item.Name), outerShellName) {
+				hasCollision = true
+				break
+			}
+		}
+		if hasCollision {
+			if s.gateway != nil {
+				if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+					return 0, err
+				}
+			}
+			tmpName := fmt.Sprintf(".loom_shell_%d", time.Now().UnixNano())
+			if err := ops.Rename(ctx, rootCID, shellDirs[0], tmpName); err != nil {
+				s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云端解压提层重命名外层目录防碰撞失败（%s）：%v，已安全跳过提层", taskTitle, err))
+				return 0, nil
+			}
+		}
 	}
 
 	fids := make([]string, 0, len(innerEntries))
@@ -757,8 +800,19 @@ func (s *Server) squashCloudExtractRootWithOps(ctx context.Context, ops cloudDir
 		return 0, err
 	}
 
+	// Re-verify the innermost directory is completely empty before deleting the outer shell.
+	ops.InvalidateDirCache(curCID)
+	remaining, remTrunc, remErr := s.listCloudDirEntries(ctx, ops, curCID)
+	if remErr != nil || remTrunc || len(remaining) > 0 {
+		s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云端解压提层后复核壳目录非空或查询失败（%s），为防误删已保留原壳目录", taskTitle))
+		return len(fids), nil
+	}
+
 	if s.gateway != nil {
-		_ = s.gateway.Acquire(ctx, p115.P1ActiveTask)
+		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+			s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云端解压提层后网关限流，暂不删除空壳目录（%s）：%v", taskTitle, err))
+			return len(fids), nil
+		}
 	}
 	if delErr := ops.BatchDelete(ctx, rootCID, []string{shellDirs[0]}); delErr != nil {
 		s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云端解压提层后清理空壳目录失败（%s）：%v", taskTitle, delErr))

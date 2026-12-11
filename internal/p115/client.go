@@ -690,6 +690,25 @@ func (c *Client) EnsureFolder(ctx context.Context, parentCID, name string) (stri
 	return cid, nil
 }
 
+func (c *Client) Rename(ctx context.Context, parentCID, fid, newName string) error {
+	fid = strings.TrimSpace(fid)
+	newName = strings.TrimSpace(newName)
+	if fid == "" || newName == "" {
+		return fmt.Errorf("rename requires fid and newName")
+	}
+	form := url.Values{
+		"fid":  {fid},
+		"name": {newName},
+	}
+	if _, err := c.doJSON(ctx, http.MethodPost, c.webAPIBase+"/files/edit", form, true); err != nil {
+		return err
+	}
+	if parentCID != "" {
+		c.InvalidateDirCache(parentCID)
+	}
+	return nil
+}
+
 func (c *Client) BatchMove(ctx context.Context, sourceCID string, fids []string, targetCID string) error {
 	if len(fids) == 0 {
 		return nil
