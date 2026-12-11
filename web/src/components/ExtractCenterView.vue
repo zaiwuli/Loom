@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, onActivated } from 'vue'
+import { ref, computed, watch, onUnmounted, onActivated } from 'vue'
 import { api } from '../api/client'
 import { displayCIDName } from '../api/cidNames'
 import PluginIcon from './PluginIcon.vue'
