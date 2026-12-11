@@ -230,56 +230,33 @@ defineExpose({ refreshPathCenter })
     <div v-if="effectivePlugin.id === 'cloud115'" class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
       <div class="loom-card rounded-2xl p-4 space-y-2.5">
         <div class="flex items-center justify-between text-xs">
-          <label for="p115-cookie-input" class="font-semibold text-ink">115 Cookie（AES-256-GCM 加密，只写不读）</label>
-          <span v-if="p115Form.has_cookie" class="text-emerald-600 dark:text-emerald-400 font-medium">已设置</span>
+          <label for="p115-cookie-input" class="font-semibold text-ink">115 Cookie</label>
+          <span v-if="p115Form.has_cookie" class="text-emerald-600 dark:text-emerald-400 font-medium">已加密保存</span>
         </div>
         <textarea
           id="p115-cookie-input"
           v-model="p115Form.cookie"
           rows="4"
-          :placeholder="p115Form.has_cookie ? '已加密保存（留空保持不变，粘贴新 Cookie 则替换）' : '粘贴 UID=...; CID=...; SEID=...'"
+          :placeholder="p115Form.has_cookie ? '留空保持不变，粘贴新 Cookie 则替换' : '粘贴 UID=...; CID=...; SEID=...'"
           class="w-full p-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
         />
       </div>
-      <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-        <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div>
-            <div class="text-[15px] font-semibold text-ink">云根目录 CID</div>
-            <div class="text-xs text-ink-muted mt-0.5">
-              作为 115 扫描与目录初始化的默认根锚点<span v-if="p115Form.cloud_root_cid" class="text-accent font-medium"> · {{ displayCIDName(p115Form.cloud_root_cid, p115Form.cloud_root_name) }}</span>
+      <div class="loom-card rounded-2xl p-4 space-y-3 text-xs">
+        <div class="text-sm font-semibold text-ink">115 风控状态</div>
+        <div class="grid grid-cols-3 gap-2">
+          <div class="rounded-lg bg-subtle/50 border border-subtle p-2.5">
+            <div class="text-ink-muted">熔断状态</div>
+            <div class="font-semibold mt-0.5" :class="health.p115_risk?.circuit_open ? 'text-red-600' : 'text-emerald-600'">
+              {{ health.p115_risk?.circuit_open ? '冷却中' : '正常' }}
             </div>
           </div>
-          <div class="flex gap-2 w-full sm:w-auto">
-            <button
-              type="button"
-              class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition"
-              @click="emit('open-picker', (f) => { p115Form.cloud_root_cid = f.cid; p115Form.cloud_root_name = f.name })"
-            >
-              <span class="truncate" :class="p115Form.cloud_root_cid ? 'text-ink font-medium' : 'text-ink-muted'">
-                {{ displayCIDName(p115Form.cloud_root_cid, p115Form.cloud_root_name, '115 根目录（默认）') }}
-              </span>
-              <span v-if="p115Form.cloud_root_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="p115Form.cloud_root_cid = ''; p115Form.cloud_root_name = ''">×</span>
-            </button>
-            <button type="button" class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold whitespace-nowrap" @click="emit('open-picker', (f) => { p115Form.cloud_root_cid = f.cid; p115Form.cloud_root_name = f.name })">选目录</button>
+          <div class="rounded-lg bg-subtle/50 border border-subtle p-2.5">
+            <div class="text-ink-muted">小时预算</div>
+            <div class="font-mono font-semibold text-ink mt-0.5">{{ health.p115_risk?.hour_used || 0 }} / {{ health.p115_risk?.hour_limit || 400 }}</div>
           </div>
-        </div>
-        <div class="p-4 space-y-2 text-xs">
-          <div class="text-sm font-semibold text-ink">115 风控状态（只读）</div>
-          <div class="grid grid-cols-3 gap-2">
-            <div class="rounded-lg bg-subtle/50 border border-subtle p-2.5">
-              <div class="text-ink-muted">熔断状态</div>
-              <div class="font-semibold mt-0.5" :class="health.p115_risk?.circuit_open ? 'text-red-600' : 'text-emerald-600'">
-                {{ health.p115_risk?.circuit_open ? '冷却中' : '正常闭合' }}
-              </div>
-            </div>
-            <div class="rounded-lg bg-subtle/50 border border-subtle p-2.5">
-              <div class="text-ink-muted">小时预算</div>
-              <div class="font-mono font-semibold text-ink mt-0.5">{{ health.p115_risk?.hour_used || 0 }} / {{ health.p115_risk?.hour_limit || 400 }}</div>
-            </div>
-            <div class="rounded-lg bg-subtle/50 border border-subtle p-2.5">
-              <div class="text-ink-muted">日预算</div>
-              <div class="font-mono font-semibold text-ink mt-0.5">{{ health.p115_risk?.day_used || 0 }} / {{ health.p115_risk?.day_limit || 2800 }}</div>
-            </div>
+          <div class="rounded-lg bg-subtle/50 border border-subtle p-2.5">
+            <div class="text-ink-muted">日预算</div>
+            <div class="font-mono font-semibold text-ink mt-0.5">{{ health.p115_risk?.day_used || 0 }} / {{ health.p115_risk?.day_limit || 2800 }}</div>
           </div>
         </div>
       </div>
@@ -300,14 +277,13 @@ defineExpose({ refreshPathCenter })
     <div v-else-if="effectivePlugin.id === 'unpack'" class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
       <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
         <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div>
-            <div class="text-[15px] font-semibold text-ink">默认解压输出目录 CID</div>
-            <div class="text-xs text-ink-muted mt-0.5">云解压产物统一落盘到此目录</div>
+          <div class="min-w-0 flex-1">
+            <div class="text-[15px] font-semibold text-ink">默认解压输出目录</div>
           </div>
-          <div class="flex gap-2 w-full sm:w-auto">
+          <div class="flex gap-2 w-full sm:w-auto shrink-0">
             <button
               type="button"
-              class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition"
+              class="flex-1 sm:w-48 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition"
               @click="emit('open-picker', (f) => { unpackForm.extract_output_cid = f.cid; unpackForm.extract_output_name = f.name })"
             >
               <span class="truncate" :class="unpackForm.extract_output_cid ? 'text-ink font-medium' : 'text-ink-muted'">
@@ -319,39 +295,39 @@ defineExpose({ refreshPathCenter })
           </div>
         </div>
         <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div>
+          <div class="min-w-0 flex-1">
             <div class="text-[15px] font-semibold text-ink">解压成功后原包处置</div>
-            <div class="text-xs text-ink-muted mt-0.5">云端与本地解压统一复用此策略（默认移入原包留存）</div>
+            <div class="text-xs text-ink-muted mt-0.5">云端与本地通用</div>
           </div>
-          <select :value="unpackForm.original_action" class="h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" @change="onOriginalActionChange">
+          <select :value="unpackForm.original_action" class="w-full sm:w-52 shrink-0 h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" @change="onOriginalActionChange">
             <option value="archive">移入原包留存（推荐）</option>
-            <option value="keep">保留在原目录不动</option>
-            <option value="delete">解压成功后直接删除原包（高危）</option>
+            <option value="keep">保留在原目录</option>
+            <option value="delete">直接删除原包（高危）</option>
           </select>
         </div>
       </div>
 
       <div class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
         <div class="px-4 py-3.5 flex items-center justify-between gap-4">
-          <div>
-            <div class="text-[15px] font-semibold text-ink">离线完成后自动接力云解压</div>
-            <div class="text-xs text-ink-muted mt-0.5">默认开启，115 离线完成后自动扫描落盘目录并提交压缩包云解压（上限 5 个）</div>
+          <div class="min-w-0 flex-1">
+            <div class="text-[15px] font-semibold text-ink">离线完成后自动接力解压</div>
+            <div class="text-xs text-ink-muted mt-0.5">自动扫描并全部加入串行解压队列</div>
           </div>
-          <ToggleSwitch v-model="unpackForm.auto_extract_offline" aria-label="离线完成后自动接力云解压" />
+          <ToggleSwitch v-model="unpackForm.auto_extract_offline" class="shrink-0" aria-label="离线完成后自动接力解压" />
         </div>
         <div class="px-4 py-3.5 flex items-center justify-between gap-4">
-          <div>
-            <div class="text-[15px] font-semibold text-ink">按当天日期创建子目录（YYYY-MM-DD）</div>
-            <div class="text-xs text-ink-muted mt-0.5">默认开启，解压产物落盘到「解压输出/YYYY-MM-DD/」</div>
+          <div class="min-w-0 flex-1">
+            <div class="text-[15px] font-semibold text-ink">按当天日期建子目录</div>
+            <div class="text-xs text-ink-muted mt-0.5">输出路径：解压输出/YYYY-MM-DD/压缩包名/</div>
           </div>
-          <ToggleSwitch v-model="unpackForm.output_date_dir" aria-label="按当天日期创建子目录" />
+          <ToggleSwitch v-model="unpackForm.output_date_dir" class="shrink-0" aria-label="按当天日期建子目录" />
         </div>
         <div class="px-4 py-3.5 flex items-center justify-between gap-4">
-          <div>
-            <div class="text-[15px] font-semibold text-ink">自动去除多余单层包裹目录（SquashRoot）</div>
-            <div class="text-xs text-ink-muted mt-0.5">避免解压后出现多余嵌套目录</div>
+          <div class="min-w-0 flex-1">
+            <div class="text-[15px] font-semibold text-ink">自动提层去套娃</div>
+            <div class="text-xs text-ink-muted mt-0.5">单层嵌套子目录自动提层至同名目录</div>
           </div>
-          <ToggleSwitch v-model="unpackForm.squash_root" aria-label="自动去除多余单层包裹目录" />
+          <ToggleSwitch v-model="unpackForm.squash_root" class="shrink-0" aria-label="自动提层去套娃" />
         </div>
       </div>
     </div>

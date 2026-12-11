@@ -476,7 +476,14 @@ func (s *Server) handleGetP115(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
-	var req P115Config
+	var req struct {
+		Cookie        string  `json:"cookie"`
+		CloudRootCID  *string `json:"cloud_root_cid"`
+		CloudRootName *string `json:"cloud_root_name"`
+		OfflineCID    *string `json:"offline_cid"`
+		OfflineName   *string `json:"offline_name"`
+		ScanDepth     int     `json:"scan_depth"`
+	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
@@ -497,19 +504,19 @@ func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 		cookieUpdated = true
 	}
 	cur.Cookie = ""
-	cur.CloudRootCID = strings.TrimSpace(req.CloudRootCID)
-	if cur.CloudRootCID == "" {
-		cur.CloudRootName = ""
-	} else if strings.TrimSpace(req.CloudRootName) != "" {
-		cur.CloudRootName = strings.TrimSpace(req.CloudRootName)
-	}
-	if strings.TrimSpace(req.OfflineCID) != "" {
-		cur.OfflineCID = strings.TrimSpace(req.OfflineCID)
-		if strings.TrimSpace(req.OfflineName) != "" {
-			cur.OfflineName = strings.TrimSpace(req.OfflineName)
+	if req.CloudRootCID != nil {
+		cur.CloudRootCID = strings.TrimSpace(*req.CloudRootCID)
+		if cur.CloudRootCID == "" {
+			cur.CloudRootName = ""
+		} else if req.CloudRootName != nil && strings.TrimSpace(*req.CloudRootName) != "" {
+			cur.CloudRootName = strings.TrimSpace(*req.CloudRootName)
 		}
-	} else if req.OfflineCID == "" && req.OfflineName == "" && strings.TrimSpace(req.CloudRootCID) != "" {
-		// Preserve existing OfflineCID unless explicitly cleared.
+	}
+	if req.OfflineCID != nil && strings.TrimSpace(*req.OfflineCID) != "" {
+		cur.OfflineCID = strings.TrimSpace(*req.OfflineCID)
+		if req.OfflineName != nil && strings.TrimSpace(*req.OfflineName) != "" {
+			cur.OfflineName = strings.TrimSpace(*req.OfflineName)
+		}
 	}
 	if req.ScanDepth > 0 {
 		cur.ScanDepth = req.ScanDepth

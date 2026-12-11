@@ -336,7 +336,7 @@ async function clearServerLogs() {
 // Settings save handlers
 async function saveP115() {
   try {
-    await api('/api/v1/settings/p115', { method: 'PUT', body: p115Form.value })
+    await api('/api/v1/settings/p115', { method: 'PUT', body: { cookie: p115Form.value.cookie } })
     showToast('115 网盘连接已保存')
     await loadAll(false)
   } catch (e) {

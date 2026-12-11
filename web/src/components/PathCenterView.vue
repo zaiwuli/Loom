@@ -14,6 +14,7 @@ const saving = ref(false)
 const statusLoading = ref(false)
 const showComposeHint = ref(false)
 const initLocalBusy = ref(false)
+const activeTab = ref('cloud') // cloud | local | sources
 
 const form = ref({
   p115: { connected: false, cloud_root_cid: '', cloud_root_name: '', offline_cid: '', offline_name: '' },
@@ -159,77 +160,57 @@ defineExpose({ save, saving, refresh })
 
 <template>
   <div class="space-y-4">
-    <!-- 1. Container Mount Health Check -->
-    <section class="loom-card rounded-2xl overflow-hidden">
-      <div class="px-4 py-3 border-b border-subtle flex items-center justify-between gap-2 bg-subtle/30">
-        <div>
-          <h3 class="text-base font-bold text-ink">NAS 容器挂载体检</h3>
-          <p class="text-xs text-ink-muted mt-0.5">实时检测本地媒体总目录、7-Zip 暂存盘读写权限与剩余空间（防爆盘）</p>
-        </div>
-        <div class="flex items-center gap-2 shrink-0">
-          <span class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ring-1 ring-inset"
-                :class="localStatus.sevenzip_available ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 ring-emerald-500/20' : 'bg-amber-500/10 text-amber-600 dark:text-amber-300 ring-amber-500/20'">
-            7-Zip {{ localStatus.sevenzip_available ? '就绪' : '未检测到' }}
-          </span>
-          <button :disabled="statusLoading" class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold transition disabled:opacity-50" @click="loadLocalStatus">
-            {{ statusLoading ? '检测中...' : '重新体检' }}
-          </button>
-        </div>
+    <!-- Tab Switcher -->
+    <div class="flex items-center justify-between gap-3 flex-wrap">
+      <div class="inline-flex p-1 rounded-xl bg-subtle/70 border border-subtle gap-1">
+        <button
+          type="button"
+          class="h-8 px-3.5 rounded-lg text-xs font-semibold transition"
+          :class="activeTab === 'cloud' ? 'bg-surface text-ink shadow-sm' : 'text-ink-secondary hover:text-ink'"
+          @click="activeTab = 'cloud'"
+        >
+          115 云端目录
+        </button>
+        <button
+          type="button"
+          class="h-8 px-3.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5"
+          :class="activeTab === 'local' ? 'bg-surface text-ink shadow-sm' : 'text-ink-secondary hover:text-ink'"
+          @click="activeTab = 'local'"
+        >
+          <span>NAS 本地目录</span>
+          <span
+            class="w-1.5 h-1.5 rounded-full"
+            :class="localStatus.sevenzip_available ? 'bg-emerald-500' : 'bg-amber-500'"
+            :title="localStatus.sevenzip_available ? '7-Zip 就绪' : '7-Zip 未检测到'"
+          />
+        </button>
+        <button
+          type="button"
+          class="h-8 px-3.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5"
+          :class="activeTab === 'sources' ? 'bg-surface text-ink shadow-sm' : 'text-ink-secondary hover:text-ink'"
+          @click="activeTab = 'sources'"
+        >
+          <span>监控与快捷目录</span>
+          <span v-if="form.sources.length" class="px-1.5 py-0.2 rounded-full text-[11px] bg-accent/15 text-accent font-mono">{{ form.sources.length }}</span>
+        </button>
       </div>
+    </div>
 
-      <div class="p-3.5 space-y-2.5">
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          <div v-for="m in localStatus.mounts" :key="m.key" class="rounded-xl border border-subtle bg-subtle/35 p-2.5 space-y-1">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold text-ink truncate">{{ m.label }}</span>
-              <span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ring-1 ring-inset" :class="mountBadgeClass(m)">
-                {{ mountBadgeText(m) }}
-              </span>
-            </div>
-            <div class="text-xs font-mono text-ink-secondary truncate" :title="m.path">{{ m.path }}</div>
-            <div v-if="m.exists && m.total_bytes > 0" class="text-xs text-ink-muted num-tabular">
-              剩余 <span class="font-semibold text-ink">{{ m.free_gb }} GB</span> / 总计 {{ m.total_gb }} GB
-            </div>
-            <div v-if="m.warning" class="text-xs text-amber-600 dark:text-amber-400">{{ m.warning }}</div>
-          </div>
-        </div>
-
-        <div class="flex items-center justify-between text-xs pt-1">
-          <span class="text-ink-muted">遵循「挂大不挂小」规范：在 Docker Compose 一次性挂载父级媒体总目录与独立暂存盘。</span>
-          <button class="shrink-0 text-accent font-semibold hover:underline ml-2" @click="showComposeHint = !showComposeHint">
-            {{ showComposeHint ? '收起示例' : '查看挂载示例' }}
-          </button>
-        </div>
-        <pre v-if="showComposeHint" class="p-3 rounded-xl bg-subtle/70 border border-subtle text-xs font-mono text-ink-secondary overflow-x-auto leading-relaxed">volumes:
-  - /volume1/docker/loom/data:/data
-  # 单挂一个本地总目录，Loom 自动在里面建 待解压 / 解压输出 / 原包留存 / .loom-work：
-  - /volume1/Loom:/media
-  # 如需同时挂载 CloudDrive2（115），保留 :rslave：
-  # - /volume1/CloudNAS:/media/115:rslave</pre>
-      </div>
-    </section>
-
-    <!-- 2 & 3. 115 Cloud + NAS Local Paths Side-by-Side on Desktop -->
-    <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
-    <!-- 2. 115 Cloud Default Directories -->
-    <section class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+    <!-- Tab 1: 115 Cloud Default Directories -->
+    <section v-if="activeTab === 'cloud'" class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
       <div class="px-4 py-3 bg-subtle/30 flex items-center justify-between gap-2">
-        <div>
-          <h3 class="text-base font-bold text-ink">115 云端默认目录</h3>
-          <p class="text-xs text-ink-muted mt-0.5">一页配齐云根目录、离线下载、解压输出与原包留存目录</p>
-        </div>
+        <h3 class="text-sm font-bold text-ink">115 云端默认目录</h3>
         <button :disabled="initDirsBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="emit('init-dirs')">
-          {{ initDirsBusy ? '创建中...' : '一键初始化标准目录' }}
+          {{ initDirsBusy ? '创建中...' : '一键初始化目录' }}
         </button>
       </div>
 
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div>
-          <div class="text-[15px] font-semibold text-ink">云根目录 CID</div>
-          <div class="text-xs text-ink-muted mt-0.5">作为 115 扫描与一键初始化标准目录的根锚点</div>
+        <div class="min-w-0 flex-1">
+          <div class="text-sm font-semibold text-ink">云根目录</div>
         </div>
-        <div class="flex gap-2 w-full sm:w-auto">
-          <button type="button" :title="form.p115.cloud_root_cid ? `CID: ${form.p115.cloud_root_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.p115.cloud_root_cid = f.cid; form.p115.cloud_root_name = f.name })">
+        <div class="flex gap-2 w-full sm:w-auto shrink-0">
+          <button type="button" :title="form.p115.cloud_root_cid ? `CID: ${form.p115.cloud_root_cid}` : ''" class="flex-1 sm:w-60 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.p115.cloud_root_cid = f.cid; form.p115.cloud_root_name = f.name })">
             <span class="truncate" :class="form.p115.cloud_root_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.p115.cloud_root_cid, form.p115.cloud_root_name, '115 根目录（默认）') }}</span>
             <span v-if="form.p115.cloud_root_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="form.p115.cloud_root_cid = ''; form.p115.cloud_root_name = ''">×</span>
           </button>
@@ -238,13 +219,12 @@ defineExpose({ save, saving, refresh })
       </div>
 
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div>
-          <div class="text-[15px] font-semibold text-ink">默认离线下载目录 CID</div>
-          <div class="text-xs text-ink-muted mt-0.5">离线导入页面与外部 API 提交磁力/电驴任务的默认落盘目录</div>
+        <div class="min-w-0 flex-1">
+          <div class="text-sm font-semibold text-ink">离线下载目录</div>
         </div>
-        <div class="flex gap-2 w-full sm:w-auto">
-          <button type="button" :title="form.p115.offline_cid ? `CID: ${form.p115.offline_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.p115.offline_cid = f.cid; form.p115.offline_name = f.name })">
-            <span class="truncate" :class="form.p115.offline_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.p115.offline_cid, form.p115.offline_name, '推荐指向「离线下载」') }}</span>
+        <div class="flex gap-2 w-full sm:w-auto shrink-0">
+          <button type="button" :title="form.p115.offline_cid ? `CID: ${form.p115.offline_cid}` : ''" class="flex-1 sm:w-60 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.p115.offline_cid = f.cid; form.p115.offline_name = f.name })">
+            <span class="truncate" :class="form.p115.offline_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.p115.offline_cid, form.p115.offline_name, '选择离线下载目录') }}</span>
             <span v-if="form.p115.offline_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="form.p115.offline_cid = ''; form.p115.offline_name = ''">×</span>
           </button>
           <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="pick115(f => { form.p115.offline_cid = f.cid; form.p115.offline_name = f.name })">选目录</button>
@@ -252,12 +232,11 @@ defineExpose({ save, saving, refresh })
       </div>
 
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div>
-          <div class="text-[15px] font-semibold text-ink">默认解压输出目录 CID</div>
-          <div class="text-xs text-ink-muted mt-0.5">115 云解压与自动接力解压产物的默认落盘目录</div>
+        <div class="min-w-0 flex-1">
+          <div class="text-sm font-semibold text-ink">解压输出目录</div>
         </div>
-        <div class="flex gap-2 w-full sm:w-auto">
-          <button type="button" :title="form.unpack.extract_output_cid ? `CID: ${form.unpack.extract_output_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.unpack.extract_output_cid = f.cid; form.unpack.extract_output_name = f.name })">
+        <div class="flex gap-2 w-full sm:w-auto shrink-0">
+          <button type="button" :title="form.unpack.extract_output_cid ? `CID: ${form.unpack.extract_output_cid}` : ''" class="flex-1 sm:w-60 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.unpack.extract_output_cid = f.cid; form.unpack.extract_output_name = f.name })">
             <span class="truncate" :class="form.unpack.extract_output_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.unpack.extract_output_cid, form.unpack.extract_output_name, '留空则解压至源目录') }}</span>
             <span v-if="form.unpack.extract_output_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="form.unpack.extract_output_cid = ''; form.unpack.extract_output_name = ''">×</span>
           </button>
@@ -266,13 +245,12 @@ defineExpose({ save, saving, refresh })
       </div>
 
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div>
-          <div class="text-[15px] font-semibold text-ink">原包留存目录 CID</div>
-          <div class="text-xs text-ink-muted mt-0.5">解压成功后「原包处置 = 留存」时移入的目标目录</div>
+        <div class="min-w-0 flex-1">
+          <div class="text-sm font-semibold text-ink">原包留存目录</div>
         </div>
-        <div class="flex gap-2 w-full sm:w-auto">
-          <button type="button" :title="form.unpack.original_archive_cid ? `CID: ${form.unpack.original_archive_cid}` : ''" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.unpack.original_archive_cid = f.cid })">
-            <span class="truncate" :class="form.unpack.original_archive_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.unpack.original_archive_cid, '', '推荐指向「原包留存」') }}</span>
+        <div class="flex gap-2 w-full sm:w-auto shrink-0">
+          <button type="button" :title="form.unpack.original_archive_cid ? `CID: ${form.unpack.original_archive_cid}` : ''" class="flex-1 sm:w-60 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong flex items-center justify-between gap-2 min-w-0 transition" @click="pick115(f => { form.unpack.original_archive_cid = f.cid })">
+            <span class="truncate" :class="form.unpack.original_archive_cid ? 'text-ink font-medium' : 'text-ink-muted'">{{ displayCIDName(form.unpack.original_archive_cid, '', '选择原包留存目录') }}</span>
             <span v-if="form.unpack.original_archive_cid" class="text-xs text-ink-muted hover:text-rose-500 px-1" @click.stop="form.unpack.original_archive_cid = ''">×</span>
           </button>
           <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="pick115(f => { form.unpack.original_archive_cid = f.cid })">选目录</button>
@@ -280,106 +258,194 @@ defineExpose({ save, saving, refresh })
       </div>
     </section>
 
-    <!-- 3. NAS Local Mount & Staging Paths -->
-    <section class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-      <div class="px-4 py-3 bg-subtle/30 flex items-center justify-between gap-2">
-        <div>
-          <h3 class="text-base font-bold text-ink">NAS 本地挂载与暂存路径</h3>
-          <p class="text-xs text-ink-muted mt-0.5">单挂 /media 总目录即可一键生成「待解压 / 解压输出 / 原包留存 / .loom-work」</p>
+    <!-- Tab 2: NAS Local Paths + Mount Health -->
+    <div v-else-if="activeTab === 'local'" class="space-y-4">
+      <section class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+        <div class="px-4 py-3 bg-subtle/30 flex items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-ink">NAS 本地挂载路径</h3>
+          <button :disabled="initLocalBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="initLocalDirs">
+            {{ initLocalBusy ? '创建中...' : '一键初始化目录' }}
+          </button>
         </div>
-        <button :disabled="initLocalBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="initLocalDirs">
-          {{ initLocalBusy ? '创建中...' : '一键初始化本地目录' }}
-        </button>
-      </div>
 
-      <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div>
-          <div class="text-[15px] font-semibold text-ink">NAS 媒体总目录</div>
-          <div class="text-xs text-ink-muted mt-0.5">容器内父级总目录（默认 /media），本地浏览与监控均限制在此范围内</div>
+        <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-semibold text-ink">媒体总目录</div>
+          </div>
+          <div class="flex gap-2 w-full sm:w-auto shrink-0">
+            <input v-model="form.local.media_root" placeholder="/media" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+            <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="openLocalBrowser(form.local.media_root, p => form.local.media_root = p)">浏览</button>
+          </div>
         </div>
-        <div class="flex gap-2 w-full sm:w-auto">
-          <input v-model="form.local.media_root" placeholder="/media" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="openLocalBrowser(form.local.media_root, p => form.local.media_root = p)">浏览</button>
-        </div>
-      </div>
 
-      <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div>
-          <div class="text-[15px] font-semibold text-ink">本地 7-Zip 暂存盘</div>
-          <div class="text-xs text-ink-muted mt-0.5">流式拉取与本地解压的临时工作区（默认 /work），解压完成后自动清理</div>
+        <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-semibold text-ink">7-Zip 暂存盘</div>
+          </div>
+          <div class="flex gap-2 w-full sm:w-auto shrink-0">
+            <input v-model="form.local.work_dir" placeholder="/work" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+            <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="openLocalBrowser(form.local.work_dir, p => form.local.work_dir = p)">浏览</button>
+          </div>
         </div>
-        <div class="flex gap-2 w-full sm:w-auto">
-          <input v-model="form.local.work_dir" placeholder="/work" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="openLocalBrowser(form.local.work_dir, p => form.local.work_dir = p)">浏览</button>
-        </div>
-      </div>
 
-      <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div>
-          <div class="text-[15px] font-semibold text-ink">本地解压输出目录（选填）</div>
-          <div class="text-xs text-ink-muted mt-0.5">留空时优先落盘到 /media/解压输出，未挂载则回退至 /data/extracted</div>
+        <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-semibold text-ink">本地解压输出目录</div>
+          </div>
+          <div class="flex gap-2 w-full sm:w-auto shrink-0">
+            <input v-model="form.local.extract_output" placeholder="/media/解压输出" class="flex-1 sm:w-56 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
+            <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="openLocalBrowser(form.local.extract_output || form.local.media_root, p => form.local.extract_output = p)">浏览</button>
+          </div>
         </div>
-        <div class="flex gap-2 w-full sm:w-auto">
-          <input v-model="form.local.extract_output" placeholder="如 /media/解压输出" class="flex-1 sm:w-52 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold" @click="openLocalBrowser(form.local.extract_output || form.local.media_root, p => form.local.extract_output = p)">浏览</button>
-        </div>
-      </div>
 
-      <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div>
-          <div class="text-[15px] font-semibold text-ink">暂存盘最小剩余空间阈值（GB）</div>
-          <div class="text-xs text-ink-muted mt-0.5">本地 7-Zip 解压前自动检查剩余空间，低于此值将拒绝执行防爆盘</div>
+        <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-semibold text-ink">最小剩余空间保护（GB）</div>
+          </div>
+          <input v-model.number="form.local.min_free_space_gb" type="number" min="1" max="1024" class="w-28 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
         </div>
-        <input v-model.number="form.local.min_free_space_gb" type="number" min="1" max="1024" class="w-28 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-      </div>
-    </section>
+      </section>
 
+      <section class="loom-card rounded-2xl overflow-hidden">
+        <div class="px-4 py-3 border-b border-subtle flex items-center justify-between gap-2 bg-subtle/30">
+          <div class="flex items-center gap-2">
+            <h3 class="text-sm font-bold text-ink">挂载体检</h3>
+            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ring-1 ring-inset"
+                  :class="localStatus.sevenzip_available ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 ring-emerald-500/20' : 'bg-amber-500/10 text-amber-600 dark:text-amber-300 ring-amber-500/20'">
+              7-Zip {{ localStatus.sevenzip_available ? '就绪' : '未检测到' }}
+            </span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button class="text-xs text-accent font-semibold hover:underline" @click="showComposeHint = !showComposeHint">
+              {{ showComposeHint ? '收起示例' : '挂载示例' }}
+            </button>
+            <button :disabled="statusLoading" class="h-8 px-3 rounded-lg border border-subtle bg-surface hover:border-strong text-xs font-semibold transition disabled:opacity-50" @click="loadLocalStatus">
+              {{ statusLoading ? '检测中...' : '刷新' }}
+            </button>
+          </div>
+        </div>
+        <div class="p-3.5 space-y-2.5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div v-for="m in localStatus.mounts" :key="m.key" class="rounded-xl border border-subtle bg-subtle/35 p-2.5 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-ink truncate">{{ m.label }}</span>
+                <span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ring-1 ring-inset" :class="mountBadgeClass(m)">
+                  {{ mountBadgeText(m) }}
+                </span>
+              </div>
+              <div class="text-xs font-mono text-ink-secondary truncate" :title="m.path">{{ m.path }}</div>
+              <div v-if="m.exists && m.total_bytes > 0" class="text-xs text-ink-muted num-tabular">
+                剩余 <span class="font-semibold text-ink">{{ m.free_gb }} GB</span> / {{ m.total_gb }} GB
+              </div>
+              <div v-if="m.warning" class="text-xs text-amber-600 dark:text-amber-400">{{ m.warning }}</div>
+            </div>
+          </div>
+          <pre v-if="showComposeHint" class="p-3 rounded-xl bg-subtle/70 border border-subtle text-xs font-mono text-ink-secondary overflow-x-auto leading-relaxed">volumes:
+  - /volume1/docker/loom/data:/data
+  - /volume1/Loom:/media</pre>
+        </div>
+      </section>
     </div>
 
-    <!-- 4. Unified Monitored Sources (115 + Local) -->
-    <section class="loom-card rounded-2xl overflow-hidden">
-      <div class="px-4 py-3 bg-subtle/30 border-b border-subtle">
-        <h3 class="text-base font-bold text-ink">自动监控与快捷扫描目录（NAS 本地 + 115 云端）</h3>
-        <p class="text-xs text-ink-muted mt-0.5">NAS 本地目录每 5 分钟后台稳定检测后自动解压；115 云端目录防风控不做高频轮询，可作为解压中心快捷入口（云端自动触发请配置 Bark 联动）</p>
+    <!-- Tab 3: Monitored & Quick-Scan Sources -->
+    <section v-else class="loom-card rounded-2xl overflow-hidden">
+      <div class="px-4 py-3 bg-subtle/30 border-b border-subtle flex items-center justify-between gap-2 flex-wrap">
+        <div>
+          <h3 class="text-sm font-bold text-ink">监控与快捷目录</h3>
+          <p class="text-xs text-ink-muted mt-0.5">NAS 本地每 5 分钟自动解压；115 云端作为解压中心快捷入口</p>
+        </div>
+        <div class="inline-flex p-0.5 rounded-lg bg-surface border border-subtle gap-0.5">
+          <button
+            type="button"
+            class="h-7 px-2.5 rounded-md text-xs font-semibold transition"
+            :class="newSrc.kind === 'cloud_115' ? 'bg-accent text-accent-fg' : 'text-ink-secondary hover:text-ink'"
+            @click="newSrc.kind = 'cloud_115'; newSrc.target = ''"
+          >
+            115 云端
+          </button>
+          <button
+            type="button"
+            class="h-7 px-2.5 rounded-md text-xs font-semibold transition"
+            :class="newSrc.kind === 'local_dir' ? 'bg-accent text-accent-fg' : 'text-ink-secondary hover:text-ink'"
+            @click="newSrc.kind = 'local_dir'; newSrc.target = ''"
+          >
+            NAS 本地
+          </button>
+        </div>
       </div>
-      <div class="p-4 space-y-3">
-        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-          <select v-model="newSrc.kind" @change="newSrc.target = ''" class="sm:col-span-3 h-10 px-3 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent">
-            <option value="cloud_115">115 云端目录</option>
-            <option value="local_dir">NAS 本地挂载目录</option>
-          </select>
-          <input v-model="newSrc.name" placeholder="来源名称（如 离线收件箱）" class="sm:col-span-3 h-10 px-3 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-          <div class="sm:col-span-4 flex gap-1.5">
-            <button v-if="newSrc.kind === 'cloud_115'" type="button" :title="newSrc.target ? `CID: ${newSrc.target}` : ''" class="flex-1 min-w-0 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong truncate transition" :class="newSrc.target ? 'text-ink font-medium' : 'text-ink-muted'" @click="pick115(f => { newSrc.target = f.cid; if (!newSrc.name) newSrc.name = f.name })">{{ displayCIDName(newSrc.target, '', '点击选择 115 目录') }}</button>
-            <input v-else v-model="newSrc.target" placeholder="/loom/downloads" class="flex-1 min-w-0 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent" />
-            <button v-if="newSrc.kind === 'cloud_115'" class="shrink-0 h-10 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="pick115(f => { newSrc.target = f.cid; if (!newSrc.name) newSrc.name = f.name })">选目录</button>
-            <button v-else class="shrink-0 h-10 px-3 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold" @click="openLocalBrowser(form.local.media_root, p => { newSrc.target = p; if (!newSrc.name) newSrc.name = p.split('/').filter(Boolean).pop() || p })">浏览</button>
+
+      <div class="p-4 space-y-3.5">
+        <!-- Clean Add Row -->
+        <div class="flex flex-col sm:flex-row gap-2">
+          <div class="flex gap-1.5 flex-1 min-w-0">
+            <button
+              v-if="newSrc.kind === 'cloud_115'"
+              type="button"
+              :title="newSrc.target ? `CID: ${newSrc.target}` : ''"
+              class="flex-1 min-w-0 h-10 px-3.5 rounded-xl text-sm text-left bg-subtle/60 border border-subtle hover:border-strong truncate transition"
+              :class="newSrc.target ? 'text-ink font-medium' : 'text-ink-muted'"
+              @click="pick115(f => { newSrc.target = f.cid; if (!newSrc.name) newSrc.name = f.name })"
+            >
+              {{ displayCIDName(newSrc.target, '', '点击选择 115 目录') }}
+            </button>
+            <input
+              v-else
+              v-model="newSrc.target"
+              placeholder="/media/待解压"
+              class="flex-1 min-w-0 h-10 px-3.5 rounded-xl font-mono text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+            />
+            <button
+              v-if="newSrc.kind === 'cloud_115'"
+              type="button"
+              class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold"
+              @click="pick115(f => { newSrc.target = f.cid; if (!newSrc.name) newSrc.name = f.name })"
+            >
+              选目录
+            </button>
+            <button
+              v-else
+              type="button"
+              class="shrink-0 h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-xs font-semibold"
+              @click="openLocalBrowser(form.local.media_root, p => { newSrc.target = p; if (!newSrc.name) newSrc.name = p.split('/').filter(Boolean).pop() || p })"
+            >
+              浏览
+            </button>
           </div>
-          <button class="sm:col-span-2 h-10 px-3 rounded-xl bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition" @click="addSourceItem">+ 添加</button>
+          <input
+            v-model="newSrc.name"
+            placeholder="名称（选填）"
+            class="sm:w-44 h-10 px-3.5 rounded-xl text-sm bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent"
+          />
+          <button
+            type="button"
+            class="shrink-0 h-10 px-4 rounded-xl bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition"
+            @click="addSourceItem"
+          >
+            + 添加
+          </button>
         </div>
 
-        <div v-if="!form.sources.length" class="py-6 text-center text-xs text-ink-muted rounded-xl border border-dashed border-subtle">
-          暂无自动监控目录，可在上方添加 115 云端或 NAS 本地目录。
+        <div v-if="!form.sources.length" class="py-8 text-center text-xs text-ink-muted rounded-xl border border-dashed border-subtle">
+          暂无目录，选择上方目录后点击「+ 添加」
         </div>
         <div v-else class="divide-y divide-[var(--border-subtle)] rounded-xl border border-subtle overflow-hidden">
           <div v-for="(s, idx) in form.sources" :key="s.id || idx" class="px-3.5 py-2.5 flex items-center justify-between gap-3 bg-surface">
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2">
-                <span class="px-1.5 py-0.5 rounded text-xs font-semibold" :class="s.kind === 'local_dir' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'">
-                  {{ s.kind === 'local_dir' ? 'NAS 本地' : '115 云端' }}
+                <span class="px-1.5 py-0.5 rounded text-xs font-semibold shrink-0" :class="s.kind === 'local_dir' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'">
+                  {{ s.kind === 'local_dir' ? 'NAS' : '115' }}
                 </span>
-                <span class="text-xs font-semibold text-ink truncate">{{ s.name }}</span>
+                <span class="text-sm font-medium text-ink truncate">{{ s.name }}</span>
               </div>
-              <div class="text-xs text-ink-muted truncate mt-0.5" :title="s.target">{{ s.kind === 'cloud_115' ? displayCIDName(s.target, "", s.target) : s.target }}</div>
+              <div class="text-xs font-mono text-ink-muted truncate mt-0.5" :title="s.target">{{ s.kind === 'cloud_115' ? displayCIDName(s.target, '', s.target) : s.target }}</div>
             </div>
             <div class="flex items-center gap-2.5 shrink-0">
               <ToggleSwitch v-model="s.enabled" />
-              <button class="px-2 py-1 text-xs rounded-lg text-rose-500 hover:bg-rose-500/10 transition" @click="removeSourceItem(idx)">删除</button>
+              <button type="button" class="px-2 py-1 text-xs rounded-lg text-rose-500 hover:bg-rose-500/10 transition" @click="removeSourceItem(idx)">删除</button>
             </div>
           </div>
         </div>
       </div>
     </section>
-
   </div>
 </template>
