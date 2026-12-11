@@ -202,7 +202,7 @@ func (s *Server) StartBackground(ctx context.Context) {
 		return s.client
 	}, 20*time.Second)
 	poller.SetOnTaskEvent(s.onPollerTaskEvent)
-	poller.Start(ctx)
+	s.safeGo("offline_poller", func() { poller.Run(ctx) })
 	s.startCloudExtractQueueWorker(ctx)
 	s.startLocalMonitor(ctx)
 	s.startTelegramBotPoller(ctx)
@@ -228,6 +228,7 @@ func (s *Server) startLogPruner(ctx context.Context) {
 
 func (s *Server) StopBackground() {
 	s.barkWin.mu.Lock()
+	s.barkWin.stopped = true
 	if s.barkWin.timer != nil {
 		s.barkWin.timer.Stop()
 		s.barkWin.timer = nil
@@ -465,11 +466,18 @@ func isBlockedSSRFHost(host string, allowLoopback bool) bool {
 }
 
 func validateHTTPURL(raw string) (string, error) {
-	return validateHTTPURLWithOptions(raw, false)
+	return validateHTTPURLCore(raw, false, true)
 }
 
 func validateHTTPURLWithOptions(raw string, allowLoopback bool) (string, error) {
-	ep := strings.TrimRight(strings.TrimSpace(raw), "/")
+	return validateHTTPURLCore(raw, allowLoopback, false)
+}
+
+func validateHTTPURLCore(raw string, allowLoopback, allowQuery bool) (string, error) {
+	ep := strings.TrimSpace(raw)
+	if !allowQuery {
+		ep = strings.TrimRight(ep, "/")
+	}
 	if ep == "" {
 		return "", nil
 	}
@@ -477,8 +485,11 @@ func validateHTTPURLWithOptions(raw string, allowLoopback bool) (string, error) 
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("无效的服务地址，仅支持 http:// 或 https://")
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("服务地址不允许包含内嵌凭据、查询或片段")
+	if u.User != nil || u.Fragment != "" {
+		return "", fmt.Errorf("服务地址不允许包含内嵌凭据或片段")
+	}
+	if !allowQuery && u.RawQuery != "" {
+		return "", fmt.Errorf("服务地址不允许包含查询参数")
 	}
 	if isBlockedSSRFHost(u.Hostname(), allowLoopback) {
 		return "", fmt.Errorf("不允许指向回环或云元数据地址：%s", u.Hostname())
