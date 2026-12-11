@@ -311,12 +311,7 @@ func (s *Server) handlePairWithSorter(w http.ResponseWriter, r *http.Request) {
 	if secret != "" {
 		httpReq.Header.Set("X-Link-Secret", secret)
 	}
-	cli := &http.Client{
-		Timeout: 8 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	cli := newNoRedirectClient(8 * time.Second)
 	resp, err := cli.Do(httpReq)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "无法连接到整理工具：" + err.Error()})
@@ -646,9 +641,7 @@ func (s *Server) postSorterLinkNotify(payload []byte, secret, sorterURL, title s
 		if secret != "" {
 			req.Header.Set("X-Link-Secret", secret)
 		}
-		cli := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
+		cli := newNoRedirectClient(6 * time.Second)
 		resp, err := cli.Do(req)
 		if err != nil {
 			s.store.AppendLog(reqCtx, "system", "warn", fmt.Sprintf("通知整理工具失败（%s）：%v", title, err))
