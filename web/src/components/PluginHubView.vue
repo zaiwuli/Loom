@@ -1,7 +1,6 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { displayCIDName } from '../api/cidNames'
-import { getPluginComponent } from '../plugins/registry'
 import PathCenterView from './PathCenterView.vue'
 import PluginFormsExtra from './PluginFormsExtra.vue'
 import PluginIcon from './PluginIcon.vue'
@@ -49,7 +48,6 @@ const PLUGIN_STATUS_STYLES = {
 
 const pathCenterRef = ref(null)
 const extraFormRef = ref(null)
-const customPluginRef = ref(null)
 
 const deleteConfirmOpen = ref(false)
 const deleteConfirmInput = ref('')
@@ -132,7 +130,6 @@ async function handleSaveActive() {
   else if (id === 'unpack' || id === 'passwords') emit('save-unpack')
   else if (id === 'storage') pathCenterRef.value?.save?.()
   else if (['bark_trigger', 'sorter_link', 'telegram', 'webhook'].includes(id)) extraFormRef.value?.save?.()
-  else customPluginRef.value?.save?.()
 }
 
 function refreshPathCenter() {
@@ -369,14 +366,6 @@ defineExpose({ refreshPathCenter })
       :plugin-id="effectivePlugin.id"
       @toast="(m) => emit('toast', m)"
       @reload-all="emit('reload-all')"
-    />
-
-    <!-- 6. Extensible Registry Plugin -->
-    <component
-      :is="getPluginComponent(effectivePlugin.id)"
-      v-else-if="getPluginComponent(effectivePlugin.id)"
-      ref="customPluginRef"
-      @toast="(m) => emit('toast', m)"
     />
 
     <!-- High-Risk Delete Original Action Confirmation Modal -->
