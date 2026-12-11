@@ -43,6 +43,7 @@ type barkTarget struct {
 
 type barkWindowState struct {
 	mu            sync.Mutex
+	stopped       bool
 	activeWinID   string
 	activeCount   int
 	activeTargets map[string]barkTarget
@@ -349,13 +350,25 @@ func (s *Server) ingestBarkSignal(ctx context.Context, cfg BarkTriggerConfig, ti
 	}
 
 	s.barkWin.mu.Lock()
+	if s.barkWin.stopped {
+		s.barkWin.mu.Unlock()
+		return
+	}
 	if s.barkWin.activeWinID == "" {
 		winID := fmt.Sprintf("bwin_%d", time.Now().UnixNano())
 		s.barkWin.activeWinID = winID
 		s.barkWin.activeCount = 1
 		s.barkWin.activeTargets = map[string]barkTarget{}
 		s.barkWin.timer = time.AfterFunc(winDur, func() {
-			s.fireBarkWindow(winID)
+			s.barkWin.mu.Lock()
+			if s.barkWin.stopped {
+				s.barkWin.mu.Unlock()
+				return
+			}
+			s.safeGo("bark_window", func() {
+				s.fireBarkWindow(winID)
+			})
+			s.barkWin.mu.Unlock()
 		})
 	} else {
 		s.barkWin.activeCount++
@@ -412,10 +425,7 @@ func (s *Server) fireBarkWindow(winID string) {
 	s.barkWin.timer = nil
 	s.barkWin.mu.Unlock()
 
-	parentCtx := s.bgCtx
-	if parentCtx == nil {
-		parentCtx = context.Background()
-	}
+	parentCtx := s.getBgCtx()
 	ctx, cancel := context.WithTimeout(parentCtx, 2*time.Minute)
 	defer cancel()
 

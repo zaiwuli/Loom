@@ -92,7 +92,7 @@ func (s *Server) syncTelegramBotMenu(cfg TelegramConfig, token string) bool {
 }
 
 func (s *Server) startTelegramBotPoller(ctx context.Context) {
-	go func() {
+	s.safeGo("telegram_bot_poller", func() {
 		var offset int64
 		var syncedToken string
 		var lastMenuTry time.Time
@@ -128,7 +128,7 @@ func (s *Server) startTelegramBotPoller(ctx context.Context) {
 			}
 			offset = nextOffset
 		}
-	}()
+	})
 }
 
 func (s *Server) sendTelegramReply(ctx context.Context, cfg TelegramConfig, token, chatID string, reply tgBotReply) {
