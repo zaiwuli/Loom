@@ -41,7 +41,7 @@ const CATEGORY_LABELS = {
 
 const PLUGIN_STATUS_STYLES = {
   active: { pill: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-emerald-500/30 font-semibold', dot: 'bg-emerald-500' },
-  idle: { pill: 'bg-accent/12 text-accent ring-accent/25 font-medium', dot: 'bg-accent' },
+  idle: { pill: 'bg-accent/10 text-accent ring-accent/25 font-medium', dot: 'bg-accent' },
   warn: { pill: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 ring-amber-500/30 font-semibold', dot: 'bg-amber-500' },
   off: { pill: 'bg-slate-500/10 text-ink-muted ring-slate-500/20 font-medium', dot: 'bg-slate-400' }
 }
