@@ -3,6 +3,7 @@ import { watch, onUnmounted } from 'vue'
 import { pushOverlay, popOverlay } from '../utils/overlayStack'
 import { displayCIDName } from '../api/cidNames'
 import PluginIcon from './PluginIcon.vue'
+import { STATUS_LABELS, STAGE_LABELS, taskKindLabel, formatTimeShort, sorterTaskHref as buildSorterHref } from '../utils/format'
 
 const props = defineProps({
   task: { type: Object, default: null },
@@ -11,8 +12,7 @@ const props = defineProps({
 })
 
 function sorterTaskHref(t) {
-  if (!props.sorterUrl || !t?.id) return ''
-  return `${props.sorterUrl.replace(/\/$/, '')}/?sort_task=${t.id}`
+  return buildSorterHref(props.sorterUrl, t)
 }
 
 function canSort(t) {
@@ -20,34 +20,6 @@ function canSort(t) {
 }
 
 const emit = defineEmits(['close', 'resume', 'cancel'])
-
-const STATUS_LABELS = {
-  queued: '排队中',
-  running: '进行中',
-  paused: '暂缓',
-  done: '已完成',
-  failed: '失败',
-  canceled: '已取消'
-}
-
-const STAGE_LABELS = {
-  offline_submit: '离线提交',
-  offline_poll: '离线下载中',
-  cloud_extract_queue: '115 云解压排队',
-  extract_poll: '115 云解压中',
-  local_extract: '本地 7zz 解压',
-  done: '已完成'
-}
-
-function taskKindLabel(t) {
-  return t?.kind === 'extract' ? '解压任务' : '离线任务'
-}
-
-function formatTimeShort(ts) {
-  if (!ts) return '--'
-  const d = new Date(ts * 1000)
-  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-}
 
 const OVERLAY_ID = 'task-detail-drawer'
 

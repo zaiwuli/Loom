@@ -21,7 +21,7 @@ services:
       # 若挂载了 /media 与 /work，取消下方两行注释：
       # - LOOM_MEDIA_ROOT=/media
       # - LOOM_WORK_DIR=/work
-      # 与 loom-sorter 共用 115 账号时默认分配 400/h、2800/day
+      # 115 网关配额上限（loom-sorter 通过 /api/v1/link/p115/* 共享此网关）
       - LOOM_P115_HOURLY_LIMIT=400
       - LOOM_P115_DAILY_LIMIT=2800
       - GOMEMLIMIT=256MiB

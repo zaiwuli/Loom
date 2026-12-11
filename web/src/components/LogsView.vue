@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed } from 'vue'
 import PluginIcon from './PluginIcon.vue'
+import { formatTimeShort } from '../utils/format'
 
 const props = defineProps({
   logs: { type: Array, required: true },
@@ -26,12 +27,6 @@ const LOG_TOPIC_LABELS = {
 
 function logTopicLabel(topic) {
   return LOG_TOPIC_LABELS[String(topic || '').toLowerCase()] || topic || '系统事件'
-}
-
-function formatTimeShort(ts) {
-  if (!ts) return '--'
-  const d = new Date(ts * 1000)
-  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
 const filteredLogs = computed(() => {

@@ -40,14 +40,6 @@ type Link struct {
 	InfoHash string `json:"info_hash"`
 }
 
-// MatchName normalizes a filename for case-insensitive matching.
-func MatchName(name string) string {
-	if decoded, err := url.QueryUnescape(name); err == nil {
-		name = decoded
-	}
-	return strings.ToLower(strings.TrimSpace(name))
-}
-
 func Parse(raw string) (Link, error) {
 	v := strings.TrimSpace(raw)
 	if v == "" || len(v) > 16384 {

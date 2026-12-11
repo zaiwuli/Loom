@@ -112,31 +112,13 @@
 }
 
 @layer utilities {
-  .border-subtle {
-    border-color: var(--border-subtle);
-  }
-  .border-strong {
-    border-color: var(--border-strong);
-  }
   .num-tabular {
     font-variant-numeric: tabular-nums;
   }
-  .loom-panel {
-    background-color: rgb(var(--bg-surface));
-    border: 1px solid var(--border-subtle);
-  }
+  .loom-panel,
   .loom-card {
     background-color: rgb(var(--bg-surface));
     border: 1px solid var(--border-subtle);
-  }
-  .loom-card-hover {
-    transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
-  }
-  .loom-card-hover:hover {
-    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
-  }
-  [data-theme="dark"] .loom-card-hover:hover {
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   }
   .loom-overlay {
     box-shadow: var(--overlay-shadow);
