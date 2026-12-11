@@ -304,3 +304,106 @@ func TestCloudExtractAutoFallbackToLocal7zzAndTaskRetry(t *testing.T) {
 		t.Fatalf("expected pollTask requeued and identity cleared, got %+v", pollAfter)
 	}
 }
+
+type fakeCloudDirOps struct {
+	dirs        map[string][]p115.CloudFile
+	movedFrom   string
+	movedFIDs   []string
+	movedTo     string
+	deletedFrom string
+	deletedFIDs []string
+}
+
+func (f *fakeCloudDirOps) Files(_ context.Context, cid string, _ int) (p115.FilePage, error) {
+	return p115.FilePage{Files: f.dirs[cid]}, nil
+}
+func (f *fakeCloudDirOps) BatchMove(_ context.Context, sourceCID string, fids []string, targetCID string) error {
+	f.movedFrom = sourceCID
+	f.movedFIDs = append([]string(nil), fids...)
+	f.movedTo = targetCID
+	return nil
+}
+func (f *fakeCloudDirOps) BatchDelete(_ context.Context, sourceCID string, fids []string) error {
+	f.deletedFrom = sourceCID
+	f.deletedFIDs = append([]string(nil), fids...)
+	return nil
+}
+func (f *fakeCloudDirOps) InvalidateDirCache(_ ...string) {}
+
+func TestSquashCloudExtractRootAndSkipIfDone(t *testing.T) {
+	srv := newTestServer(t, t.TempDir(), t.TempDir())
+	ctx := context.Background()
+
+	// 1. Nested 2-level single wrapper dirs -> moves inner items to rootCID and deletes outer shell.
+	ops := &fakeCloudDirOps{
+		dirs: map[string][]p115.CloudFile{
+			"root-1":  {{FID: "shell-1", Name: "wrapper1", IsDir: true}},
+			"shell-1": {{FID: "shell-2", Name: "wrapper2", IsDir: true}},
+			"shell-2": {
+				{FID: "vid-1", Name: "a.mp4", IsDir: false},
+				{FID: "vid-2", Name: "b.jpg", IsDir: false},
+			},
+		},
+	}
+	moved, err := srv.squashCloudExtractRootWithOps(ctx, ops, "root-1", "云端解压：demo.zip")
+	if err != nil || moved != 2 {
+		t.Fatalf("expected 2 moved items, got moved=%d err=%v", moved, err)
+	}
+	if ops.movedFrom != "shell-2" || ops.movedTo != "root-1" || len(ops.movedFIDs) != 2 {
+		t.Fatalf("unexpected BatchMove call: from=%s to=%s fids=%v", ops.movedFrom, ops.movedTo, ops.movedFIDs)
+	}
+	if ops.deletedFrom != "root-1" || len(ops.deletedFIDs) != 1 || ops.deletedFIDs[0] != "shell-1" {
+		t.Fatalf("unexpected BatchDelete call: from=%s fids=%v", ops.deletedFrom, ops.deletedFIDs)
+	}
+
+	// 2. Root with 1 dir + 1 loose file -> must NOT squash.
+	opsMixed := &fakeCloudDirOps{
+		dirs: map[string][]p115.CloudFile{
+			"root-2": {
+				{FID: "sub-1", Name: "sub", IsDir: true},
+				{FID: "file-1", Name: "readme.txt", IsDir: false},
+			},
+		},
+	}
+	moved2, err := srv.squashCloudExtractRootWithOps(ctx, opsMixed, "root-2", "云端解压：mixed.zip")
+	if err != nil || moved2 != 0 || opsMixed.movedTo != "" || len(opsMixed.deletedFIDs) != 0 {
+		t.Fatalf("expected no squash for mixed root, got moved=%d err=%v ops=%+v", moved2, err, opsMixed)
+	}
+
+	// 3. SkipIfDone skips already-done pickcode for Bark/auto triggers, while manual still allows re-extract.
+	srv.cloudExtractSubmitter = func(_ context.Context, p cloudExtractParams) (cloudExtractSubmitResult, error) {
+		return cloudExtractSubmitResult{
+			ExtractID: "ext-" + p.Pickcode,
+			SourceURI: buildCloudExtractSourceMeta(p.Pickcode, p.FID, p.SourceCID, "", p.Trigger),
+			TargetCID: "root-done",
+			DetailMsg: "ok",
+		}, nil
+	}
+	doneTask, _ := srv.store.CreateTask(ctx, storage.Task{
+		Kind:      "extract",
+		SourceURI: "pc-done|fid-1|cid-1|2026-12-10|bark",
+		Identity:  "ext-done",
+		Title:     "云端解压：done.zip",
+		Status:    "done",
+		Stage:     "done",
+		TargetCID: "root-done",
+	})
+	autoRes, err := srv.enqueueCloudExtract(ctx, cloudExtractParams{
+		Pickcode:   "pc-done",
+		FileName:   "done.zip",
+		Trigger:    "bark",
+		SkipIfDone: true,
+	})
+	if err != nil || !autoRes.Deduped || autoRes.TaskID != doneTask.ID {
+		t.Fatalf("expected SkipIfDone to dedup completed task #%d, got %+v err=%v", doneTask.ID, autoRes, err)
+	}
+	manualRes, err := srv.enqueueCloudExtract(ctx, cloudExtractParams{
+		Pickcode:   "pc-done",
+		FileName:   "done.zip",
+		Trigger:    "manual",
+		SkipIfDone: false,
+	})
+	if err != nil || manualRes.Deduped || manualRes.TaskID == doneTask.ID {
+		t.Fatalf("expected manual extract to allow re-extracting done pickcode, got %+v err=%v", manualRes, err)
+	}
+}

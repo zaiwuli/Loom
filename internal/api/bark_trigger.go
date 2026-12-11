@@ -651,6 +651,7 @@ func (s *Server) submitCloudExtractFromBark(ctx context.Context, c cloudArchiveC
 		FileName:          c.Name,
 		Trigger:           "bark",
 		FallbackToSource:  true,
+		SkipIfDone:        true,
 		TaskDetailDefault: "Bark 联动触发 115 云端解压，后台自动追踪进度",
 		TaskDetailDateFmt: "Bark 联动解压至 %s 日期目录，后台自动追踪进度",
 		EmitLogAndEvent:   false,

@@ -137,6 +137,11 @@ func (s *Server) onPollerTaskEvent(ctx context.Context, t worker.TaskItem, statu
 				trigger = strings.TrimSpace(parts[4])
 			}
 			unpackCfg := s.loadUnpackConfig(ctx)
+			if unpackCfg.SquashRoot == nil || *unpackCfg.SquashRoot {
+				if _, sqErr := s.squashCloudExtractRoot(ctx, t.TargetCID, t.Title); sqErr != nil {
+					s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云端解压自动提层失败（%s）：%v", t.Title, sqErr))
+				}
+			}
 			s.emitCloudHandoffManifest(ctx, t.ID, trigger, t.Title, t.TargetCID, dateDir, unpackCfg.OriginalAction)
 			s.clearCloudExtractBackoff()
 			s.wakeCloudExtractQueue()
@@ -216,6 +221,7 @@ func (s *Server) handleOfflineAutoExtract(ctx context.Context, t worker.TaskItem
 			FileName:          c.Name,
 			Trigger:           "offline_chain",
 			FallbackToSource:  true,
+			SkipIfDone:        true,
 			TaskDetailDefault: "离线完成后自动接力 115 云端解压，后台自动追踪进度",
 			TaskDetailDateFmt: "离线接力解压至 %s 日期目录，后台自动追踪进度",
 			EmitLogAndEvent:   false,

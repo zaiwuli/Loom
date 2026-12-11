@@ -223,17 +223,30 @@ func (s *Store) CountActiveExtractTasks(ctx context.Context) (active int, queued
 // FindActiveCloudExtractByPickcode checks whether a cloud extract task for the given pickcode
 // is already queued or running (used for deduplication across Bark/manual/offline triggers).
 func (s *Store) FindActiveCloudExtractByPickcode(ctx context.Context, pickcode string) (*Task, error) {
+	return s.findCloudExtractByPickcode(ctx, pickcode, false)
+}
+
+// FindCompletedOrActiveCloudExtractByPickcode checks whether a cloud extract task for the given pickcode
+// is queued, running, or already completed (used by automatic triggers like Bark/offline chain).
+func (s *Store) FindCompletedOrActiveCloudExtractByPickcode(ctx context.Context, pickcode string) (*Task, error) {
+	return s.findCloudExtractByPickcode(ctx, pickcode, true)
+}
+
+func (s *Store) findCloudExtractByPickcode(ctx context.Context, pickcode string, includeDone bool) (*Task, error) {
 	pickcode = strings.TrimSpace(pickcode)
 	if pickcode == "" {
 		return nil, nil
+	}
+	statusClause := "status IN ('queued', 'running') AND stage IN ('cloud_extract_queue', 'extract_poll')"
+	if includeDone {
+		statusClause = "status IN ('queued', 'running', 'done') AND stage IN ('cloud_extract_queue', 'extract_poll', 'done')"
 	}
 	var t Task
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, kind, source_uri, identity, title, status, stage, detail, target_cid, created_at, updated_at
 		 FROM tasks
 		 WHERE kind = 'extract'
-		   AND status IN ('queued', 'running')
-		   AND stage IN ('cloud_extract_queue', 'extract_poll')
+		   AND `+statusClause+`
 		   AND (source_uri = ? OR source_uri LIKE ?)
 		 ORDER BY id DESC LIMIT 1`,
 		pickcode, pickcode+"|%",

@@ -24,6 +24,7 @@ type cloudExtractParams struct {
 	ExplicitPassword  string
 	OutputCID         string
 	FallbackToSource  bool
+	SkipIfDone        bool
 	TaskDetailDefault string
 	TaskDetailDateFmt string
 	EmitLogAndEvent   bool
@@ -234,7 +235,13 @@ func (s *Server) enqueueCloudExtract(ctx context.Context, p cloudExtractParams) 
 	p.OutputCID = strings.TrimSpace(p.OutputCID)
 
 	s.cloudExtractMu.Lock()
-	existing, err := s.store.FindActiveCloudExtractByPickcode(ctx, p.Pickcode)
+	var existing *storage.Task
+	var err error
+	if p.SkipIfDone {
+		existing, err = s.store.FindCompletedOrActiveCloudExtractByPickcode(ctx, p.Pickcode)
+	} else {
+		existing, err = s.store.FindActiveCloudExtractByPickcode(ctx, p.Pickcode)
+	}
 	if err != nil {
 		s.cloudExtractMu.Unlock()
 		return cloudExtractEnqueueResult{}, &cloudExtractError{HTTPStatus: http.StatusInternalServerError, Message: "查询云解压队列失败：" + err.Error(), Cause: err}
@@ -557,6 +564,29 @@ func (s *Server) submitCloudExtractTo115(ctx context.Context, p cloudExtractPara
 		}
 	}
 
+	// Always create a dedicated folder named after the archive so extracted files never scatter into the parent/date dir.
+	archiveFolderName := safeArchiveFolderName(p.FileName)
+	if strings.TrimSpace(p.FileName) == "" {
+		archiveFolderName = safeArchiveFolderName(p.Pickcode)
+	}
+	if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error(), Retryable: true, Cause: err}
+	}
+	archiveFolderCID, ferr := client.EnsureFolder(ctx, targetCID, archiveFolderName)
+	if ferr != nil || archiveFolderCID == "" {
+		msg := "创建同名解压目录失败"
+		if ferr != nil {
+			msg += "：" + ferr.Error()
+		}
+		return cloudExtractSubmitResult{}, &cloudExtractError{
+			HTTPStatus: http.StatusBadGateway,
+			Message:    msg,
+			Retryable:  isRetryableCloudExtractError(ferr),
+			Cause:      ferr,
+		}
+	}
+	targetCID = archiveFolderCID
+
 	if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
 		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error(), Retryable: true, Cause: err}
 	}
@@ -630,4 +660,109 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		"task_id": res.TaskID,
 		"deduped": res.Deduped,
 	})
+}
+
+type cloudDirOps interface {
+	Files(ctx context.Context, cid string, offset int) (p115.FilePage, error)
+	BatchMove(ctx context.Context, sourceCID string, fids []string, targetCID string) error
+	BatchDelete(ctx context.Context, sourceCID string, fids []string) error
+	InvalidateDirCache(cids ...string)
+}
+
+func (s *Server) listCloudDirEntries(ctx context.Context, ops cloudDirOps, cid string) ([]p115.CloudFile, error) {
+	var all []p115.CloudFile
+	offset := 0
+	for range 30 {
+		if s.gateway != nil {
+			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+				return nil, err
+			}
+		}
+		page, err := ops.Files(ctx, cid, offset)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page.Files...)
+		if page.NextOffset == nil || *page.NextOffset <= offset {
+			break
+		}
+		offset = *page.NextOffset
+	}
+	return all, nil
+}
+
+// squashCloudExtractRoot flattens redundant single-directory wrapper nesting inside
+// the archive's dedicated output folder (e.g. ArchiveName/InnerDir/files -> ArchiveName/files).
+func (s *Server) squashCloudExtractRoot(ctx context.Context, rootCID, taskTitle string) (int, error) {
+	s.mu.RLock()
+	client := s.client
+	s.mu.RUnlock()
+	if client == nil {
+		return 0, nil
+	}
+	return s.squashCloudExtractRootWithOps(ctx, client, rootCID, taskTitle)
+}
+
+func (s *Server) squashCloudExtractRootWithOps(ctx context.Context, ops cloudDirOps, rootCID, taskTitle string) (int, error) {
+	rootCID = strings.TrimSpace(rootCID)
+	if ops == nil || rootCID == "" || rootCID == "0" {
+		return 0, nil
+	}
+	ops.InvalidateDirCache(rootCID)
+
+	curCID := rootCID
+	var shellDirs []string
+	var innerEntries []p115.CloudFile
+
+	const maxDepth = 8
+	for depth := 0; depth < maxDepth; depth++ {
+		entries, err := s.listCloudDirEntries(ctx, ops, curCID)
+		if err != nil {
+			return 0, err
+		}
+		if len(entries) == 1 && entries[0].IsDir && strings.TrimSpace(entries[0].FID) != "" {
+			nextCID := strings.TrimSpace(entries[0].FID)
+			if nextCID == curCID || nextCID == rootCID {
+				break
+			}
+			shellDirs = append(shellDirs, nextCID)
+			curCID = nextCID
+			ops.InvalidateDirCache(curCID)
+			continue
+		}
+		innerEntries = entries
+		break
+	}
+
+	if len(shellDirs) == 0 || len(innerEntries) == 0 {
+		return 0, nil
+	}
+
+	fids := make([]string, 0, len(innerEntries))
+	for _, item := range innerEntries {
+		if fid := strings.TrimSpace(item.FID); fid != "" {
+			fids = append(fids, fid)
+		}
+	}
+	if len(fids) == 0 {
+		return 0, nil
+	}
+
+	if s.gateway != nil {
+		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+			return 0, err
+		}
+	}
+	if err := ops.BatchMove(ctx, curCID, fids, rootCID); err != nil {
+		return 0, err
+	}
+
+	if s.gateway != nil {
+		_ = s.gateway.Acquire(ctx, p115.P1ActiveTask)
+	}
+	if delErr := ops.BatchDelete(ctx, rootCID, []string{shellDirs[0]}); delErr != nil {
+		s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云端解压提层后清理空壳目录失败（%s）：%v", taskTitle, delErr))
+	}
+	s.store.AppendLog(ctx, "extract", "info", fmt.Sprintf("云端解压已自动提层去套娃（%s）：将 %d 项内容提层至同名目录（移除 %d 层空壳）", taskTitle, len(fids), len(shellDirs)))
+	return len(fids), nil
 }
