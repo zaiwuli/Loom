@@ -516,11 +516,11 @@ defineExpose({ save, saving })
         />
       </div>
       <div>
-        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">配对码（可选，两边一致即可）</label>
+        <label class="block text-sm font-semibold text-ink-secondary mb-1.5">配对码（必填，两边保持一致）</label>
         <input
           v-model="sorterLink.secret"
           type="password"
-          :placeholder="sorterLink.has_secret ? '已加密保存（留空保持不变）' : '局域网内可留空，公网建议设置'"
+          :placeholder="sorterLink.has_secret ? '已加密保存（留空保持不变）' : '请输入配对码（与整理工具保持一致）'"
           class="w-full h-10 px-3 rounded-xl text-sm font-mono border border-subtle bg-subtle/60 focus:bg-surface focus:outline-none focus:border-accent"
         />
       </div>

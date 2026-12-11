@@ -147,13 +147,14 @@ func (s *Server) handleGetSorterLink(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutSorterLink(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Enabled             *bool  `json:"enabled"`
-		SorterURL           string `json:"sorter_url"`
-		SelfURL             string `json:"self_url"`
-		Secret              string `json:"secret"`
-		ClearSecret         bool   `json:"clear_secret"`
-		NotifyOnExtractDone *bool  `json:"notify_on_extract_done"`
-		NotifyOnOfflineDone *bool  `json:"notify_on_offline_done"`
+		Enabled             *bool   `json:"enabled"`
+		SorterURL           *string `json:"sorter_url"`
+		ClearSorterURL      bool    `json:"clear_sorter_url"`
+		SelfURL             *string `json:"self_url"`
+		Secret              string  `json:"secret"`
+		ClearSecret         bool    `json:"clear_secret"`
+		NotifyOnExtractDone *bool   `json:"notify_on_extract_done"`
+		NotifyOnOfflineDone *bool   `json:"notify_on_offline_done"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的请求格式"})
@@ -163,16 +164,18 @@ func (s *Server) handlePutSorterLink(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		cur.Enabled = *req.Enabled
 	}
-	if strings.TrimSpace(req.SorterURL) != "" || req.Enabled != nil {
-		u, err := normalizeLinkHTTPURL(req.SorterURL)
+	if req.ClearSorterURL {
+		cur.SorterURL = ""
+	} else if req.SorterURL != nil {
+		u, err := normalizeLinkHTTPURL(*req.SorterURL)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 		cur.SorterURL = u
 	}
-	if strings.TrimSpace(req.SelfURL) != "" {
-		u, err := normalizeLinkHTTPURL(req.SelfURL)
+	if req.SelfURL != nil && strings.TrimSpace(*req.SelfURL) != "" {
+		u, err := normalizeLinkHTTPURL(*req.SelfURL)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -409,7 +412,8 @@ func (s *Server) handleLinkTasks(w http.ResponseWriter, r *http.Request) {
 		if t.Stage == "local_extract" && (cid == "" || cid == "0") {
 			continue
 		}
-		if (t.Status == "queued" || t.Status == "running") && cid != "" && cid != "0" && !lockSet[cid] {
+		// Lock CIDs for queued, running, or paused tasks (aligned with loom-sorter bridge).
+		if (t.Status == "queued" || t.Status == "running" || t.Status == "paused") && cid != "" && cid != "0" && !lockSet[cid] {
 			lockSet[cid] = true
 			lockedCIDs = append(lockedCIDs, cid)
 		}
@@ -541,8 +545,19 @@ func (s *Server) notifySorterTaskDone(ctx context.Context, t worker.TaskItem, de
 	}
 
 	nowUnix := time.Now().Unix()
+	createdAt := nowUnix
+	updatedAt := nowUnix
+	if fullTask, err := s.store.GetTask(ctx, t.ID); err == nil && fullTask != nil {
+		if fullTask.CreatedAt > 0 {
+			createdAt = fullTask.CreatedAt
+		}
+		if fullTask.UpdatedAt > 0 {
+			updatedAt = fullTask.UpdatedAt
+		}
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"event":               "task_done",
+		"link_protocol":       1,
 		"task_id":             t.ID,
 		"kind":                t.Kind,
 		"title":               t.Title,
@@ -554,12 +569,12 @@ func (s *Server) notifySorterTaskDone(ctx context.Context, t worker.TaskItem, de
 		"cloud_root_name":     cloudName,
 		"extract_output_name": extName,
 		"offline_name":        offName,
-		"created_at":          nowUnix,
-		"updated_at":          nowUnix,
+		"created_at":          createdAt,
+		"updated_at":          updatedAt,
 	})
 
 	sorterURL := cfg.SorterURL
-	go func() {
+	s.safeGo("notify_sorter_task_done", func() {
 		reqCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, sorterURL+"/api/v1/link/notify", bytes.NewReader(payload))
@@ -577,6 +592,7 @@ func (s *Server) notifySorterTaskDone(ctx context.Context, t worker.TaskItem, de
 			return
 		}
 		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		if resp.StatusCode >= 400 {
 			s.store.AppendLog(reqCtx, "system", "warn", fmt.Sprintf("整理工具返回异常 HTTP %d（%s）", resp.StatusCode, t.Title))
 			return
@@ -585,5 +601,5 @@ func (s *Server) notifySorterTaskDone(ctx context.Context, t worker.TaskItem, de
 		cur.LastNotifyAt = time.Now().UTC().Format(time.RFC3339)
 		_ = s.saveSorterLinkConfig(reqCtx, cur)
 		s.store.AppendLog(reqCtx, "system", "info", fmt.Sprintf("已实时通知整理工具：%s", t.Title))
-	}()
+	})
 }

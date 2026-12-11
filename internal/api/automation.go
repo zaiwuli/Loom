@@ -43,13 +43,14 @@ func (s *Server) wrapMiddlewares(next http.Handler) http.Handler {
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 			tokens := s.loadAPITokensCached(r.Context())
 			hasUISession := s.hasValidUISession(r)
+			hasLinkSecret := strings.HasPrefix(r.URL.Path, "/api/v1/handoff/") && s.verifyIncomingSorterSecret(r)
 
 			if authHeader != "" {
 				if !validateBearerToken(authHeader, tokens) {
 					writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权：请提供有效的 Authorization: Bearer <token>"})
 					return
 				}
-			} else if len(tokens) > 0 && !hasUISession {
+			} else if len(tokens) > 0 && !hasUISession && !hasLinkSecret {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权：请提供有效的 Authorization: Bearer <token>"})
 				return
 			}

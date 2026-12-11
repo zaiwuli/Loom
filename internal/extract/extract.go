@@ -372,8 +372,9 @@ func sevenZipPreflight(ctx context.Context, opt Options, password string) (bool,
 	cmd := exec.CommandContext(probeCtx, opt.Binary, args...)
 	if password != "" {
 		cmd.Stdin = strings.NewReader(password + "\n")
+	} else {
+		cmd.Stdin = nil
 	}
-	cmd.Stdin = nil
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return false, err
