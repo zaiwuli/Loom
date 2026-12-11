@@ -76,7 +76,6 @@ type Server struct {
 	taskCancels              sync.Map
 	monitorStoreMu   sync.Mutex
 	httpClient       *http.Client
-	pluginMgr        *plugins.Manager
 	cidMetaMu        sync.Mutex
 	cidMetaCache     map[string]cachedCIDMeta
 	apiTokensMu      sync.RWMutex
@@ -113,7 +112,6 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 		localDownloadClient: &http.Client{Timeout: 15 * time.Minute},
 		localExtractSem:     make(chan struct{}, 20),
 		httpClient:      &http.Client{Timeout: 30 * time.Second},
-		pluginMgr:       plugins.NewDefaultManager(),
 		uiSessionToken:  generateRandomSessionToken(),
 		mux:             http.NewServeMux(),
 	}
@@ -126,12 +124,15 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 
 func (s *Server) Handler() http.Handler { return s.wrapMiddlewares(s.mux) }
 
-// Implement plugins.Host so modular built-in plugins remain decoupled from Server internals.
-func (s *Server) Store() *storage.Store { return s.store }
-func (s *Server) Bus() *events.Bus      { return s.bus }
-func (s *Server) WriteJSON(w http.ResponseWriter, code int, v any) { writeJSON(w, code, v) }
-func (s *Server) DecodeJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
-	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes)).Decode(dst)
+// newNoRedirectClient builds an outbound HTTP client that refuses redirects so
+// secrets or headers are never forwarded to another host.
+func newNoRedirectClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // StartBackground launches Loom's background 115 offline poller until ctx is canceled.
@@ -206,7 +207,6 @@ func (s *Server) StartBackground(ctx context.Context) {
 	s.startLocalMonitor(ctx)
 	s.startTelegramBotPoller(ctx)
 	s.startLogPruner(ctx)
-	s.pluginMgr.StartBackground(ctx, s)
 }
 
 func (s *Server) startLogPruner(ctx context.Context) {
@@ -393,7 +393,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/link/p115/delete", s.handleLinkP115Delete)
 	s.mux.HandleFunc("GET /api/v1/link/p115/status", s.handleLinkP115Status)
 	s.mux.HandleFunc("POST /api/v1/link/notify-send", s.handleLinkNotifySend)
-	s.pluginMgr.RegisterAllRoutes(s.mux, s)
 
 	fileServer := http.FileServer(http.FS(s.distFS))
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -557,10 +556,7 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 		statuses["sorter_link"] = map[string]string{"state": "off", "label": "未配对"}
 	}
 
-	for k, v := range s.pluginMgr.Statuses(ctx, s) {
-		statuses[k] = v
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"plugins": s.pluginMgr.Catalog(), "statuses": statuses})
+	writeJSON(w, http.StatusOK, map[string]any{"plugins": plugins.Catalog(), "statuses": statuses})
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
