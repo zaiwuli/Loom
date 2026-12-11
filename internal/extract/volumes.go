@@ -85,6 +85,12 @@ func InspectVolume(filePath string) VolumeStatus {
 				}
 			}
 		}
+		if maxNum < 2 {
+			return VolumeStatus{
+				IsArchive: true, IsPrimary: true, Complete: false,
+				MissingReason: "MISSING_VOLUME_PART_2",
+			}
+		}
 		var members []string
 		for i := 1; i <= maxNum; i++ {
 			p, ok := foundNums[i]
@@ -126,6 +132,12 @@ func InspectVolume(filePath string) VolumeStatus {
 				}
 			}
 		}
+		if maxNum < 2 {
+			return VolumeStatus{
+				IsArchive: true, IsPrimary: true, Complete: false,
+				MissingReason: "MISSING_VOLUME_002",
+			}
+		}
 		var members []string
 		for i := 1; i <= maxNum; i++ {
 			p, ok := foundNums[i]
@@ -147,6 +159,56 @@ func InspectVolume(filePath string) VolumeStatus {
 
 	if !IsArchiveExt(base) {
 		return VolumeStatus{IsArchive: false}
+	}
+	lowBase := strings.ToLower(base)
+	if strings.HasSuffix(lowBase, ".rar") || strings.HasSuffix(lowBase, ".zip") {
+		stem := strings.TrimSuffix(base, filepath.Ext(base))
+		isZip := strings.HasSuffix(lowBase, ".zip")
+		if entries, err := os.ReadDir(dir); err == nil {
+			companions := make(map[int]string)
+			maxIdx := -1
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				en := e.Name()
+				if isZip {
+					if m := zipSplitRe.FindStringSubmatch(en); len(m) == 3 && strings.EqualFold(m[1], stem) {
+						n, _ := strconv.Atoi(m[2])
+						companions[n] = filepath.Join(dir, en)
+						if n > maxIdx {
+							maxIdx = n
+						}
+					}
+				} else {
+					if m := oldRarRe.FindStringSubmatch(en); len(m) == 3 && strings.EqualFold(m[1], stem) {
+						n, _ := strconv.Atoi(m[2])
+						companions[n] = filepath.Join(dir, en)
+						if n > maxIdx {
+							maxIdx = n
+						}
+					}
+				}
+			}
+			if maxIdx >= 0 {
+				start := 0
+				if isZip {
+					start = 1
+				}
+				members := []string{filePath}
+				for i := start; i <= maxIdx; i++ {
+					p, ok := companions[i]
+					if !ok {
+						return VolumeStatus{
+							IsArchive: true, IsPrimary: true, Complete: false,
+							MissingReason: fmt.Sprintf("MISSING_VOLUME_%02d", i),
+						}
+					}
+					members = append(members, p)
+				}
+				return VolumeStatus{IsArchive: true, IsPrimary: true, Complete: true, Members: members}
+			}
+		}
 	}
 	return VolumeStatus{IsArchive: true, IsPrimary: true, Complete: true, Members: []string{filePath}}
 }

@@ -85,6 +85,8 @@ func (s *Server) loadSorterLinkConfig(ctx context.Context) (SorterLinkConfig, st
 }
 
 func (s *Server) saveSorterLinkConfig(ctx context.Context, cfg SorterLinkConfig) error {
+	s.sorterLinkMu.Lock()
+	defer s.sorterLinkMu.Unlock()
 	if cfg.NotifyOnExtractDone == nil {
 		cfg.NotifyOnExtractDone = boolPtr(true)
 	}
@@ -477,13 +479,31 @@ func (s *Server) handleLinkTaskSorted(w http.ResponseWriter, r *http.Request) {
 		sortedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	ctx := r.Context()
+	s.sorterLinkMu.Lock()
 	m := s.loadSorterSortedMap(ctx)
 	m[strconv.FormatInt(req.TaskID, 10)] = sorterSortedMeta{
 		PlanID:   strings.TrimSpace(req.PlanID),
 		SortedAt: sortedAt,
 	}
-	if err := s.store.SetJSON(ctx, "sorter_sorted_tasks", m); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+	const maxSortedEntries = 500
+	for len(m) > maxSortedEntries {
+		oldestKey := ""
+		oldestAt := ""
+		for k, v := range m {
+			if oldestKey == "" || v.SortedAt < oldestAt {
+				oldestKey = k
+				oldestAt = v.SortedAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(m, oldestKey)
+	}
+	saveErr := s.store.SetJSON(ctx, "sorter_sorted_tasks", m)
+	s.sorterLinkMu.Unlock()
+	if saveErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": saveErr.Error()})
 		return
 	}
 	s.store.AppendLog(ctx, "system", "info", fmt.Sprintf("整理工具已回传完成状态：任务 #%d 已整理", req.TaskID))

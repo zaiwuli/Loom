@@ -158,7 +158,7 @@ func (s *Server) onPollerTaskEvent(ctx context.Context, t worker.TaskItem, statu
 			}
 			if localID, ok := s.tryFallbackCloudToLocalExtract(ctx, p, "115 云端解压失败自动兜底"); ok {
 				detail += fmt.Sprintf("（已自动转入本地 7zz 下载解压队列，任务 #%d）", localID)
-				_ = s.store.UpdateTaskStatus(ctx, t.ID, "failed", t.Stage, detail)
+				_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"failed"}, "failed", t.Stage, detail)
 				s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: fmt.Sprintf("云端解压失败，已自动转本地 7zz 兜底（任务 #%d）", localID)})
 			}
 			s.clearCloudExtractBackoff()

@@ -416,8 +416,7 @@ func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 
 // notifyEvent dispatches real-time Telegram & Webhook alerts when enabled by user config.
 func (s *Server) notifyEvent(ctx context.Context, category, title, text string) {
-	go func() {
-		defer func() { _ = recover() }()
+	s.safeGo("notify_event", func() {
 		tgCtx, tgCancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer tgCancel()
 		tgCfg, tgToken := s.loadTelegramConfig(tgCtx)
@@ -480,11 +479,12 @@ func (s *Server) notifyEvent(ctx context.Context, category, title, text string) 
 				}
 				hc := &http.Client{Timeout: 12 * time.Second}
 				if resp, err := hc.Do(req); err == nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 					resp.Body.Close()
 				}
 			}
 		}
-	}()
+	})
 }
 
 func scrubTelegramToken(msg, token string) string {

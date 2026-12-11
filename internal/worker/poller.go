@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,15 @@ import (
 	"github.com/zaiwuli/Loom/internal/events"
 	"github.com/zaiwuli/Loom/internal/p115"
 )
+
+const cloudExtractPollTimeout = 4 * time.Hour
+
+type pollerCallbackJob struct {
+	ctx    context.Context
+	task   TaskItem
+	status string
+	detail string
+}
 
 type TaskItem struct {
 	ID        int64
@@ -42,10 +52,14 @@ type Poller struct {
 	interval    time.Duration
 	onTaskEvent func(ctx context.Context, t TaskItem, status, detail string)
 
-	mu         sync.Mutex
-	lastWarnAt time.Time
-	firstSeen  map[int64]time.Time
-	nextPollAt map[int64]time.Time
+	mu                sync.Mutex
+	lastWarnAt        time.Time
+	firstSeen         map[int64]time.Time
+	nextPollAt        map[int64]time.Time
+	extractFirstSeen  map[int64]time.Time
+	extractNextPollAt map[int64]time.Time
+	cbCh              chan pollerCallbackJob
+	cbOnce            sync.Once
 }
 
 // NextOfflinePollDelay implements Ark's 4-tier stepped backoff for long-running/stalled offline tasks:
@@ -68,13 +82,16 @@ func NewPoller(store TaskStore, bus *events.Bus, gateway *p115.Gateway, getClien
 		interval = 20 * time.Second
 	}
 	return &Poller{
-		store:      store,
-		bus:        bus,
-		gateway:    gateway,
-		getClient:  getClient,
-		interval:   interval,
-		firstSeen:  make(map[int64]time.Time),
-		nextPollAt: make(map[int64]time.Time),
+		store:             store,
+		bus:               bus,
+		gateway:           gateway,
+		getClient:         getClient,
+		interval:          interval,
+		firstSeen:         make(map[int64]time.Time),
+		nextPollAt:        make(map[int64]time.Time),
+		extractFirstSeen:  make(map[int64]time.Time),
+		extractNextPollAt: make(map[int64]time.Time),
+		cbCh:              make(chan pollerCallbackJob, 64),
 	}
 }
 
@@ -94,12 +111,36 @@ func (p *Poller) warnThrottled(ctx context.Context, msg string) {
 	}
 }
 
-func (p *Poller) emitTaskEvent(ctx context.Context, t TaskItem, status, detail string) {
-	if p.onTaskEvent != nil {
+func (p *Poller) ensureCallbackWorker() {
+	p.cbOnce.Do(func() {
 		go func() {
-			defer func() { _ = recover() }()
-			p.onTaskEvent(ctx, t, status, detail)
+			for job := range p.cbCh {
+				func() {
+					defer func() {
+						if rec := recover(); rec != nil {
+							log.Printf("loom poller task callback panic (task #%d): %v\n%s", job.task.ID, rec, string(debug.Stack()))
+							p.store.AppendLog(context.Background(), "tasks", "error", fmt.Sprintf("任务 #%d 完成回调异常：%v", job.task.ID, rec))
+						}
+					}()
+					if p.onTaskEvent != nil {
+						p.onTaskEvent(job.ctx, job.task, job.status, job.detail)
+					}
+				}()
+			}
 		}()
+	})
+}
+
+func (p *Poller) emitTaskEvent(ctx context.Context, t TaskItem, status, detail string) {
+	if p.onTaskEvent == nil {
+		return
+	}
+	p.ensureCallbackWorker()
+	select {
+	case p.cbCh <- pollerCallbackJob{ctx: ctx, task: t, status: status, detail: detail}:
+	default:
+		log.Printf("loom poller callback queue full, running inline for task #%d", t.ID)
+		p.onTaskEvent(ctx, t, status, detail)
 	}
 }
 
@@ -191,6 +232,9 @@ func (p *Poller) PollOnce(ctx context.Context) int {
 			p.mu.Unlock()
 			if err != nil {
 				p.warnThrottled(ctx, "拉取 115 离线进度失败（请检查 Cookie 或网络）："+err.Error())
+				if p115.IsFatalRiskError(err) {
+					return updated
+				}
 			} else {
 				byHash := make(map[string]p115.OfflineTask, len(snap))
 				byURL := make(map[string]p115.OfflineTask, len(snap))
@@ -240,15 +284,63 @@ func (p *Poller) PollOnce(ctx context.Context) int {
 		}
 	}
 
+	activeExtractIDs := make(map[int64]bool, len(extractTasks))
+	p.mu.Lock()
+	if p.extractFirstSeen == nil {
+		p.extractFirstSeen = make(map[int64]time.Time)
+	}
+	if p.extractNextPollAt == nil {
+		p.extractNextPollAt = make(map[int64]time.Time)
+	}
 	for _, t := range extractTasks {
+		activeExtractIDs[t.ID] = true
+		if _, ok := p.extractFirstSeen[t.ID]; !ok {
+			p.extractFirstSeen[t.ID] = now
+		}
+	}
+	for id := range p.extractFirstSeen {
+		if !activeExtractIDs[id] {
+			delete(p.extractFirstSeen, id)
+			delete(p.extractNextPollAt, id)
+		}
+	}
+	p.mu.Unlock()
+
+	for _, t := range extractTasks {
+		p.mu.Lock()
+		firstAt := p.extractFirstSeen[t.ID]
+		nextAt, hasNext := p.extractNextPollAt[t.ID]
+		p.mu.Unlock()
+
+		age := now.Sub(firstAt)
+		if age > cloudExtractPollTimeout {
+			detail := "115 云端解压轮询超时（超过 4 小时未结束），已标记失败并释放队列"
+			if ok, _ := p.store.TransitionTaskStatus(ctx, t.ID, []string{"running"}, "failed", "extract_poll", detail); ok {
+				updated++
+				p.store.AppendLog(ctx, "extract", "error", fmt.Sprintf("云端解压超时：%s", t.Title))
+				p.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: fmt.Sprintf("云端解压超时：%s", t.Title)})
+				p.emitTaskEvent(ctx, t, "failed", detail)
+			}
+			continue
+		}
+		if hasNext && now.Before(nextAt) {
+			continue
+		}
+
 		if p.gateway != nil {
 			if err := p.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
 				break
 			}
 		}
 		st, err := client.ExtractStatus(ctx, t.Identity)
+		p.mu.Lock()
+		p.extractNextPollAt[t.ID] = now.Add(NextOfflinePollDelay(age))
+		p.mu.Unlock()
 		if err != nil {
 			p.warnThrottled(ctx, "查询 115 云端解压进度失败："+err.Error())
+			if p115.IsFatalRiskError(err) {
+				break
+			}
 			continue
 		}
 		switch st {

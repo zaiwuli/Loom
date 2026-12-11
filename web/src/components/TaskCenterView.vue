@@ -400,7 +400,7 @@ onUnmounted(() => {
               {{ formatTimeShort(t.updated_at || t.created_at) }}
             </span>
 
-            <div class="flex items-center justify-end gap-1.5 shrink-0">
+            <div class="flex items-center justify-end gap-1.5 flex-wrap shrink-0">
               <a
                 v-if="sorterUrl && t.status === 'done' && t.target_cid && t.target_cid !== '0'"
                 :href="sorterTaskHref(t)"

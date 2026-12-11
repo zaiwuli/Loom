@@ -71,7 +71,15 @@ const initDirsBusy = ref(false)
 
 // Overlays & child refs
 const importDrawerOpen = ref(false)
-const detailTask = ref(null)
+const detailTaskId = ref(null)
+const detailTask = computed(() => tasks.value.find((t) => t.id === detailTaskId.value) || null)
+
+function closeImportDrawer() {
+  importDrawerOpen.value = false
+  if (location.hash === '#import') {
+    history.replaceState(null, '', location.pathname + location.search)
+  }
+}
 const busyTaskIds = ref({})
 const pickerOpen = ref(false)
 const pickerTarget = ref(null)
@@ -232,7 +240,6 @@ async function loadAll(includeLogs = true) {
     loadError.value = failed[0].reason?.message || '部分数据加载失败，请点击重试'
   }
   loadAuxMeta()
-  syncFromHash()
 }
 
 async function loadAuxMeta() {
@@ -453,7 +460,7 @@ function connectSSE() {
       if (data.type === 'task_updated' || data.type === 'extract.task.updated' || data.type === 'handoff.ready') {
         scheduleRefreshTasks()
       }
-      if (data.type === 'config_updated' && data.topic === 'sorter_link') {
+      if (data.type === 'config_updated' || data.type === 'p115_updated' || data.type === 'unpack_updated' || data.type === 'paths_updated') {
         loadAll(false)
       }
       if (data.message) {
@@ -514,8 +521,14 @@ onMounted(() => {
       }
     }
   } catch {}
-  loadAll(true)
+  loadAll(true).then(() => syncFromHash())
   connectSSE()
+  const healthTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      api('/api/v1/health').then((h) => { health.value = { ...health.value, ...h } }).catch(() => {})
+    }
+  }, 60000)
+  onUnmounted(() => clearInterval(healthTimer))
   window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('popstate', syncFromHash)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -722,7 +735,7 @@ onUnmounted(() => {
           :busy-task-ids="busyTaskIds"
           :sorter-url="health.sorter_linked ? health.sorter_url : ''"
           @open-import="importDrawerOpen = true"
-          @select-task="(t) => (detailTask = t)"
+          @select-task="(t) => (detailTaskId = t?.id ?? null)"
           @refresh="refreshTasks"
           @retry-failed="retryAllFailedTasks"
           @clear-tasks="clearTasks"
@@ -805,7 +818,7 @@ onUnmounted(() => {
       :open="importDrawerOpen"
       :default-cid="p115Form.offline_cid"
       :default-name="p115Form.offline_name"
-      @close="importDrawerOpen = false"
+      @close="closeImportDrawer"
       @submitted="refreshTasks"
       @open-picker="openPicker"
       @toast="showToast"
@@ -815,7 +828,7 @@ onUnmounted(() => {
     <TaskDetailDrawer
       :task="detailTask"
       :busy="!!(detailTask && busyTaskIds[detailTask.id])"
-      @close="detailTask = null"
+      @close="detailTaskId = null"
       @resume="resumeTask"
       @cancel="cancelTask"
     />

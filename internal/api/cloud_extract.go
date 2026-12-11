@@ -282,7 +282,7 @@ func (s *Server) enqueueCloudExtract(ctx context.Context, p cloudExtractParams) 
 }
 
 func (s *Server) startCloudExtractQueueWorker(ctx context.Context) {
-	go func() {
+	s.safeGo("cloud_extract_queue_worker", func() {
 		s.processCloudExtractQueueOnce(ctx)
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
@@ -296,7 +296,7 @@ func (s *Server) startCloudExtractQueueWorker(ctx context.Context) {
 				s.processCloudExtractQueueOnce(ctx)
 			}
 		}
-	}()
+	})
 }
 
 func (s *Server) resolveCloudExtractParams(t *storage.Task) cloudExtractParams {
@@ -431,16 +431,32 @@ func (s *Server) processCloudExtractQueueOnce(ctx context.Context) {
 		}
 
 		if isRetryableCloudExtractError(subErr) {
-			retryDetail := "115 云端正有其他解压任务进行中，等待空闲后自动重试"
-			if !strings.Contains(subErr.Error(), "51012") && !strings.Contains(subErr.Error(), "已有文件正在解压中") {
-				retryDetail = "115 接口暂时受限，排队等待自动重试：" + subErr.Error()
+			const maxCloudExtractRetries = 30
+			retries := 1
+			if prev, ok := s.cloudExtractRetries.Load(task.ID); ok {
+				if n, ok := prev.(int); ok {
+					retries = n + 1
+				}
 			}
-			_, _ = s.store.TransitionTaskStatus(ctx, task.ID, []string{"running"}, "queued", "cloud_extract_queue", retryDetail)
-			s.setCloudExtractBackoff(20 * time.Second)
-			s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云端解压排队等待重试（%s）：%v", task.Title, subErr))
-			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: retryDetail})
-			return
+			if retries <= maxCloudExtractRetries {
+				s.cloudExtractRetries.Store(task.ID, retries)
+				retryDetail := fmt.Sprintf("115 云端正有其他解压任务进行中，排队等待自动重试（第 %d/%d 次）", retries, maxCloudExtractRetries)
+				if !strings.Contains(subErr.Error(), "51012") && !strings.Contains(subErr.Error(), "已有文件正在解压中") {
+					retryDetail = fmt.Sprintf("115 接口暂时受限，排队等待自动重试（第 %d/%d 次）：%s", retries, maxCloudExtractRetries, subErr.Error())
+				}
+				_, _ = s.store.TransitionTaskStatus(ctx, task.ID, []string{"running"}, "queued", "cloud_extract_queue", retryDetail)
+				s.setCloudExtractBackoff(20 * time.Second)
+				s.store.AppendLog(ctx, "extract", "warn", fmt.Sprintf("云端解压排队等待重试（%s）：%v", task.Title, subErr))
+				s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: retryDetail})
+				return
+			}
+			s.cloudExtractRetries.Delete(task.ID)
+			subErr = &cloudExtractError{
+				HTTPStatus: http.StatusGatewayTimeout,
+				Message:    fmt.Sprintf("云端解压重试超过上限（%d 次）：%v", maxCloudExtractRetries, subErr),
+			}
 		}
+		s.cloudExtractRetries.Delete(task.ID)
 
 		s.cloudExtractParams.Delete(task.ID)
 		failDetail := subErr.Error()

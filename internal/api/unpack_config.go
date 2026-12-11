@@ -16,7 +16,8 @@ type UnpackConfig struct {
 	OriginalAction     string   `json:"original_action"` // archive | keep | delete
 	ExtractOutputCID   string   `json:"extract_output_cid"`
 	ExtractOutputName  string   `json:"extract_output_name,omitempty"`
-	OriginalArchiveCID string   `json:"original_archive_cid,omitempty"`
+	OriginalArchiveCID   string   `json:"original_archive_cid,omitempty"`
+	ClearOriginalArchive bool     `json:"clear_original_archive,omitempty"`
 	Passwords          []string `json:"passwords,omitempty"`
 	PasswordsSealed    string   `json:"passwords_sealed,omitempty"`
 	HasPasswords       bool     `json:"has_passwords"`
@@ -92,7 +93,7 @@ func (s *Server) saveUnpackConfig(ctx context.Context, req UnpackConfig) error {
 		return sealErr
 	}
 	origArchCID := strings.TrimSpace(req.OriginalArchiveCID)
-	if origArchCID == "" {
+	if origArchCID == "" && !req.ClearOriginalArchive {
 		origArchCID = existing.OriginalArchiveCID
 	}
 	if req.AutoExtractOffline == nil {

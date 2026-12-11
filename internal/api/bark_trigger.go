@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -336,14 +337,15 @@ func (s *Server) ingestBarkSignal(ctx context.Context, cfg BarkTriggerConfig, ti
 
 	// Passthrough forward to real Bark server if configured.
 	if cfg.ForwardURL != "" {
-		go func(fwdURL, t, b, g string) {
-			defer func() { _ = recover() }()
+		fwdURL, t, b, g := cfg.ForwardURL, title, body, group
+		s.safeGo("bark_forward", func() {
 			payload, _ := json.Marshal(map[string]any{"title": t, "body": b, "group": g})
 			hc := &http.Client{Timeout: 10 * time.Second}
 			if resp, err := hc.Post(fwdURL, "application/json", bytes.NewReader(payload)); err == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 				resp.Body.Close()
 			}
-		}(cfg.ForwardURL, title, body, group)
+		})
 	}
 
 	winDur := time.Duration(cfg.WindowSec) * time.Second

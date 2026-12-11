@@ -113,7 +113,7 @@ func TestExtractOnlyMigrationExportsAndPurgesLegacyData(t *testing.T) {
 	}
 }
 
-func TestRemovedRoutesReturn404AndPluginsCatalogHas8Entries(t *testing.T) {
+func TestRemovedRoutesReturn404AndPluginsCatalogHas9Entries(t *testing.T) {
 	srv := newTestServer(t, t.TempDir(), t.TempDir())
 	h := srv.Handler()
 

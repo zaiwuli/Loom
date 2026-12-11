@@ -7,17 +7,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log"
 	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/zaiwuli/Loom/internal/config"
 	"github.com/zaiwuli/Loom/internal/events"
+	"github.com/zaiwuli/Loom/internal/extract"
 	"github.com/zaiwuli/Loom/internal/p115"
 	"github.com/zaiwuli/Loom/internal/plugins"
 	"github.com/zaiwuli/Loom/internal/storage"
@@ -49,21 +52,26 @@ type Server struct {
 	distFS    fs.FS
 	startedAt time.Time
 	bgCtx     context.Context
+	bgWG      sync.WaitGroup
 
-	mu               sync.RWMutex
-	client           *p115.Client
-	p115             P115Config
-	cookieDecryptErr bool
+	mu                       sync.RWMutex
+	client                   *p115.Client
+	p115                     P115Config
+	cookieDecryptErr         bool
 	cloudExtractMu           sync.Mutex
 	cloudExtractWake         chan struct{}
 	cloudExtractParams       sync.Map
+	cloudExtractRetries      sync.Map
 	cloudExtractBackoffMu    sync.Mutex
 	cloudExtractBackoffUntil time.Time
 	cloudExtractSubmitter    func(ctx context.Context, p cloudExtractParams) (cloudExtractSubmitResult, error)
 	localExtract115Enqueuer  func(ctx context.Context, p localExtract115Params) (storage.Task, int, error)
+	localExtractEngine       *extract.Engine
+	localDownloadClient      *http.Client
 	localExtractMu           sync.Mutex
-	localExtractSem  chan struct{}
-	taskCancels      sync.Map
+	localExtractSem          chan struct{}
+	sorterLinkMu             sync.Mutex
+	taskCancels              sync.Map
 	monitorStoreMu   sync.Mutex
 	httpClient       *http.Client
 	pluginMgr        *plugins.Manager
@@ -98,8 +106,10 @@ func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.
 		bgCtx:           context.Background(),
 		distFS:          distFS,
 		startedAt:        time.Now(),
-		cloudExtractWake: make(chan struct{}, 1),
-		localExtractSem:  make(chan struct{}, 20),
+		cloudExtractWake:    make(chan struct{}, 1),
+		localExtractEngine:  extract.NewEngine(),
+		localDownloadClient: &http.Client{Timeout: 15 * time.Minute},
+		localExtractSem:     make(chan struct{}, 20),
 		httpClient:      &http.Client{Timeout: 30 * time.Second},
 		pluginMgr:       plugins.NewDefaultManager(),
 		uiSessionToken:  generateRandomSessionToken(),
@@ -150,8 +160,34 @@ type cachedCIDMeta struct {
 	negative    bool
 }
 
+func (s *Server) getBgCtx() context.Context {
+	s.mu.RLock()
+	ctx := s.bgCtx
+	s.mu.RUnlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (s *Server) safeGo(name string, fn func()) {
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("loom goroutine panic [%s]: %v\n%s", name, rec, string(debug.Stack()))
+				s.store.AppendLog(context.Background(), "system", "error", fmt.Sprintf("后台任务异常恢复 [%s]: %v", name, rec))
+			}
+		}()
+		fn()
+	}()
+}
+
 func (s *Server) StartBackground(ctx context.Context) {
+	s.mu.Lock()
 	s.bgCtx = ctx
+	s.mu.Unlock()
 	_, _ = s.store.FailOrphanedLocalExtractTasks(ctx)
 	_, _ = s.store.RequeueOrphanedCloudExtractSubmissions(ctx)
 	poller := worker.NewPoller(pollerStoreAdapter{store: s.store}, s.bus, s.gateway, func() worker.OfflineClient {
@@ -167,7 +203,25 @@ func (s *Server) StartBackground(ctx context.Context) {
 	s.startCloudExtractQueueWorker(ctx)
 	s.startLocalMonitor(ctx)
 	s.startTelegramBotPoller(ctx)
+	s.startLogPruner(ctx)
 	s.pluginMgr.StartBackground(ctx, s)
+}
+
+func (s *Server) startLogPruner(ctx context.Context) {
+	s.safeGo("log_pruner", func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := s.store.PruneLogs(ctx); err != nil && ctx.Err() == nil {
+					log.Printf("loom prune logs failed: %v", err)
+				}
+			}
+		}
+	})
 }
 
 func (s *Server) StopBackground() {
@@ -177,6 +231,23 @@ func (s *Server) StopBackground() {
 		s.barkWin.timer = nil
 	}
 	s.barkWin.mu.Unlock()
+	s.taskCancels.Range(func(key, val any) bool {
+		if fn, ok := val.(context.CancelFunc); ok {
+			fn()
+		}
+		s.taskCancels.Delete(key)
+		return true
+	})
+	done := make(chan struct{})
+	go func() {
+		s.bgWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(8 * time.Second):
+		log.Printf("loom StopBackground timed out waiting for background workers")
+	}
 }
 
 type persistedCircuitState struct {
@@ -399,6 +470,8 @@ func validateHTTPURLWithOptions(raw string, allowLoopback bool) (string, error) 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
+	dbErr := s.store.Ping(r.Context())
+	dbOK := dbErr == nil
 	s.mu.RLock()
 	connected := s.client != nil
 	rootCID := s.p115.CloudRootCID
@@ -407,8 +480,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	risk := s.gov.Status(time.Now())
 	linkCfg, _ := s.loadSorterLinkConfig(r.Context())
 	sorterLinked := linkCfg.Enabled && strings.TrimSpace(linkCfg.SorterURL) != ""
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                   true,
+	statusCode := http.StatusOK
+	if !dbOK {
+		statusCode = http.StatusServiceUnavailable
+	}
+	writeJSON(w, statusCode, map[string]any{
+		"ok":                   dbOK,
+		"db_ok":                dbOK,
 		"name":                 "Loom",
 		"version":              s.cfg.Version,
 		"uptime_seconds":       int64(time.Since(s.startedAt).Seconds()),

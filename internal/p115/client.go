@@ -336,7 +336,7 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 		c.writeMu.Lock()
 		defer c.writeMu.Unlock()
 	}
-	if err := c.gov.Before(time.Now()); err != nil {
+	if err := c.gov.CircuitErr(time.Now()); err != nil {
 		return nil, nil, err
 	}
 	c.reqMu.Lock()
@@ -366,7 +366,7 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 		case <-timer.C:
 		}
 	}
-	if err := c.gov.CircuitErr(time.Now()); err != nil {
+	if err := c.gov.Before(time.Now()); err != nil {
 		return nil, nil, err
 	}
 
@@ -405,11 +405,17 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 		return nil, nil, &AdapterError{Code: "AUTH_OR_CHALLENGE_REQUIRED", RemoteCode: strconv.Itoa(resp.StatusCode)}
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		c.gov.Failure("REMOTE_RATE_LIMIT", time.Now())
 		if c.onCooldown != nil {
 			c.onCooldown(10 * time.Minute)
 		}
 		return nil, nil, &AdapterError{Code: "REMOTE_RATE_LIMIT", RemoteCode: "429"}
+	}
+	if resp.StatusCode >= 500 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		c.gov.Failure("REMOTE_UNAVAILABLE", time.Now())
+		return nil, nil, &AdapterError{Code: "REMOTE_UNAVAILABLE", RemoteCode: strconv.Itoa(resp.StatusCode), Uncertain: mutation}
 	}
 
 	limited := io.LimitReader(resp.Body, 4*1024*1024)
@@ -1085,16 +1091,7 @@ func (c *Client) DownloadURL(ctx context.Context, pickcode string) (DownloadInfo
 	if err := json.Unmarshal(plain, &decoded); err != nil {
 		return DownloadInfo{}, &AdapterError{Code: "DOWNLOAD_CAPABILITY_UNAVAILABLE"}
 	}
-	mergedCookie := c.cookie
-	if len(respCookies) > 0 {
-		parts := []string{strings.TrimRight(strings.TrimSpace(c.cookie), ";")}
-		for _, ck := range respCookies {
-			if ck != nil && ck.Name != "" {
-				parts = append(parts, ck.Name+"="+ck.Value)
-			}
-		}
-		mergedCookie = strings.Join(parts, "; ")
-	}
+	mergedCookie := mergeCookieHeader(c.cookie, respCookies)
 	for _, val := range decoded {
 		if m, ok := val.(map[string]any); ok {
 			if urlObj, ok := m["url"].(map[string]any); ok {
@@ -1242,4 +1239,43 @@ func asInt64(v any) int64 {
 	default:
 		return 0
 	}
+}
+
+func mergeCookieHeader(base string, updates []*http.Cookie) string {
+	if len(updates) == 0 {
+		return base
+	}
+	order := make([]string, 0, 16)
+	kv := make(map[string]string, 16)
+	for _, seg := range strings.Split(base, ";") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		eq := strings.IndexByte(seg, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := strings.TrimSpace(seg[:eq])
+		v := strings.TrimSpace(seg[eq+1:])
+		if _, exists := kv[k]; !exists {
+			order = append(order, k)
+		}
+		kv[k] = v
+	}
+	for _, ck := range updates {
+		if ck == nil || strings.TrimSpace(ck.Name) == "" {
+			continue
+		}
+		k := strings.TrimSpace(ck.Name)
+		if _, exists := kv[k]; !exists {
+			order = append(order, k)
+		}
+		kv[k] = ck.Value
+	}
+	parts := make([]string, 0, len(order))
+	for _, k := range order {
+		parts = append(parts, k+"="+kv[k])
+	}
+	return strings.Join(parts, "; ")
 }

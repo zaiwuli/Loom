@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -641,32 +643,37 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 	}
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交 " + prefix + baseName})
 
-	parentCtx := s.bgCtx
-	if parentCtx == nil {
-		parentCtx = context.Background()
-	}
-	bgCtx, cancel := context.WithTimeout(parentCtx, 30*time.Minute)
-	s.taskCancels.Store(t.ID, cancel)
+	parentCtx := s.getBgCtx()
+	queueCtx, queueCancel := context.WithCancel(parentCtx)
+	s.taskCancels.Store(t.ID, queueCancel)
 
-	go func(taskID int64, origRawPath, pwd, rawOutOverride, sevenBin, fp string, doneCb func(bool)) {
+	s.safeGo(fmt.Sprintf("local_path_extract_%d", t.ID), func() {
+		taskID, origRawPath, pwd, rawOutOverride, sevenBin, fp, doneCb := t.ID, rawPath, explicitPwd, strings.TrimSpace(customOutDir), bin, monitorFingerprint, onDone
 		succeeded := false
 		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("loom local_path_extract panic (task #%d): %v\n%s", taskID, rec, string(debug.Stack()))
+				_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"queued", "running"}, "failed", "local_extract", fmt.Sprintf("本地解压异常：%v", rec))
+				s.store.AppendLog(context.Background(), "extract", "error", fmt.Sprintf("NAS 本地解压异常恢复（#%d）：%v", taskID, rec))
+				s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "本地解压异常：" + filepath.Base(origRawPath)})
+			}
 			s.taskCancels.Delete(taskID)
-			cancel()
+			queueCancel()
 			<-s.localExtractSem
 			if doneCb != nil {
 				doneCb(succeeded)
 			}
-			_ = recover()
 		}()
 
 		s.localExtractMu.Lock()
 		defer s.localExtractMu.Unlock()
-		if bgCtx.Err() != nil {
-			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"queued", "running"}, "failed", "local_extract", "本地解压排队超时或已取消")
-			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "本地解压排队超时或已取消：" + filepath.Base(origRawPath)})
+		if queueCtx.Err() != nil {
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"queued", "running"}, "failed", "local_extract", "本地解压已取消")
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "本地解压已取消：" + filepath.Base(origRawPath)})
 			return
 		}
+		bgCtx, runCancel := context.WithTimeout(queueCtx, 30*time.Minute)
+		defer runCancel()
 
 		claimed, _ := s.store.TransitionTaskStatus(bgCtx, taskID, []string{"queued"}, "running", "local_extract", "正在复验路径与空间并调用本地 7zz 解压...")
 		if !claimed {
@@ -729,7 +736,7 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		destDir := filepath.Join(targetParent, safeArchiveFolderName(srcFile))
 		_ = os.MkdirAll(filepath.Dir(destDir), 0o755)
 
-		res, exErr := extract.NewEngine().Extract(bgCtx, extract.Options{
+		res, exErr := s.localExtractEngine.Extract(bgCtx, extract.Options{
 			Binary:           sevenBin,
 			Source:           srcFile,
 			OutputDir:        destDir,
@@ -788,7 +795,7 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
 		s.notifyEvent(bgCtx, "done", "Loom 本地解压完成", msg)
-	}(t.ID, rawPath, explicitPwd, strings.TrimSpace(customOutDir), bin, monitorFingerprint, onDone)
+	})
 
 	return t.ID, http.StatusAccepted, nil
 }

@@ -518,6 +518,24 @@ func (s *Server) handleClearTasks(w http.ResponseWriter, r *http.Request) {
 	if req.Scope == "all" {
 		scope = "all"
 	}
+	if scope == "all" {
+		s.taskCancels.Range(func(key, val any) bool {
+			if fn, ok := val.(context.CancelFunc); ok {
+				fn()
+			}
+			s.taskCancels.Delete(key)
+			return true
+		})
+		s.cloudExtractParams.Range(func(key, _ any) bool {
+			s.cloudExtractParams.Delete(key)
+			return true
+		})
+		s.cloudExtractRetries.Range(func(key, _ any) bool {
+			s.cloudExtractRetries.Delete(key)
+			return true
+		})
+		s.clearCloudExtractBackoff()
+	}
 	deleted, err := s.store.ClearTasks(r.Context(), scope)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})

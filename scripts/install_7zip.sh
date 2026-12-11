@@ -22,7 +22,7 @@ esac
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
-wget -qO "$TMPDIR/7z.tar.xz" "$URL"
+wget --tries=3 --timeout=30 -qO "$TMPDIR/7z.tar.xz" "$URL"
 echo "${SHA256}  $TMPDIR/7z.tar.xz" | sha256sum -c -
 xz -dc "$TMPDIR/7z.tar.xz" | tar -x -C "$TMPDIR"
 

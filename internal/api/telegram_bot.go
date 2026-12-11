@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -65,7 +67,12 @@ func telegramQuickMenuMarkup() map[string]any {
 }
 
 func (s *Server) syncTelegramBotMenu(cfg TelegramConfig, token string) bool {
-	defer func() { _ = recover() }()
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("loom syncTelegramBotMenu panic: %v\n%s", rec, string(debug.Stack()))
+			s.store.AppendLog(context.Background(), "notify", "error", fmt.Sprintf("同步 Telegram 菜单异常：%v", rec))
+		}
+	}()
 	if token == "" {
 		return false
 	}
@@ -405,6 +412,10 @@ func (s *Server) telegramCancelTask(ctx context.Context, arg string) string {
 			cancelFn()
 		}
 	}
+	s.cloudExtractParams.Delete(id)
+	s.cloudExtractRetries.Delete(id)
+	s.clearCloudExtractBackoff()
+	s.wakeCloudExtractQueue()
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: fmt.Sprintf("任务 #%d 已通过 Telegram 取消", id)})
 	return fmt.Sprintf("任务 #%d 已取消。", id)
 }

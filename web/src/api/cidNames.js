@@ -9,6 +9,7 @@ const failedAt = new Map()
 const pendingQueue = []
 let activeCount = 0
 const MAX_CONCURRENT = 2
+const MAX_CACHED_CIDS = 300
 const FAIL_COOLDOWN_MS = 5 * 60 * 1000
 const p115Ready = ref(false)
 
@@ -23,8 +24,22 @@ export function rememberCIDName(cid, name) {
   if (!k || !v || k === v) return
   failedAt.delete(k)
   if (cidNameMap.value[k] === v) return
-  cidNameMap.value = { ...cidNameMap.value, [k]: v }
-  try { localStorage.setItem('loom_cid_names', JSON.stringify(cidNameMap.value)) } catch {}
+  const next = { ...cidNameMap.value, [k]: v }
+  const keys = Object.keys(next)
+  if (keys.length > MAX_CACHED_CIDS) {
+    for (const oldKey of keys.slice(0, keys.length - MAX_CACHED_CIDS)) {
+      delete next[oldKey]
+    }
+  }
+  cidNameMap.value = next
+  try { localStorage.setItem('loom_cid_names', JSON.stringify(next)) } catch {}
+}
+
+export function prefetchCIDNames(cids) {
+  if (!Array.isArray(cids)) return
+  for (const cid of cids) {
+    resolveLazy(cid)
+  }
 }
 
 function drainQueue() {
@@ -72,13 +87,17 @@ export function displayCIDName(cid, explicitName = '', fallback = '115 根目录
   const exp = String(explicitName || '').trim()
   const k = String(cid || '').trim()
   if (exp) {
-    if (k) rememberCIDName(k, exp)
+    if (k && cidNameMap.value[k] !== exp) {
+      queueMicrotask(() => rememberCIDName(k, exp))
+    }
     return exp
   }
   if (!k) return fallback
   if (k === '0') return '115 根目录'
   if (cidNameMap.value[k]) return cidNameMap.value[k]
-  // Depend on p115Ready.value so labels resolve once health confirms 115 is connected.
-  if (p115Ready.value) resolveLazy(k)
+  // Keep render pure: schedule lazy resolution outside the current render cycle.
+  if (p115Ready.value) {
+    queueMicrotask(() => resolveLazy(k))
+  }
   return `目录 #${k}`
 }

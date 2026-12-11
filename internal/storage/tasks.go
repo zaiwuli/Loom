@@ -247,9 +247,9 @@ func (s *Store) findCloudExtractByPickcode(ctx context.Context, pickcode string,
 		 FROM tasks
 		 WHERE kind = 'extract'
 		   AND `+statusClause+`
-		   AND (source_uri = ? OR source_uri LIKE ?)
+		   AND (source_uri = ? OR source_uri LIKE ? ESCAPE '\')
 		 ORDER BY id DESC LIMIT 1`,
-		pickcode, pickcode+"|%",
+		pickcode, escapeLike(pickcode)+"|%",
 	).Scan(&t.ID, &t.Kind, &t.SourceURI, &t.Identity, &t.Title, &t.Status, &t.Stage, &t.Detail, &t.TargetCID, &t.CreatedAt, &t.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil

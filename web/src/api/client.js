@@ -3,10 +3,11 @@ export async function api(path, opts = {}) {
   const timeoutMs = opts.timeoutMs || 25000
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
+    const isForm = typeof FormData !== 'undefined' && opts.body instanceof FormData
     const res = await fetch(path, {
       method: opts.method || 'GET',
-      headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      headers: opts.body && !isForm ? { 'Content-Type': 'application/json' } : undefined,
+      body: opts.body ? (isForm ? opts.body : JSON.stringify(opts.body)) : undefined,
       signal: controller.signal
     })
     const data = await res.json().catch(() => ({}))

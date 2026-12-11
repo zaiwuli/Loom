@@ -2,8 +2,6 @@
 .github
 data/
 web/node_modules/
-services/ocr/__pycache__/
-*.pyc
 *.db
 *.db-wal
 *.db-shm

@@ -5,25 +5,21 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-const (
-	maxEventLogs     = 5000
-	logPruneInterval = 50
-)
+const maxEventLogs = 5000
 
 // Store wraps a single low-memory SQLite WAL database plus AES-256-GCM sealing for secrets.
 type Store struct {
-	db        *sql.DB
-	sealer    *Sealer
-	logWrites atomic.Uint64
+	db     *sql.DB
+	sealer *Sealer
 }
 
 func Open(dbPath string) (*Store, error) {
@@ -55,6 +51,15 @@ func Open(dbPath string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+func (s *Store) Ping(ctx context.Context) error {
+	return s.db.PingContext(ctx)
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
 func (s *Store) SealString(plain string) (string, error) {
 	if plain == "" {
 		return "", nil
@@ -70,6 +75,9 @@ func (s *Store) OpenString(encoded string) (string, error) {
 }
 
 func (s *Store) migrate() error {
+	var userVer int
+	_ = s.db.QueryRow(`PRAGMA user_version`).Scan(&userVer)
+
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS kv_settings (
 			key TEXT PRIMARY KEY,
@@ -97,10 +105,16 @@ func (s *Store) migrate() error {
 			updated_at INTEGER NOT NULL
 		);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_active_identity ON tasks(identity) WHERE identity != '' AND status NOT IN ('canceled', 'failed');`,
+		`CREATE INDEX IF NOT EXISTS idx_tasks_kind_status_stage ON tasks(kind, status, stage, id);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate: %w", err)
+		}
+	}
+	if userVer < 2 {
+		if _, err := s.db.Exec(`PRAGMA user_version = 2`); err != nil {
+			return fmt.Errorf("migrate user_version: %w", err)
 		}
 	}
 	return nil
@@ -137,15 +151,19 @@ func (s *Store) DeleteKey(ctx context.Context, key string) error {
 }
 
 func (s *Store) DeleteKeysByPrefix(ctx context.Context, prefix string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM kv_settings WHERE key LIKE ?`, prefix+"%")
+	_, err := s.db.ExecContext(ctx, `DELETE FROM kv_settings WHERE key LIKE ? ESCAPE '\'`, escapeLike(prefix)+"%")
 	return err
 }
 
 func (s *Store) AppendLog(ctx context.Context, topic, level, msg string) {
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO event_logs(topic, level, message, created_at) VALUES(?, ?, ?, ?)`, topic, level, msg, time.Now().Unix())
-	if s.logWrites.Add(1)%logPruneInterval == 0 {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM event_logs WHERE id <= (SELECT COALESCE(MAX(id), 0) - ? FROM event_logs)`, maxEventLogs)
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO event_logs(topic, level, message, created_at) VALUES(?, ?, ?, ?)`, topic, level, msg, time.Now().Unix()); err != nil {
+		log.Printf("loom append_log failed (%s/%s): %v", topic, level, err)
 	}
+}
+
+func (s *Store) PruneLogs(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM event_logs WHERE id <= (SELECT COALESCE(MAX(id), 0) - ? FROM event_logs)`, maxEventLogs)
+	return err
 }
 
 type LogEntry struct {

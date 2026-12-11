@@ -1,5 +1,6 @@
 <script setup>
 import { watch, onUnmounted } from 'vue'
+import { pushOverlay, popOverlay } from '../utils/overlayStack'
 import { displayCIDName } from '../api/cidNames'
 import PluginIcon from './PluginIcon.vue'
 
@@ -38,31 +39,21 @@ function formatTimeShort(ts) {
   return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
-let prevBodyOverflow = ''
-function onKeydown(e) {
-  if (e.key === 'Escape' && props.task) {
-    e.stopImmediatePropagation()
-    emit('close')
-  }
-}
+const OVERLAY_ID = 'task-detail-drawer'
 
 watch(
   () => !!props.task,
   (open) => {
     if (open) {
-      prevBodyOverflow = document.body.style.overflow
-      document.body.style.overflow = 'hidden'
-      window.addEventListener('keydown', onKeydown, true)
+      pushOverlay(OVERLAY_ID, () => emit('close'))
     } else {
-      document.body.style.overflow = prevBodyOverflow
-      window.removeEventListener('keydown', onKeydown, true)
+      popOverlay(OVERLAY_ID)
     }
   }
 )
 
 onUnmounted(() => {
-  if (props.task) document.body.style.overflow = prevBodyOverflow
-  window.removeEventListener('keydown', onKeydown, true)
+  popOverlay(OVERLAY_ID)
 })
 </script>
 

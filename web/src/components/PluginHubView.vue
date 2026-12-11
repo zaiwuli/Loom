@@ -385,6 +385,8 @@ defineExpose({ refreshPathCenter })
       role="dialog"
       aria-modal="true"
       class="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+      @click.self="deleteConfirmOpen = false"
+      @keydown.esc="deleteConfirmOpen = false"
     >
       <div class="w-full max-w-md rounded-2xl bg-surface border border-subtle p-5 space-y-4">
         <h3 class="text-base font-bold text-red-600 dark:text-red-400">高危操作确认：启用解压后删除原包</h3>

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -154,28 +156,34 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 	}
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "已提交本地 7z 流式兜底解压：" + name})
 
-	parentCtx := s.bgCtx
-	if parentCtx == nil {
-		parentCtx = context.Background()
-	}
-	bgCtx, cancel := context.WithTimeout(parentCtx, 20*time.Minute)
-	s.taskCancels.Store(t.ID, cancel)
+	parentCtx := s.getBgCtx()
+	queueCtx, queueCancel := context.WithCancel(parentCtx)
+	s.taskCancels.Store(t.ID, queueCancel)
 
-	go func(taskID int64, pickcode, fid, sourceCID, fileName, explicitPwd, triggerName, sevenBin string) {
+	s.safeGo(fmt.Sprintf("local_extract_%d", t.ID), func() {
+		taskID, pickcode, fid, sourceCID, fileName, explicitPwd, triggerName, sevenBin := t.ID, pickcode, strings.TrimSpace(p.FID), strings.TrimSpace(p.SourceCID), name, strings.TrimSpace(p.ExplicitPassword), trigger, bin
 		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("loom local_extract panic (task #%d): %v\n%s", taskID, rec, string(debug.Stack()))
+				_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"queued", "running"}, "failed", "local_extract", fmt.Sprintf("本地解压发生异常：%v", rec))
+				s.store.AppendLog(context.Background(), "extract", "error", fmt.Sprintf("本地解压异常恢复（#%d）：%v", taskID, rec))
+				s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "本地解压异常：" + fileName})
+			}
 			s.taskCancels.Delete(taskID)
-			cancel()
+			queueCancel()
 			<-s.localExtractSem
-			_ = recover()
 		}()
 
 		s.localExtractMu.Lock()
 		defer s.localExtractMu.Unlock()
-		if bgCtx.Err() != nil {
-			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"queued", "running"}, "failed", "local_extract", "本地解压排队超时或已取消")
-			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "本地解压排队超时或已取消：" + fileName})
+		if queueCtx.Err() != nil {
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"queued", "running"}, "failed", "local_extract", "本地解压已取消")
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "本地解压已取消：" + fileName})
 			return
 		}
+		// Start execution timeout only after acquiring the local extract lock so queued tasks never time out while waiting.
+		bgCtx, runCancel := context.WithTimeout(queueCtx, 20*time.Minute)
+		defer runCancel()
 		claimed, _ := s.store.TransitionTaskStatus(bgCtx, taskID, []string{"queued"}, "running", "local_extract", "正在从 115 流式拉取并执行单线程本地解压...")
 		if !claimed {
 			return
@@ -224,7 +232,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		for k, v := range dl.Headers {
 			dlReq.Header.Set(k, v)
 		}
-		resp, err := (&http.Client{Timeout: 15 * time.Minute}).Do(dlReq)
+		resp, err := s.localDownloadClient.Do(dlReq)
 		if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			if resp != nil {
 				resp.Body.Close()
@@ -281,7 +289,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		destDir := filepath.Join(finalBaseOut, safeArchiveFolderName(fileName))
 		_ = os.MkdirAll(filepath.Dir(destDir), 0o755)
 
-		res, exErr := extract.NewEngine().Extract(bgCtx, extract.Options{
+		res, exErr := s.localExtractEngine.Extract(bgCtx, extract.Options{
 			Binary:           sevenBin,
 			Source:           localArchive,
 			OutputDir:        destDir,
@@ -328,7 +336,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
 		s.notifyEvent(bgCtx, "done", "Loom 本地 7z 解压完成", msg)
-	}(t.ID, pickcode, strings.TrimSpace(p.FID), strings.TrimSpace(p.SourceCID), name, strings.TrimSpace(p.ExplicitPassword), trigger, bin)
+	})
 
 	return t, http.StatusAccepted, nil
 }

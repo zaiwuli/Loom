@@ -16,6 +16,7 @@ const emit = defineEmits(['close', 'submitted', 'open-picker', 'toast'])
 const magnetText = ref('')
 const targetCid = ref(props.defaultCid || '')
 const targetName = ref(props.defaultName || '')
+const userPickedDir = ref(false)
 const submitting = ref(false)
 const dropOver = ref(false)
 const fileName = ref('')
@@ -28,8 +29,8 @@ let prevBodyOverflow = ''
 watch(
   () => [props.defaultCid, props.defaultName],
   ([cid, name]) => {
-    if (cid && !targetCid.value) {
-      targetCid.value = cid
+    if (!userPickedDir.value) {
+      targetCid.value = cid || ''
       targetName.value = name || ''
     }
   },
@@ -63,6 +64,7 @@ onUnmounted(() => {
 
 function pickTargetDir() {
   emit('open-picker', (f) => {
+    userPickedDir.value = true
     targetCid.value = f.cid
     targetName.value = f.name
   })
@@ -77,9 +79,7 @@ async function handleFile(file) {
     if (lower.endsWith('.torrent')) {
       const fd = new FormData()
       fd.append('file', file)
-      const resp = await fetch('/api/v1/tasks/torrent', { method: 'POST', body: fd })
-      const data = await resp.json()
-      if (!resp.ok) throw new Error(data.error || '解析种子失败')
+      const data = await api('/api/v1/tasks/torrent', { method: 'POST', body: fd, timeoutMs: 30000 })
       magnetText.value = magnetText.value.trim() ? `${magnetText.value.trim()}\n${data.magnet}` : data.magnet
       emit('toast', `种子已转为磁链: ${data.name || data.info_hash}`)
     } else {

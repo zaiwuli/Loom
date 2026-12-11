@@ -13,7 +13,9 @@ ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY . ./
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+COPY web/embed.go ./web/embed.go
 COPY --from=web-builder /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -o /out/loom ./cmd/loom
@@ -39,5 +41,5 @@ ENV LOOM_LISTEN=:5656 \
     GOGC=50
 VOLUME ["/data"]
 EXPOSE 5656
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD wget -qO- http://127.0.0.1:5656/api/v1/health >/dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD PORT="${LOOM_LISTEN##*:}"; wget -qO- "http://127.0.0.1:${PORT:-5656}/api/v1/health" >/dev/null || exit 1
 ENTRYPOINT ["/usr/local/bin/loom-entrypoint.sh"]

@@ -252,6 +252,7 @@ func runSevenZipSingleShot(ctx context.Context, opt Options, staging string) (st
 	}
 
 	// Single-shot single-threaded extraction into isolated staging directory.
+	var lastStderr string
 	for attempt, pwd := range extractCandidates {
 		if attempt > 0 {
 			if err := cleanDirContents(staging); err != nil {
@@ -308,12 +309,26 @@ func runSevenZipSingleShot(ctx context.Context, opt Options, staging string) (st
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
+			lastStderr = strings.TrimSpace(stderr.String())
+			lowErr := strings.ToLower(lastStderr)
+			if strings.Contains(lowErr, "no space left") || strings.Contains(lowErr, "not enough space") {
+				return "", fmt.Errorf("磁盘空间不足：%s", lastStderr)
+			}
+			if strings.Contains(lowErr, "cannot open") || strings.Contains(lowErr, "can not open") {
+				return "", fmt.Errorf("无法打开压缩包：%s", lastStderr)
+			}
 			continue
 		}
 		if opt.MaxBytes > 0 && dirTotalBytes(staging) > opt.MaxBytes {
 			return "", ErrSizeLimit
 		}
 		return pwd, nil
+	}
+	if lastStderr != "" {
+		if len(lastStderr) > 160 {
+			lastStderr = lastStderr[len(lastStderr)-160:]
+		}
+		return "", fmt.Errorf("%w (%s)", ErrPasswordOrCorrupt, lastStderr)
 	}
 	return "", ErrPasswordOrCorrupt
 }

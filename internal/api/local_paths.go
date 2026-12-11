@@ -746,9 +746,8 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 	unpackCfg := s.loadUnpackConfig(r.Context())
 	unpackCfg.ExtractOutputCID = strings.TrimSpace(req.Unpack.ExtractOutputCID)
 	unpackCfg.ExtractOutputName = strings.TrimSpace(req.Unpack.ExtractOutputName)
-	if strings.TrimSpace(req.Unpack.OriginalArchiveCID) != "" {
-		unpackCfg.OriginalArchiveCID = strings.TrimSpace(req.Unpack.OriginalArchiveCID)
-	}
+	unpackCfg.OriginalArchiveCID = strings.TrimSpace(req.Unpack.OriginalArchiveCID)
+	unpackCfg.ClearOriginalArchive = unpackCfg.OriginalArchiveCID == ""
 	if err := s.saveUnpackConfig(r.Context(), unpackCfg); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
