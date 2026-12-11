@@ -6,8 +6,18 @@ import PluginIcon from './PluginIcon.vue'
 
 const props = defineProps({
   task: { type: Object, default: null },
-  busy: { type: Boolean, default: false }
+  busy: { type: Boolean, default: false },
+  sorterUrl: { type: String, default: '' }
 })
+
+function sorterTaskHref(t) {
+  if (!props.sorterUrl || !t?.id) return ''
+  return `${props.sorterUrl.replace(/\/$/, '')}/?sort_task=${t.id}`
+}
+
+function canSort(t) {
+  return !!props.sorterUrl && t?.status === 'done' && (!!t.sortable || !!(t.target_cid && t.target_cid !== '0'))
+}
 
 const emit = defineEmits(['close', 'resume', 'cancel'])
 
@@ -72,6 +82,9 @@ onUnmounted(() => {
           <span class="px-2 py-0.5 rounded-md text-xs font-medium bg-subtle border border-subtle text-ink-secondary shrink-0">
             {{ taskKindLabel(task) }}
           </span>
+          <span v-if="task.sorter_sorted" class="px-2 py-0.5 rounded-md text-xs font-medium bg-accent/10 text-accent shrink-0">
+            已整理
+          </span>
           <h2 id="task-detail-title" class="text-lg font-semibold text-ink truncate">
             任务详情 <span class="font-mono num-tabular text-ink-muted">#{{ task.id }}</span>
           </h2>
@@ -133,6 +146,17 @@ onUnmounted(() => {
       </div>
 
       <div class="px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-subtle bg-subtle/35 flex items-center justify-end gap-2 flex-wrap shrink-0">
+        <a
+          v-if="canSort(task)"
+          :href="sorterTaskHref(task)"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="h-8 px-3.5 rounded-lg border border-accent/35 bg-accent/10 text-accent hover:bg-accent hover:text-accent-fg text-xs font-semibold whitespace-nowrap transition-colors inline-flex items-center gap-1.5"
+          @click="emit('close')"
+        >
+          <span>{{ task.sorter_sorted ? '再整理' : '去整理' }}</span>
+          <PluginIcon icon="externalLink" class="w-3.5 h-3.5" />
+        </a>
         <button
           v-if="task.status === 'paused' || task.status === 'failed'"
           type="button"

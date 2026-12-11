@@ -83,6 +83,8 @@ func (s *Server) handleLinkNotifySend(w http.ResponseWriter, r *http.Request) {
 		Title:   title,
 		Summary: strings.TrimSpace(req.Summary),
 		Fields:  fields,
+		Source:  strings.TrimSpace(req.Source),
+		Event:   strings.TrimSpace(req.Event),
 	}
 	s.notifyEventFields(r.Context(), category, msg)
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "accepted": true})

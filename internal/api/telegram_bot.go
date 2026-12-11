@@ -131,7 +131,7 @@ func (s *Server) startTelegramBotPoller(ctx context.Context) {
 	}()
 }
 
-func (s *Server) sendTelegramReply(cfg TelegramConfig, token, chatID string, reply tgBotReply) {
+func (s *Server) sendTelegramReply(ctx context.Context, cfg TelegramConfig, token, chatID string, reply tgBotReply) {
 	if strings.TrimSpace(reply.Text) == "" {
 		return
 	}
@@ -148,7 +148,12 @@ func (s *Server) sendTelegramReply(cfg TelegramConfig, token, chatID string, rep
 		body["reply_markup"] = reply.ReplyMarkup
 	}
 	payload, _ := json.Marshal(body)
-	if resp, err := buildProxyHTTPClient(cfg.ProxyURL, 15*time.Second).Post(telegramSendEndpoint(cfg.APIBase, token), "application/json", bytes.NewReader(payload)); err == nil {
+	req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, telegramSendEndpoint(cfg.APIBase, token), bytes.NewReader(payload))
+	if rerr != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := buildProxyHTTPClient(cfg.ProxyURL, 15*time.Second).Do(req); err == nil {
 		resp.Body.Close()
 	}
 }
@@ -213,7 +218,7 @@ func (s *Server) pollTelegramCommandsOnce(ctx context.Context, cfg TelegramConfi
 		}
 		if upd.Message != nil && strings.TrimSpace(upd.Message.Chat.ID.String()) == allowedChat {
 			reply := s.handleTelegramBotReply(ctx, upd.Message.Text)
-			s.sendTelegramReply(cfg, token, allowedChat, reply)
+			s.sendTelegramReply(ctx, cfg, token, allowedChat, reply)
 			continue
 		}
 		if upd.CallbackQuery != nil && upd.CallbackQuery.Message != nil && strings.TrimSpace(upd.CallbackQuery.Message.Chat.ID.String()) == allowedChat {
@@ -221,7 +226,7 @@ func (s *Server) pollTelegramCommandsOnce(ctx context.Context, cfg TelegramConfi
 			data := strings.TrimSpace(upd.CallbackQuery.Data)
 			if strings.HasPrefix(data, "cmd:") {
 				reply := s.handleTelegramBotReply(ctx, strings.TrimPrefix(data, "cmd:"))
-				s.sendTelegramReply(cfg, token, allowedChat, reply)
+				s.sendTelegramReply(ctx, cfg, token, allowedChat, reply)
 			}
 		}
 	}

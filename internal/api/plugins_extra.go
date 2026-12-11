@@ -325,7 +325,9 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 	if secret != "" {
 		req.Header.Set("X-Webhook-Secret", secret)
 	}
-	hc := &http.Client{Timeout: 12 * time.Second}
+	hc := &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	resp, err := hc.Do(req)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "请求 Webhook 失败：" + err.Error()})
@@ -427,82 +429,158 @@ func (s *Server) notifyEventFields(ctx context.Context, category string, msg not
 		s.notifyOverride(category, msg)
 		return
 	}
-	s.safeGo("notify_event", func() {
-		tgCtx, tgCancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer tgCancel()
-		tgCfg, tgToken := s.loadTelegramConfig(tgCtx)
-		tgAllow := tgCfg.Enabled && tgToken != "" && tgCfg.ChatID != "" &&
-			((category == "done" && tgCfg.NotifyDone) ||
-				(category == "failed" && tgCfg.NotifyFailed))
-		if tgAllow {
-			payload, _ := json.Marshal(map[string]any{
-				"chat_id":    tgCfg.ChatID,
-				"text":       formatTelegramHTML(msg),
-				"parse_mode": "HTML",
-			})
-			endpoint := telegramSendEndpoint(tgCfg.APIBase, tgToken)
-			hc := buildProxyHTTPClient(tgCfg.ProxyURL, 12*time.Second)
-			var lastErr error
-			for attempt, wait := range []time.Duration{0, 2 * time.Second, 6 * time.Second} {
-				if attempt > 0 {
-					time.Sleep(wait)
-				}
-				resp, err := hc.Post(endpoint, "application/json", bytes.NewReader(payload))
-				if err == nil {
-					resp.Body.Close()
-					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-						lastErr = nil
-						break
-					}
-					lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
-				} else {
-					lastErr = err
-				}
+	// Telegram and webhook dispatch run independently: Telegram retries can
+	// take tens of seconds and must not delay webhook delivery.
+	s.safeGo("notify_telegram", func() { s.sendTelegramNotify(category, msg) })
+	s.safeGo("notify_webhook", func() { s.sendWebhookNotify(category, msg) })
+}
+
+func (s *Server) sendTelegramNotify(category string, msg notifyMessage) {
+	tgCtx, tgCancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer tgCancel()
+	tgCfg, tgToken := s.loadTelegramConfig(tgCtx)
+	tgAllow := tgCfg.Enabled && tgToken != "" && tgCfg.ChatID != "" &&
+		((category == "done" && tgCfg.NotifyDone) ||
+			(category == "failed" && tgCfg.NotifyFailed))
+	if !tgAllow {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"chat_id":    tgCfg.ChatID,
+		"text":       formatTelegramHTML(msg),
+		"parse_mode": "HTML",
+	})
+	endpoint := telegramSendEndpoint(tgCfg.APIBase, tgToken)
+	hc := buildProxyHTTPClient(tgCfg.ProxyURL, 12*time.Second)
+	var lastErr error
+	for attempt, wait := range []time.Duration{0, 2 * time.Second, 6 * time.Second} {
+		if attempt > 0 {
+			select {
+			case <-tgCtx.Done():
+				lastErr = tgCtx.Err()
+			case <-time.After(wait):
 			}
 			if lastErr != nil {
-				s.store.AppendLog(context.Background(), "notify", "warn", "Telegram 通知发送失败（已重试）："+scrubTelegramToken(lastErr.Error(), tgToken))
+				break
 			}
 		}
+		req, rerr := http.NewRequestWithContext(tgCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if rerr != nil {
+			lastErr = rerr
+			break
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := hc.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			lastErr = nil
+			break
+		}
+		// Non-2xx: capture a truncated, token-scrubbed snippet for the log.
+		// 4xx responses will not succeed on retry — stop immediately.
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		resp.Body.Close()
+		lastErr = fmt.Errorf("HTTP %d: %s", resp.StatusCode, scrubTelegramToken(strings.TrimSpace(string(snippet)), tgToken))
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			break
+		}
+	}
+	if lastErr != nil {
+		s.store.AppendLog(context.Background(), "notify", "warn", "Telegram 通知发送失败："+truncateRunes(scrubTelegramToken(lastErr.Error(), tgToken), 300))
+	}
+}
 
-		whCtx, whCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer whCancel()
-		whCfg, whSec := s.loadWebhookConfig(whCtx)
-		whAllow := whCfg.Enabled && whCfg.URL != "" &&
-			((category == "done" && whCfg.NotifyDone) ||
-				(category == "failed" && whCfg.NotifyFailed))
-		if whAllow {
-			if _, err := validateHTTPURL(whCfg.URL); err != nil {
-				return
-			}
-			plain := plainNotifyText(msg)
-			plainLines := strings.Split(plain, "\n")
-			plainBody := ""
-			if len(plainLines) > 1 {
-				plainBody = strings.Join(plainLines[1:], "\n")
-			}
-			var body []byte
-			switch whCfg.Preset {
-			case "wecom":
-				body, _ = json.Marshal(map[string]any{"msgtype": "text", "text": map[string]string{"content": plain}})
-			case "feishu":
-				body, _ = json.Marshal(map[string]any{"msg_type": "text", "content": map[string]string{"text": plain}})
-			default:
-				body, _ = json.Marshal(map[string]any{"title": msg.Title, "body": plainBody, "source": "Loom"})
-			}
-			req, err := http.NewRequestWithContext(whCtx, http.MethodPost, whCfg.URL, bytes.NewReader(body))
-			if err == nil {
-				req.Header.Set("Content-Type", "application/json")
-				if whSec != "" {
-					req.Header.Set("X-Webhook-Secret", whSec)
-				}
-				hc := &http.Client{Timeout: 12 * time.Second}
-				if resp, err := hc.Do(req); err == nil {
-					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-					resp.Body.Close()
-				}
-			}
+func (s *Server) sendWebhookNotify(category string, msg notifyMessage) {
+	whCtx, whCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer whCancel()
+	whCfg, whSec := s.loadWebhookConfig(whCtx)
+	whAllow := whCfg.Enabled && whCfg.URL != "" &&
+		((category == "done" && whCfg.NotifyDone) ||
+			(category == "failed" && whCfg.NotifyFailed))
+	if !whAllow {
+		return
+	}
+	if _, err := validateHTTPURL(whCfg.URL); err != nil {
+		s.store.AppendLog(context.Background(), "notify", "warn", "Webhook URL 无效，跳过发送："+err.Error())
+		return
+	}
+	plain := plainNotifyText(msg)
+	plainLines := strings.Split(plain, "\n")
+	plainBody := ""
+	if len(plainLines) > 1 {
+		plainBody = strings.Join(plainLines[1:], "\n")
+	}
+	source := strings.TrimSpace(msg.Source)
+	if source == "" {
+		source = "Loom"
+	}
+	var body []byte
+	switch whCfg.Preset {
+	case "wecom":
+		body, _ = json.Marshal(map[string]any{"msgtype": "text", "text": map[string]string{"content": plain}})
+	case "feishu":
+		body, _ = json.Marshal(map[string]any{"msg_type": "text", "content": map[string]string{"text": plain}})
+	case "bark":
+		// Bark JSON push: title carries the status icon, body falls back to
+		// the full plain text so it is never empty. Bark's icon field expects
+		// an image URL, so emoji icons travel in the title instead.
+		barkTitle := strings.TrimSpace(msg.Title)
+		if icon := strings.TrimSpace(msg.Icon); icon != "" {
+			barkTitle = icon + " " + barkTitle
 		}
-	})
+		barkBody := plainBody
+		if strings.TrimSpace(barkBody) == "" {
+			barkBody = plain
+		}
+		payload := map[string]any{"title": barkTitle, "body": barkBody, "source": source}
+		if strings.TrimSpace(msg.Event) != "" {
+			payload["event"] = msg.Event
+		}
+		body, _ = json.Marshal(payload)
+	default:
+		payload := map[string]any{"title": msg.Title, "body": plainBody, "source": source}
+		if strings.TrimSpace(msg.Event) != "" {
+			payload["event"] = msg.Event
+		}
+		body, _ = json.Marshal(payload)
+	}
+	req, err := http.NewRequestWithContext(whCtx, http.MethodPost, whCfg.URL, bytes.NewReader(body))
+	if err != nil {
+		s.store.AppendLog(context.Background(), "notify", "warn", "构造 Webhook 请求失败："+err.Error())
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if whSec != "" {
+		req.Header.Set("X-Webhook-Secret", whSec)
+	}
+	hc := &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := hc.Do(req)
+	if err != nil {
+		s.store.AppendLog(context.Background(), "notify", "warn", "Webhook 通知发送失败："+scrubWebhookSecret(err.Error(), whSec))
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		s.store.AppendLog(context.Background(), "notify", "warn",
+			fmt.Sprintf("Webhook 通知返回 HTTP %d：%s", resp.StatusCode, truncateRunes(scrubWebhookSecret(strings.TrimSpace(string(snippet)), whSec), 200)))
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+}
+
+func scrubWebhookSecret(msg, secret string) string {
+	if secret != "" {
+		msg = strings.ReplaceAll(msg, secret, "<redacted>")
+	}
+	return msg
 }
 
 func scrubTelegramToken(msg, token string) string {
@@ -561,7 +639,11 @@ func getSharedProxyTransport(proxyRaw string) *http.Transport {
 }
 
 func buildProxyHTTPClient(proxyRaw string, timeout time.Duration) *http.Client {
-	hc := &http.Client{Timeout: timeout}
+	hc := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+		// Never follow redirects on outbound notification/API calls: a
+		// redirect could leak Authorization/Cookie headers to another host.
+		return http.ErrUseLastResponse
+	}}
 	if tr := getSharedProxyTransport(proxyRaw); tr != nil {
 		hc.Transport = tr
 	}

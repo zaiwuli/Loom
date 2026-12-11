@@ -42,7 +42,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		target := strings.TrimSpace(it.TargetCID)
 		row.Sortable = it.Status == "done" &&
-			((target != "" && target != "0") || strings.Contains(it.Detail, "输出："))
+			((target != "" && target != "0") || extractLocalOutputAlias(it.Detail) != "")
 		out = append(out, row)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})

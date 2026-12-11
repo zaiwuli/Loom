@@ -385,6 +385,21 @@ func (c *Client) doJSON(ctx context.Context, method, rawURL string, form url.Val
 }
 
 func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, form url.Values, mutation bool) (map[string]any, []*http.Cookie, error) {
+	res, cookies, err := c.doJSONWithCookiesInner(ctx, method, rawURL, form, mutation)
+	if err != nil && mutation {
+		// An uncertain write may have been applied remotely despite the
+		// error (even a single-chunk failure before any success was
+		// recorded): conservatively drop cached listings so follow-up
+		// reads/stats don't act on a stale snapshot.
+		var aErr *AdapterError
+		if errors.As(err, &aErr) && aErr.Uncertain {
+			c.InvalidateDirCache()
+		}
+	}
+	return res, cookies, err
+}
+
+func (c *Client) doJSONWithCookiesInner(ctx context.Context, method, rawURL string, form url.Values, mutation bool) (map[string]any, []*http.Cookie, error) {
 	if mutation {
 		c.writeMu.Lock()
 		defer c.writeMu.Unlock()
@@ -497,7 +512,7 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 			}
 			return nil, nil, &AdapterError{Code: "AUTH_OR_CHALLENGE_REQUIRED", RemoteCode: "html_waf", Uncertain: mutation}
 		}
-		return nil, nil, &AdapterError{Code: "INVALID_REMOTE_RESPONSE", Uncertain: mutation}
+		return nil, nil, &AdapterError{Code: "REMOTE_RESPONSE_INVALID", Uncertain: mutation}
 	}
 	if isStateFalse(parsed["state"]) {
 		code := firstString(parsed, "errno", "errcode", "errNo", "code")

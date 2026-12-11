@@ -632,6 +632,7 @@ onUnmounted(() => {
       <header class="h-14 px-4 sm:px-6 bg-surface/90 backdrop-blur-md border-b border-subtle sticky top-0 z-20 flex items-center justify-between gap-3 shrink-0">
         <div class="flex items-center gap-2.5 min-w-0">
           <LoomMark :size="30" class="md:hidden" />
+          <span class="md:hidden font-bold text-base text-ink shrink-0">云锦</span>
           <div v-if="tab === 'plugins' && activePluginObj" class="flex items-center gap-2 min-w-0 text-sm">
             <button
               type="button"
@@ -828,6 +829,7 @@ onUnmounted(() => {
     <TaskDetailDrawer
       :task="detailTask"
       :busy="!!(detailTask && busyTaskIds[detailTask.id])"
+      :sorter-url="health.sorter_linked ? health.sorter_url : ''"
       @close="detailTaskId = null"
       @resume="resumeTask"
       @cancel="cancelTask"

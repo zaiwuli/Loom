@@ -361,7 +361,7 @@ onUnmounted(() => {
 
           <div class="hidden md:block text-xs min-w-0">
             <div class="font-medium text-ink-secondary truncate">{{ taskKindLabel(t) }}</div>
-            <div class="text-ink-muted truncate mt-0.5">{{ taskStageLabel(t) }}</div>
+            <div v-if="taskStageLabel(t) !== (STATUS_LABELS[t.status] || t.status)" class="text-ink-muted truncate mt-0.5">{{ taskStageLabel(t) }}</div>
           </div>
 
           <div class="flex items-center justify-between md:contents" @click.stop>
@@ -400,7 +400,7 @@ onUnmounted(() => {
               {{ formatTimeShort(t.updated_at || t.created_at) }}
             </span>
 
-            <div class="flex items-center justify-end gap-1.5 flex-wrap shrink-0">
+            <div class="flex items-center justify-end gap-1.5 shrink-0">
               <a
                 v-if="sorterUrl && t.status === 'done' && (t.sortable || (t.target_cid && t.target_cid !== '0'))"
                 :href="sorterTaskHref(t)"

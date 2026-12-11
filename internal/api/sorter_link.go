@@ -445,6 +445,33 @@ func (s *Server) handleLinkHandshake(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// extractLocalOutputAlias extracts the root-aliased local output ref
+// (media:/... or work:/...) from a finished local-extract task Detail.
+// Returns "" when no usable local alias is present.
+func extractLocalOutputAlias(detail string) string {
+	idx := strings.Index(detail, "输出：")
+	if idx < 0 {
+		idx = strings.Index(detail, "输出:")
+		if idx < 0 {
+			return ""
+		}
+		idx += len("输出:")
+	} else {
+		idx += len("输出：")
+	}
+	rest := strings.TrimSpace(detail[idx:])
+	for _, sep := range []string{" · ", "；", "\n", "\r"} {
+		if sIdx := strings.Index(rest, sep); sIdx >= 0 {
+			rest = rest[:sIdx]
+		}
+	}
+	rest = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), "。"))
+	if strings.HasPrefix(rest, "media:/") || strings.HasPrefix(rest, "work:/") {
+		return rest
+	}
+	return ""
+}
+
 // handleLinkTasks exposes Loom's recent tasks and active directory locks to Loom Sorter over HTTP.
 func (s *Server) handleLinkTasks(w http.ResponseWriter, r *http.Request) {
 	if !s.verifyIncomingSorterSecret(r) {
@@ -480,9 +507,21 @@ func (s *Server) handleLinkTasks(w http.ResponseWriter, r *http.Request) {
 
 	for _, t := range tasks {
 		cid := strings.TrimSpace(t.TargetCID)
-		// Skip local-only extract tasks since Sorter operates on 115 cloud tasks.
-		if t.Stage == "local_extract" && (cid == "" || cid == "0") {
-			continue
+		// Local extract tasks (no CID) are included only when done with a
+		// resolvable local output alias in Detail — Sorter can organize
+		// those via its local backend. Incomplete/non-done local tasks and
+		// local tasks without an output alias stay excluded.
+		localAlias := ""
+		if cid == "" || cid == "0" {
+			if t.Stage == "local_extract" && t.Status != "done" {
+				continue
+			}
+			if t.Status == "done" {
+				localAlias = extractLocalOutputAlias(t.Detail)
+			}
+			if t.Stage == "local_extract" && localAlias == "" {
+				continue
+			}
 		}
 		// Lock CIDs for queued, running, or paused tasks (aligned with loom-sorter bridge).
 		if (t.Status == "queued" || t.Status == "running" || t.Status == "paused") && cid != "" && cid != "0" && !lockSet[cid] {
@@ -492,7 +531,14 @@ func (s *Server) handleLinkTasks(w http.ResponseWriter, r *http.Request) {
 		resolvedBackend := ""
 		resolvedRef := ""
 		resolvedLabel := ""
-		if cid != "" && cid != "0" {
+		if localAlias != "" && (cid == "" || cid == "0") {
+			resolvedBackend = "local"
+			resolvedRef = localAlias
+			resolvedLabel = localAlias
+			if idx := strings.LastIndex(localAlias, "/"); idx >= 0 && idx+1 < len(localAlias) {
+				resolvedLabel = localAlias[idx+1:]
+			}
+		} else if cid != "" && cid != "0" {
 			resolvedBackend = "p115"
 			resolvedRef = cid
 			switch {
@@ -600,7 +646,9 @@ func (s *Server) postSorterLinkNotify(payload []byte, secret, sorterURL, title s
 		if secret != "" {
 			req.Header.Set("X-Link-Secret", secret)
 		}
-		cli := &http.Client{Timeout: 6 * time.Second}
+		cli := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
 		resp, err := cli.Do(req)
 		if err != nil {
 			s.store.AppendLog(reqCtx, "system", "warn", fmt.Sprintf("通知整理工具失败（%s）：%v", title, err))

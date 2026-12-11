@@ -20,6 +20,10 @@ type notifyMessage struct {
 	Title   string        `json:"title"`
 	Summary string        `json:"summary,omitempty"`
 	Fields  []notifyField `json:"fields,omitempty"`
+	// Source identifies the originating component (e.g. "sorter"); Event is
+	// a machine-readable event name. Passed through to webhook payloads.
+	Source string `json:"source,omitempty"`
+	Event  string `json:"event,omitempty"`
 }
 
 func tgEscape(s string) string {
@@ -50,14 +54,14 @@ func formatTelegramHTML(m notifyMessage) string {
 	title := truncateRunes(strings.TrimSpace(m.Title), 120)
 	head := ""
 	if icon := strings.TrimSpace(m.Icon); icon != "" {
-		head = icon + " "
+		head = tgEscape(truncateRunes(icon, 16)) + " "
 	}
 	lines = append(lines, head+"<b>"+tgEscape(title)+"</b>")
 	if summary := strings.TrimSpace(m.Summary); summary != "" {
 		lines = append(lines, tgEscape(truncateRunes(summary, 300)))
 	}
 	for _, f := range m.Fields {
-		label := strings.TrimSpace(f.Label)
+		label := truncateRunes(strings.TrimSpace(f.Label), 30)
 		value := strings.TrimSpace(f.Value)
 		if label == "" || value == "" {
 			continue
@@ -87,14 +91,14 @@ func plainNotifyText(m notifyMessage) string {
 	title := truncateRunes(strings.TrimSpace(m.Title), 120)
 	head := ""
 	if icon := strings.TrimSpace(m.Icon); icon != "" {
-		head = icon + " "
+		head = truncateRunes(icon, 16) + " "
 	}
 	lines = append(lines, head+title)
 	if summary := strings.TrimSpace(m.Summary); summary != "" {
 		lines = append(lines, truncateRunes(summary, 300))
 	}
 	for _, f := range m.Fields {
-		label := strings.TrimSpace(f.Label)
+		label := truncateRunes(strings.TrimSpace(f.Label), 30)
 		value := strings.TrimSpace(f.Value)
 		if label == "" || value == "" {
 			continue
