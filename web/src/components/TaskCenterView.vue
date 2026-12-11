@@ -402,7 +402,7 @@ onUnmounted(() => {
 
             <div class="flex items-center justify-end gap-1.5 flex-wrap shrink-0">
               <a
-                v-if="sorterUrl && t.status === 'done' && t.target_cid && t.target_cid !== '0'"
+                v-if="sorterUrl && t.status === 'done' && (t.sortable || (t.target_cid && t.target_cid !== '0'))"
                 :href="sorterTaskHref(t)"
                 target="_blank"
                 rel="noopener noreferrer"

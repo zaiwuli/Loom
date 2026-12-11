@@ -317,9 +317,10 @@ func (s *Server) emitCloudHandoffManifest(ctx context.Context, taskID int64, tri
 	if cidCopy != "" {
 		cidPtr = &cidCopy
 	}
+	rootDirName := safeArchiveFolderName(strings.TrimPrefix(title, "云端解压："))
 	ref := "p115:/cid/" + cidCopy
 	if dateDir != "" {
-		ref = "p115:/" + dateDir + "/" + strings.TrimPrefix(title, "云端解压：")
+		ref = "p115:/" + dateDir + "/" + rootDirName
 	}
 	m, err := s.writeHandoffManifest(ctx, HandoffManifest{
 		TaskID:  strconv.FormatInt(taskID, 10),
@@ -334,7 +335,7 @@ func (s *Server) emitCloudHandoffManifest(ctx context.Context, taskID int64, tri
 			Ref:         ref,
 			CID:         cidPtr,
 			DateDir:     dateDir,
-			RootDirName: safeArchiveFolderName(strings.TrimPrefix(title, "云端解压：")),
+			RootDirName: rootDirName,
 			Encoding:    "utf-8",
 		},
 		OriginalAction: origAction,

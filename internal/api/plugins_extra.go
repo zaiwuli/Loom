@@ -416,6 +416,17 @@ func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 
 // notifyEvent dispatches real-time Telegram & Webhook alerts when enabled by user config.
 func (s *Server) notifyEvent(ctx context.Context, category, title, text string) {
+	s.notifyEventFields(ctx, category, notifyMessage{Title: title, Summary: text})
+}
+
+// notifyEventFields is the structured dispatch path: Telegram receives the
+// unified HTML template (formatTelegramHTML), webhook receivers get plain
+// text. Category is "done" or "failed" and gates each channel's toggles.
+func (s *Server) notifyEventFields(ctx context.Context, category string, msg notifyMessage) {
+	if s.notifyOverride != nil {
+		s.notifyOverride(category, msg)
+		return
+	}
 	s.safeGo("notify_event", func() {
 		tgCtx, tgCancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer tgCancel()
@@ -425,8 +436,9 @@ func (s *Server) notifyEvent(ctx context.Context, category, title, text string) 
 				(category == "failed" && tgCfg.NotifyFailed))
 		if tgAllow {
 			payload, _ := json.Marshal(map[string]any{
-				"chat_id": tgCfg.ChatID,
-				"text":    title + "\n" + text,
+				"chat_id":    tgCfg.ChatID,
+				"text":       formatTelegramHTML(msg),
+				"parse_mode": "HTML",
 			})
 			endpoint := telegramSendEndpoint(tgCfg.APIBase, tgToken)
 			hc := buildProxyHTTPClient(tgCfg.ProxyURL, 12*time.Second)
@@ -462,14 +474,20 @@ func (s *Server) notifyEvent(ctx context.Context, category, title, text string) 
 			if _, err := validateHTTPURL(whCfg.URL); err != nil {
 				return
 			}
+			plain := plainNotifyText(msg)
+			plainLines := strings.Split(plain, "\n")
+			plainBody := ""
+			if len(plainLines) > 1 {
+				plainBody = strings.Join(plainLines[1:], "\n")
+			}
 			var body []byte
 			switch whCfg.Preset {
 			case "wecom":
-				body, _ = json.Marshal(map[string]any{"msgtype": "text", "text": map[string]string{"content": title + "\n" + text}})
+				body, _ = json.Marshal(map[string]any{"msgtype": "text", "text": map[string]string{"content": plain}})
 			case "feishu":
-				body, _ = json.Marshal(map[string]any{"msg_type": "text", "content": map[string]string{"text": title + "\n" + text}})
+				body, _ = json.Marshal(map[string]any{"msg_type": "text", "content": map[string]string{"text": plain}})
 			default:
-				body, _ = json.Marshal(map[string]any{"title": title, "body": text, "source": "Loom"})
+				body, _ = json.Marshal(map[string]any{"title": msg.Title, "body": plainBody, "source": "Loom"})
 			}
 			req, err := http.NewRequestWithContext(whCtx, http.MethodPost, whCfg.URL, bytes.NewReader(body))
 			if err == nil {

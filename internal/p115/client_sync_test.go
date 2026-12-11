@@ -43,6 +43,9 @@ func TestRenameUsesBatchRename(t *testing.T) {
 // TestBatchRenameRetries990009 verifies the busy-code retry ported from
 // Loom Sorter's client: a first 990009 response is retried and then succeeds.
 func TestBatchRenameRetries990009(t *testing.T) {
+	oldBackoff := batchRetryBackoff
+	batchRetryBackoff = 0
+	defer func() { batchRetryBackoff = oldBackoff }()
 	calls := 0
 	var lastForm map[string]string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

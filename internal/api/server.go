@@ -66,6 +66,7 @@ type Server struct {
 	cloudExtractBackoffUntil time.Time
 	cloudExtractSubmitter    func(ctx context.Context, p cloudExtractParams) (cloudExtractSubmitResult, error)
 	linkP115Override         linkP115Ops // test seam for link/p115 handlers; nil in production
+	notifyOverride           func(category string, msg notifyMessage) // test seam for notification dispatch; nil in production
 	localExtract115Enqueuer  func(ctx context.Context, p localExtract115Params) (storage.Task, int, error)
 	localExtractEngine       *extract.Engine
 	localDownloadClient      *http.Client
@@ -302,6 +303,14 @@ func (s *Server) reloadP115(ctx context.Context) {
 		if plainCookie != "" {
 			if c, err := p115.NewClient(plainCookie, s.gov); err == nil {
 				c.SetOnCooldown(s.gateway.TriggerCooldown)
+				if s.gateway != nil {
+					c.AcquireHook = func(ctx context.Context) error {
+						if prio, ok := p115.PriorityFromCtx(ctx); ok {
+							return s.gateway.Acquire(ctx, prio)
+						}
+						return nil
+					}
+				}
 				s.client = c
 			} else {
 				s.client = nil
@@ -383,6 +392,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/link/p115/rename", s.handleLinkP115Rename)
 	s.mux.HandleFunc("POST /api/v1/link/p115/delete", s.handleLinkP115Delete)
 	s.mux.HandleFunc("GET /api/v1/link/p115/status", s.handleLinkP115Status)
+	s.mux.HandleFunc("POST /api/v1/link/notify-send", s.handleLinkNotifySend)
 	s.pluginMgr.RegisterAllRoutes(s.mux, s)
 
 	fileServer := http.FileServer(http.FS(s.distFS))

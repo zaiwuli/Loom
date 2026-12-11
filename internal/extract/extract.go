@@ -24,6 +24,20 @@ import (
 	"time"
 )
 
+// copyBufferPool reuses 512KiB copy buffers across concurrent extracts so
+// the larger buffer doesn't multiply into per-operation allocations.
+var copyBufferPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 512*1024)
+		return &b
+	},
+}
+
+func getCopyBuffer() (*[]byte, []byte) {
+	p := copyBufferPool.Get().(*[]byte)
+	return p, *p
+}
+
 const (
 	DefaultMaxFiles      = 10000
 	DefaultMaxBytes      = 64 * 1024 * 1024 * 1024 // 64 GiB
@@ -567,7 +581,8 @@ func extractZipBuiltin(ctx context.Context, opt Options, staging string) error {
 	}
 	seen := make(map[string]bool)
 	var total int64
-	buf := make([]byte, 512*1024)
+	bufPtr, buf := getCopyBuffer()
+	defer copyBufferPool.Put(bufPtr)
 
 	for _, f := range zr.File {
 		if ctx.Err() != nil {
@@ -630,7 +645,8 @@ func extractTarBuiltin(ctx context.Context, opt Options, staging string) error {
 	seen := make(map[string]bool)
 	var total int64
 	count := 0
-	buf := make([]byte, 512*1024)
+	bufPtr, buf := getCopyBuffer()
+	defer copyBufferPool.Put(bufPtr)
 
 	for {
 		if ctx.Err() != nil {

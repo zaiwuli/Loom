@@ -28,6 +28,10 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		storage.Task
 		SorterSorted   bool   `json:"sorter_sorted,omitempty"`
 		SorterSortedAt string `json:"sorter_sorted_at,omitempty"`
+		// Sortable reports whether the Sorter deep link can resolve this
+		// task: cloud tasks carry a target CID, local extracts carry the
+		// aliased output ref in Detail ("输出：media:/...").
+		Sortable bool `json:"sortable,omitempty"`
 	}
 	out := make([]taskWithSort, 0, len(items))
 	for _, it := range items {
@@ -36,6 +40,9 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 			row.SorterSorted = true
 			row.SorterSortedAt = meta.SortedAt
 		}
+		target := strings.TrimSpace(it.TargetCID)
+		row.Sortable = it.Status == "done" &&
+			((target != "" && target != "0") || strings.Contains(it.Detail, "输出："))
 		out = append(out, row)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})

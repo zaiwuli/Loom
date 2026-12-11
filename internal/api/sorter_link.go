@@ -84,16 +84,32 @@ func (s *Server) loadSorterLinkConfig(ctx context.Context) (SorterLinkConfig, st
 	return cfg, plainSecret
 }
 
-func (s *Server) saveSorterLinkConfig(ctx context.Context, cfg SorterLinkConfig) error {
-	s.sorterLinkMu.Lock()
-	defer s.sorterLinkMu.Unlock()
+func ensureSorterLinkDefaults(cfg *SorterLinkConfig) {
 	if cfg.NotifyOnExtractDone == nil {
 		cfg.NotifyOnExtractDone = boolPtr(true)
 	}
 	if cfg.NotifyOnOfflineDone == nil {
 		cfg.NotifyOnOfflineDone = boolPtr(false)
 	}
+}
+
+func (s *Server) saveSorterLinkConfig(ctx context.Context, cfg SorterLinkConfig) error {
+	s.sorterLinkMu.Lock()
+	defer s.sorterLinkMu.Unlock()
+	ensureSorterLinkDefaults(&cfg)
 	return s.store.SetJSON(ctx, "sorter_link_config", cfg)
+}
+
+// updateSorterLinkConfig performs a load-modify-save cycle atomically under
+// sorterLinkMu, so concurrent handshakes/notifies cannot resurrect stale
+// config snapshots over each other.
+func (s *Server) updateSorterLinkConfig(ctx context.Context, mut func(*SorterLinkConfig)) error {
+	s.sorterLinkMu.Lock()
+	defer s.sorterLinkMu.Unlock()
+	cur, _ := s.loadSorterLinkConfig(ctx)
+	mut(&cur)
+	ensureSorterLinkDefaults(&cur)
+	return s.store.SetJSON(ctx, "sorter_link_config", cur)
 }
 
 func (s *Server) verifyIncomingSorterSecret(r *http.Request) bool {
@@ -117,9 +133,9 @@ func (s *Server) verifyHandshakeSecret(r *http.Request) bool {
 	_, expected := s.loadSorterLinkConfig(r.Context())
 	got := strings.TrimSpace(r.Header.Get("X-Link-Secret"))
 	if expected == "" {
-		// Adopt-on-first-pair requires a presented secret to adopt; a bare
-		// handshake with no secret anywhere stays rejected.
-		return got != ""
+		// Adopt-on-first-pair requires a presented secret of minimum length
+		// to adopt; a bare or trivially weak secret stays rejected.
+		return len(got) >= 8
 	}
 	if got == "" {
 		return false
@@ -178,19 +194,18 @@ func (s *Server) handlePutSorterLink(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的请求格式"})
 		return
 	}
-	cur, _ := s.loadSorterLinkConfig(r.Context())
-	if req.Enabled != nil {
-		cur.Enabled = *req.Enabled
-	}
+	// Pre-validate/normalize/seal outside the lock; apply atomically inside it.
+	var normSorterURL, normSelfURL *string
 	if req.ClearSorterURL {
-		cur.SorterURL = ""
+		v := ""
+		normSorterURL = &v
 	} else if req.SorterURL != nil {
 		u, err := normalizeLinkHTTPURL(*req.SorterURL)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		cur.SorterURL = u
+		normSorterURL = &u
 	}
 	if req.SelfURL != nil && strings.TrimSpace(*req.SelfURL) != "" {
 		u, err := normalizeLinkHTTPURL(*req.SelfURL)
@@ -198,22 +213,36 @@ func (s *Server) handlePutSorterLink(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		cur.SelfURL = u
+		normSelfURL = &u
 	}
-	if req.NotifyOnExtractDone != nil {
-		cur.NotifyOnExtractDone = boolPtr(*req.NotifyOnExtractDone)
-	}
-	if req.NotifyOnOfflineDone != nil {
-		cur.NotifyOnOfflineDone = boolPtr(*req.NotifyOnOfflineDone)
-	}
-	if req.ClearSecret {
-		cur.SecretSealed = ""
-	} else if strings.TrimSpace(req.Secret) != "" {
+	var sealedSecret *string
+	if !req.ClearSecret && strings.TrimSpace(req.Secret) != "" {
 		if sealed, err := s.store.SealString(strings.TrimSpace(req.Secret)); err == nil {
-			cur.SecretSealed = sealed
+			sealedSecret = &sealed
 		}
 	}
-	if err := s.saveSorterLinkConfig(r.Context(), cur); err != nil {
+	if err := s.updateSorterLinkConfig(r.Context(), func(cur *SorterLinkConfig) {
+		if req.Enabled != nil {
+			cur.Enabled = *req.Enabled
+		}
+		if normSorterURL != nil {
+			cur.SorterURL = *normSorterURL
+		}
+		if normSelfURL != nil {
+			cur.SelfURL = *normSelfURL
+		}
+		if req.NotifyOnExtractDone != nil {
+			cur.NotifyOnExtractDone = boolPtr(*req.NotifyOnExtractDone)
+		}
+		if req.NotifyOnOfflineDone != nil {
+			cur.NotifyOnOfflineDone = boolPtr(*req.NotifyOnOfflineDone)
+		}
+		if req.ClearSecret {
+			cur.SecretSealed = ""
+		} else if sealedSecret != nil {
+			cur.SecretSealed = *sealedSecret
+		}
+	}); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -317,22 +346,31 @@ func (s *Server) handlePairWithSorter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cur.Enabled = true
-	cur.SorterURL = sorterURL
-	cur.SelfURL = selfURL
-	if req.NotifyOnExtractDone != nil {
-		cur.NotifyOnExtractDone = boolPtr(*req.NotifyOnExtractDone)
-	}
-	if req.NotifyOnOfflineDone != nil {
-		cur.NotifyOnOfflineDone = boolPtr(*req.NotifyOnOfflineDone)
-	}
+	var sealedSecret string
 	if secret != "" {
-		if sealed, err := s.store.SealString(secret); err == nil {
-			cur.SecretSealed = sealed
+		if sealed, serr := s.store.SealString(secret); serr == nil {
+			sealedSecret = sealed
 		}
 	}
-	cur.LastPairedAt = time.Now().UTC().Format(time.RFC3339)
-	_ = s.saveSorterLinkConfig(r.Context(), cur)
+	pairedAt := time.Now().UTC().Format(time.RFC3339)
+	if err := s.updateSorterLinkConfig(r.Context(), func(c *SorterLinkConfig) {
+		c.Enabled = true
+		c.SorterURL = sorterURL
+		c.SelfURL = selfURL
+		if req.NotifyOnExtractDone != nil {
+			c.NotifyOnExtractDone = boolPtr(*req.NotifyOnExtractDone)
+		}
+		if req.NotifyOnOfflineDone != nil {
+			c.NotifyOnOfflineDone = boolPtr(*req.NotifyOnOfflineDone)
+		}
+		if sealedSecret != "" {
+			c.SecretSealed = sealedSecret
+		}
+		c.LastPairedAt = pairedAt
+	}); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "保存配对配置失败：" + err.Error()})
+		return
+	}
 
 	s.store.AppendLog(r.Context(), "system", "info", fmt.Sprintf("已与整理工具 (%s) 完成双向配对", sorterURL))
 	s.bus.Publish(events.Event{Type: "config_updated", Topic: "sorter_link", Message: "整理工具双向配对成功"})
@@ -358,28 +396,40 @@ func (s *Server) handleLinkHandshake(w http.ResponseWriter, r *http.Request) {
 		Version   string `json:"version"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req)
-	adoptSecret := strings.TrimSpace(req.Secret)
-	if adoptSecret == "" {
-		adoptSecret = strings.TrimSpace(r.Header.Get("X-Link-Secret"))
-	}
+	// Only the header secret was actually verified; adopt exactly that.
+	adoptSecret := strings.TrimSpace(r.Header.Get("X-Link-Secret"))
 
-	cur, _ := s.loadSorterLinkConfig(r.Context())
-	if u, err := normalizeLinkHTTPURL(req.SorterURL); err == nil && u != "" {
+	sorterURL, err := normalizeLinkHTTPURL(req.SorterURL)
+	if err != nil || sorterURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "sorter_url 缺失或无效"})
+		return
+	}
+	sorterURL, err = validateHTTPURLWithOptions(sorterURL, s.allowLoopbackLinks)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	pairedAt := time.Now().UTC().Format(time.RFC3339)
+	selfURL := inferLoomOrigin(r)
+	saveErr := s.updateSorterLinkConfig(r.Context(), func(cur *SorterLinkConfig) {
 		cur.Enabled = true
-		cur.SorterURL = u
+		cur.SorterURL = sorterURL
 		if cur.SelfURL == "" {
-			cur.SelfURL = inferLoomOrigin(r)
+			cur.SelfURL = selfURL
 		}
 		if adoptSecret != "" && cur.SecretSealed == "" {
-			if sealed, err := s.store.SealString(adoptSecret); err == nil {
+			if sealed, serr := s.store.SealString(adoptSecret); serr == nil {
 				cur.SecretSealed = sealed
 			}
 		}
-		cur.LastPairedAt = time.Now().UTC().Format(time.RFC3339)
-		_ = s.saveSorterLinkConfig(r.Context(), cur)
-		s.store.AppendLog(r.Context(), "system", "info", fmt.Sprintf("已接受整理工具 (%s) 的双向配对请求", u))
-		s.bus.Publish(events.Event{Type: "config_updated", Topic: "sorter_link", Message: "整理工具已完成双向配对"})
+		cur.LastPairedAt = pairedAt
+	})
+	if saveErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存配对配置失败"})
+		return
 	}
+	s.store.AppendLog(r.Context(), "system", "info", fmt.Sprintf("已接受整理工具 (%s) 的双向配对请求", sorterURL))
+	s.bus.Publish(events.Event{Type: "config_updated", Topic: "sorter_link", Message: "整理工具已完成双向配对"})
 
 	cloudCID, cloudName, extCID, extName, offCID, offName := s.currentLoomDirMeta(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -562,9 +612,9 @@ func (s *Server) postSorterLinkNotify(payload []byte, secret, sorterURL, title s
 			s.store.AppendLog(reqCtx, "system", "warn", fmt.Sprintf("整理工具返回异常 HTTP %d（%s）", resp.StatusCode, title))
 			return
 		}
-		cur, _ := s.loadSorterLinkConfig(reqCtx)
-		cur.LastNotifyAt = time.Now().UTC().Format(time.RFC3339)
-		_ = s.saveSorterLinkConfig(reqCtx, cur)
+		_ = s.updateSorterLinkConfig(reqCtx, func(cur *SorterLinkConfig) {
+			cur.LastNotifyAt = time.Now().UTC().Format(time.RFC3339)
+		})
 		s.store.AppendLog(reqCtx, "system", "info", fmt.Sprintf("已实时通知整理工具：%s", title))
 	})
 }

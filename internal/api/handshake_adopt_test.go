@@ -54,4 +54,36 @@ func TestHandshakeAdoptsFirstSecret(t *testing.T) {
 	if resp3.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 with adopted secret, got %d", resp3.StatusCode)
 	}
+
+	// Adoption must be persisted (enabled + sorter_url), not just acknowledged.
+	resp4, err := http.Get(ts.URL + "/api/v1/settings/sorter-link")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp4.Body.Close()
+	var settings struct {
+		Enabled   bool   `json:"enabled"`
+		SorterURL string `json:"sorter_url"`
+	}
+	if err := json.NewDecoder(resp4.Body).Decode(&settings); err != nil {
+		t.Fatal(err)
+	}
+	if !settings.Enabled || settings.SorterURL != "http://sorter.example:5657" {
+		t.Fatalf("adoption not persisted: %+v", settings)
+	}
+
+	// A second handshake with a different secret must be rejected now that a
+	// secret exists.
+	body2, _ := json.Marshal(map[string]any{"sorter_url": "http://evil.example:5657", "secret": "other-secret-1"})
+	req5, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/link/handshake", bytes.NewReader(body2))
+	req5.Header.Set("Content-Type", "application/json")
+	req5.Header.Set("X-Link-Secret", "other-secret-1")
+	resp5, err := http.DefaultClient.Do(req5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp5.Body.Close()
+	if resp5.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for second differing secret, got %d", resp5.StatusCode)
+	}
 }

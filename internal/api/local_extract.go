@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zaiwuli/Loom/internal/events"
@@ -26,6 +27,15 @@ var (
 	rePartRar = regexp.MustCompile(`(?i)^(.*)\.part(\d+)\.rar$`)
 	reNumVol  = regexp.MustCompile(`(?i)^(.*)\.(\d{3})$`)
 )
+
+// downloadBufPool reuses 1MiB download copy buffers across concurrent local
+// extracts (semaphore-bounded) instead of allocating per download.
+var downloadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1024*1024)
+		return &b
+	},
+}
 
 // checkCloudSplitVolume inspects sibling filenames in the same 115 folder for split volumes and missing parts.
 func checkCloudSplitVolume(name string, siblings []string) (bool, string) {
@@ -255,8 +265,9 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
 			return
 		}
-		buf := make([]byte, 1024*1024)
-		written, copyErr := io.CopyBuffer(outFile, io.LimitReader(resp.Body, extract.DefaultMaxBytes+1), buf)
+		bufPtr := downloadBufPool.Get().(*[]byte)
+		written, copyErr := io.CopyBuffer(outFile, io.LimitReader(resp.Body, extract.DefaultMaxBytes+1), *bufPtr)
+		downloadBufPool.Put(bufPtr)
 		outFile.Close()
 		resp.Body.Close()
 		if copyErr != nil {
@@ -268,7 +279,10 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
 			s.store.AppendLog(bgCtx, "extract", "error", msg+"："+fileName)
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
-			s.notifyEvent(bgCtx, "failed", "Loom 本地 7z 解压失败", fileName+"\n"+msg)
+			s.notifyEventFields(bgCtx, "failed", notifyMessage{Icon: "❌", Title: "本地解压失败", Fields: []notifyField{
+				{Label: "文件", Value: fileName, Code: true},
+				{Label: "失败原因", Value: msg, Code: true},
+			}})
 			return
 		}
 
@@ -308,7 +322,10 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
 			s.store.AppendLog(bgCtx, "extract", "error", msg)
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
-			s.notifyEvent(bgCtx, "failed", "Loom 本地 7z 解压失败", fileName+"\n"+exErr.Error())
+			s.notifyEventFields(bgCtx, "failed", notifyMessage{Icon: "❌", Title: "本地解压失败", Fields: []notifyField{
+				{Label: "文件", Value: fileName, Code: true},
+				{Label: "失败原因", Value: exErr.Error(), Code: true},
+			}})
 			return
 		}
 
@@ -331,20 +348,26 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 			handoffNote = " · 交接清单：" + manifestID
 		}
 		aliasOut := s.toAliasLocalRef(bgCtx, res.OutputPath)
-		if manifestID != "" {
-			s.notifySorterLocalDone(bgCtx, taskID, fileName, manifestID, aliasOut)
-		}
 		msg := fmt.Sprintf("本地 7z 解压完成（共 %d 个文件，已自动清理临时缓存），输出：%s%s", len(res.Files), aliasOut, handoffNote)
 		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
+		// Notify after the task is durably done; manifestID may be empty when
+		// handoff is disabled (notify still queues the task in Sorter inbox).
+		if len(res.Files) > 0 && !strings.HasPrefix(aliasOut, "unsupported:/") {
+			s.notifySorterLocalDone(bgCtx, taskID, fileName, manifestID, aliasOut)
+		}
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
-		s.notifyEvent(bgCtx, "done", "Loom 本地 7z 解压完成", msg)
+		s.notifyEventFields(bgCtx, "done", notifyMessage{Icon: "📦", Title: "本地解压完成", Fields: []notifyField{
+			{Label: "文件", Value: fileName, Code: true},
+			{Label: "输出", Value: aliasOut, Code: true},
+			{Label: "文件数", Value: fmt.Sprintf("%d", len(res.Files))},
+		}})
 	})
 
 	return t, http.StatusAccepted, nil
 }
 
-// handleLocalExtract streams an archive from 115 via fixed 32KB buffer and runs single-threaded 7-Zip fallback, purging temp cache on exit.
+// handleLocalExtract streams an archive from 115 via a pooled 1MiB buffer and runs single-threaded 7-Zip fallback, purging temp cache on exit.
 func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Pickcode  string `json:"pickcode"`

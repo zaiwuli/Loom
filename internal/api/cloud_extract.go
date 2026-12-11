@@ -474,7 +474,10 @@ func (s *Server) processCloudExtractQueueOnce(ctx context.Context) {
 		if ok, _ := s.store.TransitionTaskStatus(ctx, task.ID, []string{"running"}, "failed", "cloud_extract_queue", failDetail); ok {
 			s.store.AppendLog(ctx, "extract", "error", fmt.Sprintf("云端解压提交失败（%s）：%s", task.Title, failDetail))
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: fmt.Sprintf("云端解压失败：%s", task.Title)})
-			s.notifyEvent(ctx, "failed", "Loom 任务失败告警", fmt.Sprintf("%s\n%s", task.Title, failDetail))
+			s.notifyEventFields(ctx, "failed", notifyMessage{Icon: "❌", Title: "云解压失败", Fields: []notifyField{
+				{Label: "任务名称", Value: task.Title, Code: true},
+				{Label: "失败原因", Value: failDetail},
+			}})
 		}
 		// Continue immediately to the next queued archive so a bad archive does not block the queue.
 	}

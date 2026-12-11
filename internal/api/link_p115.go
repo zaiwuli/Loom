@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -72,8 +73,9 @@ func (s *Server) linkP115Gate(w http.ResponseWriter, r *http.Request, write bool
 		return false
 	}
 	if write {
-		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
-		if !strings.HasPrefix(ct, "application/json") {
+		ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+		mt, _, err := mime.ParseMediaType(ct)
+		if err != nil || !strings.EqualFold(mt, "application/json") {
 			writeLinkP115Status(w, http.StatusUnsupportedMediaType, "INVALID_CONTENT_TYPE", false)
 			return false
 		}
@@ -93,17 +95,20 @@ func writeLinkP115Status(w http.ResponseWriter, status int, code string, uncerta
 }
 
 // writeLinkP115Error maps client/gateway errors onto the link error contract:
-// 503 P115_NOT_CONNECTED, 429 circuit/budget/rate/cooldown, 502 other 115
-// errors with the AdapterError fields preserved for the caller's rollback
-// semantics. uncertainOnWrite marks transport-level failures of write ops.
+// 503 P115_NOT_CONNECTED, 429 circuit/budget/rate/cooldown/auth-challenge,
+// 504 context timeout, 502 other 115 errors with the AdapterError fields
+// preserved for the caller's rollback semantics. uncertainOnWrite is only
+// honored for context failures that occur after the operation was invoked;
+// pre-execution failures (gateway acquire, validation) are certainly false.
 func writeLinkP115Error(w http.ResponseWriter, err error, uncertainOnWrite bool) {
 	code := "P115_OP_FAILED"
 	step, remote := "", ""
-	unc := uncertainOnWrite
+	unc := false
 	status := http.StatusBadGateway
 	var aErr *p115.AdapterError
 	switch {
 	case errors.Is(err, p115.ErrCooldownActive):
+		// Gateway shed/slept before the request was issued: definitely not executed.
 		code = "REMOTE_COOLDOWN"
 		status = http.StatusTooManyRequests
 	case errors.As(err, &aErr):
@@ -112,11 +117,13 @@ func writeLinkP115Error(w http.ResponseWriter, err error, uncertainOnWrite bool)
 		remote = aErr.RemoteCode
 		unc = aErr.Uncertain
 		switch code {
-		case "REMOTE_CIRCUIT_OPEN", "REQUEST_BUDGET_EXCEEDED", "REMOTE_RATE_LIMIT":
+		case "REMOTE_CIRCUIT_OPEN", "REQUEST_BUDGET_EXCEEDED", "REMOTE_RATE_LIMIT", "AUTH_OR_CHALLENGE_REQUIRED", "REMOTE_BUSY":
 			status = http.StatusTooManyRequests
 		}
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
 		code = "REQUEST_TIMEOUT"
+		status = http.StatusGatewayTimeout
+		unc = uncertainOnWrite
 	}
 	writeJSON(w, status, map[string]any{
 		"ok": false,
@@ -128,17 +135,6 @@ func writeLinkP115Error(w http.ResponseWriter, err error, uncertainOnWrite bool)
 			"message":     err.Error(),
 		},
 	})
-}
-
-func (s *Server) linkP115Acquire(w http.ResponseWriter, r *http.Request, prio p115.Priority, uncertainOnWrite bool) bool {
-	if s.gateway == nil {
-		return true
-	}
-	if err := s.gateway.Acquire(r.Context(), prio); err != nil {
-		writeLinkP115Error(w, err, uncertainOnWrite)
-		return false
-	}
-	return true
 }
 
 func decodeLinkP115Body(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -163,18 +159,21 @@ func (s *Server) handleLinkP115Files(w http.ResponseWriter, r *http.Request) {
 		writeLinkP115Status(w, http.StatusServiceUnavailable, "P115_NOT_CONNECTED", false)
 		return
 	}
-	if !s.linkP115Acquire(w, r, prio, false) {
-		return
-	}
+	ctx := p115.WithPriority(r.Context(), prio)
 	cid := strings.TrimSpace(r.URL.Query().Get("cid"))
 	if cid == "" {
 		cid = "0"
 	}
-	offset, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("offset")))
-	if offset < 0 {
-		offset = 0
+	offset := 0
+	if rawOffset := strings.TrimSpace(r.URL.Query().Get("offset")); rawOffset != "" {
+		v, err := strconv.Atoi(rawOffset)
+		if err != nil || v < 0 {
+			writeLinkP115Status(w, http.StatusBadRequest, "INVALID_OFFSET", false)
+			return
+		}
+		offset = v
 	}
-	page, err := ops.Files(r.Context(), cid, offset)
+	page, err := ops.Files(ctx, cid, offset)
 	if err != nil {
 		writeLinkP115Error(w, err, false)
 		return
@@ -209,23 +208,25 @@ func (s *Server) handleLinkP115EnsureFolder(w http.ResponseWriter, r *http.Reque
 	}
 	prio, okPri := parseLinkPriority(req.Priority)
 	if !okPri {
-		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_PRIORITY", true)
+		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_PRIORITY", false)
 		return
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		writeLinkP115Status(w, http.StatusBadRequest, "NAME_REQUIRED", true)
+		writeLinkP115Status(w, http.StatusBadRequest, "NAME_REQUIRED", false)
 		return
 	}
 	ops := s.getLinkP115Ops()
 	if ops == nil {
-		writeLinkP115Status(w, http.StatusServiceUnavailable, "P115_NOT_CONNECTED", true)
+		writeLinkP115Status(w, http.StatusServiceUnavailable, "P115_NOT_CONNECTED", false)
 		return
 	}
-	if !s.linkP115Acquire(w, r, prio, true) {
-		return
+	ctx := p115.WithPriority(r.Context(), prio)
+	parentCID := strings.TrimSpace(req.ParentCID)
+	if parentCID == "" {
+		parentCID = "0"
 	}
-	cid, err := ops.EnsureFolder(r.Context(), strings.TrimSpace(req.ParentCID), name)
+	cid, err := ops.EnsureFolder(ctx, parentCID, name)
 	if err != nil {
 		writeLinkP115Error(w, err, true)
 		return
@@ -241,9 +242,11 @@ type linkP115FIDsRequest struct {
 }
 
 func cleanLinkFIDs(in []string) []string {
+	seen := make(map[string]bool, len(in))
 	out := make([]string, 0, len(in))
 	for _, f := range in {
-		if f = strings.TrimSpace(f); f != "" {
+		if f = strings.TrimSpace(f); f != "" && !seen[f] {
+			seen[f] = true
 			out = append(out, f)
 		}
 	}
@@ -260,23 +263,21 @@ func (s *Server) handleLinkP115Move(w http.ResponseWriter, r *http.Request) {
 	}
 	prio, okPri := parseLinkPriority(req.Priority)
 	if !okPri {
-		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_PRIORITY", true)
+		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_PRIORITY", false)
 		return
 	}
 	fids := cleanLinkFIDs(req.FIDs)
 	if len(fids) == 0 || len(fids) > 1000 || strings.TrimSpace(req.TargetCID) == "" {
-		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_MOVE_REQUEST", true)
+		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_MOVE_REQUEST", false)
 		return
 	}
 	ops := s.getLinkP115Ops()
 	if ops == nil {
-		writeLinkP115Status(w, http.StatusServiceUnavailable, "P115_NOT_CONNECTED", true)
+		writeLinkP115Status(w, http.StatusServiceUnavailable, "P115_NOT_CONNECTED", false)
 		return
 	}
-	if !s.linkP115Acquire(w, r, prio, true) {
-		return
-	}
-	if err := ops.BatchMove(r.Context(), strings.TrimSpace(req.SourceCID), fids, strings.TrimSpace(req.TargetCID)); err != nil {
+	ctx := p115.WithPriority(r.Context(), prio)
+	if err := ops.BatchMove(ctx, strings.TrimSpace(req.SourceCID), fids, strings.TrimSpace(req.TargetCID)); err != nil {
 		writeLinkP115Error(w, err, true)
 		return
 	}
@@ -297,28 +298,37 @@ func (s *Server) handleLinkP115Rename(w http.ResponseWriter, r *http.Request) {
 	}
 	prio, okPri := parseLinkPriority(req.Priority)
 	if !okPri {
-		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_PRIORITY", true)
+		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_PRIORITY", false)
 		return
 	}
+	// Reject the whole request on any invalid or colliding entry rather
+	// than silently dropping/overwriting items (map iteration order would
+	// otherwise decide collisions nondeterministically).
 	renames := make(map[string]string, len(req.Renames))
 	for fid, name := range req.Renames {
-		if fid = strings.TrimSpace(fid); fid != "" && strings.TrimSpace(name) != "" {
-			renames[fid] = strings.TrimSpace(name)
+		fid = strings.TrimSpace(fid)
+		name = strings.TrimSpace(name)
+		if fid == "" || name == "" {
+			writeLinkP115Status(w, http.StatusBadRequest, "INVALID_RENAME_REQUEST", false)
+			return
 		}
+		if _, dup := renames[fid]; dup {
+			writeLinkP115Status(w, http.StatusBadRequest, "INVALID_RENAME_REQUEST", false)
+			return
+		}
+		renames[fid] = name
 	}
 	if len(renames) == 0 || len(renames) > 1000 {
-		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_RENAME_REQUEST", true)
+		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_RENAME_REQUEST", false)
 		return
 	}
 	ops := s.getLinkP115Ops()
 	if ops == nil {
-		writeLinkP115Status(w, http.StatusServiceUnavailable, "P115_NOT_CONNECTED", true)
+		writeLinkP115Status(w, http.StatusServiceUnavailable, "P115_NOT_CONNECTED", false)
 		return
 	}
-	if !s.linkP115Acquire(w, r, prio, true) {
-		return
-	}
-	if err := ops.BatchRename(r.Context(), strings.TrimSpace(req.SourceCID), renames); err != nil {
+	ctx := p115.WithPriority(r.Context(), prio)
+	if err := ops.BatchRename(ctx, strings.TrimSpace(req.SourceCID), renames); err != nil {
 		writeLinkP115Error(w, err, true)
 		return
 	}
@@ -335,23 +345,21 @@ func (s *Server) handleLinkP115Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	prio, okPri := parseLinkPriority(req.Priority)
 	if !okPri {
-		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_PRIORITY", true)
+		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_PRIORITY", false)
 		return
 	}
 	fids := cleanLinkFIDs(req.FIDs)
 	if len(fids) == 0 || len(fids) > 1000 {
-		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_DELETE_REQUEST", true)
+		writeLinkP115Status(w, http.StatusBadRequest, "INVALID_DELETE_REQUEST", false)
 		return
 	}
 	ops := s.getLinkP115Ops()
 	if ops == nil {
-		writeLinkP115Status(w, http.StatusServiceUnavailable, "P115_NOT_CONNECTED", true)
+		writeLinkP115Status(w, http.StatusServiceUnavailable, "P115_NOT_CONNECTED", false)
 		return
 	}
-	if !s.linkP115Acquire(w, r, prio, true) {
-		return
-	}
-	if err := ops.BatchDelete(r.Context(), strings.TrimSpace(req.SourceCID), fids); err != nil {
+	ctx := p115.WithPriority(r.Context(), prio)
+	if err := ops.BatchDelete(ctx, strings.TrimSpace(req.SourceCID), fids); err != nil {
 		writeLinkP115Error(w, err, true)
 		return
 	}

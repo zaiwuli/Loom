@@ -755,7 +755,10 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
 			s.store.AppendLog(bgCtx, "extract", "error", msg)
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
-			s.notifyEvent(bgCtx, "failed", "Loom 本地解压失败", filepath.Base(srcFile)+"\n"+exErr.Error())
+			s.notifyEventFields(bgCtx, "failed", notifyMessage{Icon: "❌", Title: "本地解压失败", Fields: []notifyField{
+				{Label: "文件", Value: filepath.Base(srcFile), Code: true},
+				{Label: "失败原因", Value: exErr.Error(), Code: true},
+			}})
 			return
 		}
 
@@ -790,14 +793,18 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 			handoffNote = " · 交接清单：" + manifestID
 		}
 		aliasOut := s.toAliasLocalRef(bgCtx, res.OutputPath)
-		if manifestID != "" {
-			s.notifySorterLocalDone(bgCtx, taskID, filepath.Base(srcFile), manifestID, aliasOut)
-		}
 		msg := fmt.Sprintf("NAS 本地 7zz 解压完成（共 %d 个文件），输出：%s%s%s", len(res.Files), aliasOut, origNote, handoffNote)
 		_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "done", "done", msg)
 		s.store.AppendLog(bgCtx, "extract", "info", msg)
+		if len(res.Files) > 0 && !strings.HasPrefix(aliasOut, "unsupported:/") {
+			s.notifySorterLocalDone(bgCtx, taskID, filepath.Base(srcFile), manifestID, aliasOut)
+		}
 		s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
-		s.notifyEvent(bgCtx, "done", "Loom 本地解压完成", msg)
+		s.notifyEventFields(bgCtx, "done", notifyMessage{Icon: "📦", Title: "本地解压完成", Fields: []notifyField{
+			{Label: "文件", Value: filepath.Base(srcFile), Code: true},
+			{Label: "输出", Value: aliasOut, Code: true},
+			{Label: "文件数", Value: fmt.Sprintf("%d", len(res.Files))},
+		}})
 	})
 
 	return t.ID, http.StatusAccepted, nil

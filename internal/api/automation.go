@@ -142,7 +142,15 @@ func (s *Server) onPollerTaskEvent(ctx context.Context, t worker.TaskItem, statu
 			s.handleOfflineAutoExtract(ctx, t)
 			s.notifySorterTaskDone(ctx, t, detail, "")
 		}
-		s.notifyEvent(ctx, "done", "Loom 任务完成", fmt.Sprintf("%s\n%s", t.Title, detail))
+		doneMsg := notifyMessage{Icon: "✅", Title: "任务完成", Fields: []notifyField{
+			{Label: "任务名称", Value: t.Title, Code: true},
+			{Label: "详情", Value: detail},
+		}}
+		if t.Kind == "extract" {
+			doneMsg.Icon = "📦"
+			doneMsg.Title = "解压完成"
+		}
+		s.notifyEventFields(ctx, "done", doneMsg)
 	} else if status == "failed" {
 		if t.Kind == "extract" {
 			parts := strings.Split(t.SourceURI, "|")
@@ -166,7 +174,10 @@ func (s *Server) onPollerTaskEvent(ctx context.Context, t worker.TaskItem, statu
 			s.clearCloudExtractBackoff()
 			s.wakeCloudExtractQueue()
 		}
-		s.notifyEvent(ctx, "failed", "Loom 任务失败告警", fmt.Sprintf("%s\n%s", t.Title, detail))
+		s.notifyEventFields(ctx, "failed", notifyMessage{Icon: "❌", Title: "任务失败", Fields: []notifyField{
+			{Label: "任务名称", Value: t.Title, Code: true},
+			{Label: "失败原因", Value: detail},
+		}})
 	}
 }
 

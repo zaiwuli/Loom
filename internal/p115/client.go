@@ -239,12 +239,64 @@ const (
 	maxCacheBucket = 256
 )
 
+// priorityCtxKey carries a per-request gateway Priority through ctx so
+// paginated/chunked client operations (EnsureFolder paging, batch ops) can
+// re-acquire the gateway before every underlying HTTP request instead of
+// only once at the handler entry point.
+type priorityCtxKey struct{}
+
+// WithPriority returns a ctx carrying the gateway priority for this call.
+func WithPriority(ctx context.Context, prio Priority) context.Context {
+	return context.WithValue(ctx, priorityCtxKey{}, prio)
+}
+
+// PriorityFromCtx extracts a priority set by WithPriority.
+func PriorityFromCtx(ctx context.Context) (Priority, bool) {
+	p, ok := ctx.Value(priorityCtxKey{}).(Priority)
+	return p, ok
+}
+
+// batchRetryBackoff is the delay between 990009 busy retries. Var (not const)
+// so tests can shorten it.
+var batchRetryBackoff = 4 * time.Second
+
+func sleepBatchRetry(ctx context.Context) error {
+	t := time.NewTimer(batchRetryBackoff)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// partialUncertainErr rewraps a batch failure that occurred after at least
+// one chunk succeeded: the operation may have partially applied remotely,
+// so Uncertain must be true regardless of the underlying error's flag.
+func partialUncertainErr(err error) error {
+	var aErr *AdapterError
+	if errors.As(err, &aErr) {
+		cp := *aErr
+		cp.Uncertain = true
+		return &cp
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return &AdapterError{Code: "PARTIAL_CONTEXT_ABORTED", Uncertain: true}
+	}
+	return &AdapterError{Code: "PARTIAL_BATCH_FAILURE", Uncertain: true}
+}
+
 type Client struct {
 	cookie     string
 	userAgent  string
 	httpClient *http.Client
 	gov        *Governor
 	onCooldown  func(time.Duration)
+	// AcquireHook, when set, is invoked before every underlying HTTP request
+	// if the ctx carries a Priority (see WithPriority). No-op otherwise, so
+	// internal callers (poller etc.) are unaffected.
+	AcquireHook func(ctx context.Context) error
 
 	// Overridable base URLs for deterministic contract tests.
 	webAPIBase  string
@@ -336,6 +388,13 @@ func (c *Client) doJSONWithCookies(ctx context.Context, method, rawURL string, f
 	if mutation {
 		c.writeMu.Lock()
 		defer c.writeMu.Unlock()
+	}
+	if c.AcquireHook != nil {
+		if _, hasPrio := PriorityFromCtx(ctx); hasPrio {
+			if err := c.AcquireHook(ctx); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	if err := c.gov.CircuitErr(time.Now()); err != nil {
 		return nil, nil, err
@@ -752,15 +811,24 @@ func (c *Client) BatchRename(ctx context.Context, sourceCID string, renames map[
 			}
 			var aErr *AdapterError
 			if !errors.As(lastErr, &aErr) || aErr.RemoteCode != "990009" {
+				if anySucceeded {
+					return partialUncertainErr(lastErr)
+				}
 				return lastErr
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(4 * time.Second):
+			if attempt < 3 {
+				if serr := sleepBatchRetry(ctx); serr != nil {
+					if anySucceeded {
+						return partialUncertainErr(serr)
+					}
+					return serr
+				}
 			}
 		}
 		if lastErr != nil {
+			if anySucceeded {
+				return partialUncertainErr(lastErr)
+			}
 			return lastErr
 		}
 		anySucceeded = true
@@ -775,7 +843,11 @@ func (c *Client) BatchMove(ctx context.Context, sourceCID string, fids []string,
 	anySucceeded := false
 	defer func() {
 		if anySucceeded {
-			c.InvalidateDirCache(sourceCID, targetCID)
+			if sourceCID == "" || targetCID == "" {
+				c.InvalidateDirCache()
+			} else {
+				c.InvalidateDirCache(sourceCID, targetCID)
+			}
 		}
 	}()
 	const chunkSize = 50
@@ -796,15 +868,24 @@ func (c *Client) BatchMove(ctx context.Context, sourceCID string, fids []string,
 			}
 			var aErr *AdapterError
 			if !errors.As(lastErr, &aErr) || aErr.RemoteCode != "990009" {
+				if anySucceeded {
+					return partialUncertainErr(lastErr)
+				}
 				return lastErr
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(4 * time.Second):
+			if attempt < 3 {
+				if serr := sleepBatchRetry(ctx); serr != nil {
+					if anySucceeded {
+						return partialUncertainErr(serr)
+					}
+					return serr
+				}
 			}
 		}
 		if lastErr != nil {
+			if anySucceeded {
+				return partialUncertainErr(lastErr)
+			}
 			return lastErr
 		}
 		anySucceeded = true
@@ -846,15 +927,24 @@ func (c *Client) BatchDelete(ctx context.Context, sourceCID string, fids []strin
 			}
 			var aErr *AdapterError
 			if !errors.As(lastErr, &aErr) || aErr.RemoteCode != "990009" {
+				if anySucceeded {
+					return partialUncertainErr(lastErr)
+				}
 				return lastErr
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(4 * time.Second):
+			if attempt < 3 {
+				if serr := sleepBatchRetry(ctx); serr != nil {
+					if anySucceeded {
+						return partialUncertainErr(serr)
+					}
+					return serr
+				}
 			}
 		}
 		if lastErr != nil {
+			if anySucceeded {
+				return partialUncertainErr(lastErr)
+			}
 			return lastErr
 		}
 		anySucceeded = true
@@ -1039,6 +1129,7 @@ func (c *Client) StartExtract(ctx context.Context, pickcode, outputCID string) (
 	}
 	marker := ""
 	entryCount := 0
+	seenEntries := map[string]bool{}
 	for range 100 {
 		q := url.Values{
 			"pick_code":   {pickcode},
@@ -1068,7 +1159,18 @@ func (c *Client) StartExtract(ctx context.Context, pickcode, outputCID string) (
 			if name == "" {
 				continue
 			}
-			if asInt64(m["file_category"]) == 0 {
+			isDirEntry := asInt64(m["file_category"]) == 0
+			dedupeKey := name
+			if isDirEntry {
+				dedupeKey = "d:" + name
+			} else {
+				dedupeKey = "f:" + name
+			}
+			if seenEntries[dedupeKey] {
+				continue
+			}
+			seenEntries[dedupeKey] = true
+			if isDirEntry {
 				form.Add("extract_dir[]", name)
 			} else {
 				form.Add("extract_file[]", name)
@@ -1325,6 +1427,18 @@ func mergeCookieHeader(base string, updates []*http.Cookie) string {
 			continue
 		}
 		k := strings.TrimSpace(ck.Name)
+		if ck.MaxAge < 0 {
+			// Deletion cookie: remove the key entirely instead of sending a
+			// misleading empty value downstream.
+			delete(kv, k)
+			for i, existing := range order {
+				if existing == k {
+					order = append(order[:i], order[i+1:]...)
+					break
+				}
+			}
+			continue
+		}
 		if _, exists := kv[k]; !exists {
 			order = append(order, k)
 		}

@@ -136,12 +136,13 @@ func (s *Server) sendTelegramReply(cfg TelegramConfig, token, chatID string, rep
 		return
 	}
 	text := reply.Text
-	if len([]rune(text)) > 3800 {
-		text = string([]rune(text)[:3800]) + "\n…（内容过长已截断）"
+	if len([]rune(text)) > 3000 {
+		text = string([]rune(text)[:3000]) + "\n…（内容过长已截断）"
 	}
 	body := map[string]any{
-		"chat_id": chatID,
-		"text":    text,
+		"chat_id":    chatID,
+		"text":       tgEscape(text),
+		"parse_mode": "HTML",
 	}
 	if reply.ReplyMarkup != nil {
 		body["reply_markup"] = reply.ReplyMarkup
