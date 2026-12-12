@@ -435,6 +435,7 @@ func (s *Server) sendTelegramNotify(category string, msg notifyMessage) {
 	tgCfg, tgToken := s.loadTelegramConfig(tgCtx)
 	tgAllow := tgCfg.Enabled && tgToken != "" && tgCfg.ChatID != "" &&
 		((category == "done" && tgCfg.NotifyDone) ||
+			(category == "added" && tgCfg.NotifyDone) ||
 			(category == "failed" && tgCfg.NotifyFailed))
 	if !tgAllow {
 		return

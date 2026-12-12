@@ -257,6 +257,16 @@ func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID s
 	msg := fmt.Sprintf("导入 %d 条链接（提交 115：%d，重复跳过：%d）", len(created), submitted, skipped)
 	s.store.AppendLog(ctx, "tasks", "info", msg)
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: msg})
+	if len(created) > 0 {
+		s.notifyEventFields(ctx, "added", notifyMessage{
+			Icon:  "📥",
+			Title: "已添加离线任务",
+			Fields: []notifyField{
+				{Label: "新增数量", Value: fmt.Sprintf("%d 条（提交 115：%d，重复跳过：%d）", len(created), submitted, skipped)},
+				{Label: "首个任务", Value: created[0].Title, Code: true},
+			},
+		})
+	}
 
 	return map[string]any{
 		"ok":           true,
