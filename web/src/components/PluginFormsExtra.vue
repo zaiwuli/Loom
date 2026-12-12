@@ -2,6 +2,7 @@
 import { ref, computed, watch } from 'vue'
 import { api } from '../api/client'
 import ToggleSwitch from './ToggleSwitch.vue'
+import { copyText as writeClipboard } from '../utils/clipboard'
 
 const props = defineProps({
   pluginId: { type: String, required: true }
@@ -269,12 +270,8 @@ const sampleCurl = computed(() => {
 })
 
 async function copyVal(text, okMsg) {
-  try {
-    await navigator.clipboard.writeText(text)
-    emit('toast', okMsg || '已复制')
-  } catch {
-    emit('toast', '复制失败，请手动复制')
-  }
+  const ok = await writeClipboard(text)
+  emit('toast', ok ? (okMsg || '已复制') : '复制失败，请手动复制')
 }
 
 async function saveSorterLink() {
