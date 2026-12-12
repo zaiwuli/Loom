@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -811,80 +812,96 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleInitCloudDirs(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		RootCID string `json:"root_cid"`
+		RootCID  string `json:"root_cid"`
+		RootName string `json:"root_name"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req)
 
 	s.mu.RLock()
-	client := s.client
-	defaultRoot := s.p115.CloudRootCID
+	defaultRoot := strings.TrimSpace(s.p115.CloudRootCID)
+	defaultName := s.p115.CloudRootName
 	s.mu.RUnlock()
-	if client == nil {
+
+	ops := s.getLinkP115Ops()
+	if ops == nil {
 		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置并保存 115 Cookie"})
 		return
 	}
 
+	// "一键初始化目录" is an explicit apply action: the root carried by the
+	// request wins over the stored one, and the three ensured folders become
+	// the active defaults even when they were configured before (re-running
+	// after changing the root must repoint offline/extract/archive dirs).
 	rootCID := strings.TrimSpace(req.RootCID)
 	if rootCID == "" {
-		rootCID = strings.TrimSpace(defaultRoot)
+		rootCID = defaultRoot
 	}
 	if rootCID == "" {
 		rootCID = "0"
 	}
-
-	ensure := func(parent, name string) (string, error) {
-		if err := s.gateway.Acquire(r.Context(), p115.P0Interactive); err != nil {
-			return "", err
-		}
-		return client.EnsureFolder(r.Context(), parent, name)
+	rootName := strings.TrimSpace(req.RootName)
+	if rootName == "" && rootCID == defaultRoot {
+		rootName = defaultName
 	}
 
-	offlineCID, err := ensure(rootCID, "离线下载")
+	ctx := p115.WithPriority(r.Context(), p115.P0Interactive)
+	ensure := func(name string) (string, error) {
+		return ops.EnsureFolder(ctx, rootCID, name)
+	}
+
+	offlineCID, err := ensure("离线下载")
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「离线下载」目录失败：" + err.Error()})
+		writeInitCloudDirsError(w, "离线下载", err)
 		return
 	}
-	extractCID, err := ensure(rootCID, "解压输出")
+	extractCID, err := ensure("解压输出")
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「解压输出」目录失败：" + err.Error()})
+		writeInitCloudDirsError(w, "解压输出", err)
 		return
 	}
-	origArchiveCID, err := ensure(rootCID, "原包留存")
+	origArchiveCID, err := ensure("原包留存")
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「原包留存」目录失败：" + err.Error()})
+		writeInitCloudDirsError(w, "原包留存", err)
 		return
 	}
 
 	s.mu.Lock()
-	if strings.TrimSpace(s.p115.OfflineCID) == "" {
-		s.p115.OfflineCID = offlineCID
-		s.p115.OfflineName = "离线下载"
-	}
+	s.p115.CloudRootCID = rootCID
+	s.p115.CloudRootName = rootName
+	s.p115.OfflineCID = offlineCID
+	s.p115.OfflineName = "离线下载"
 	p115Copy := s.p115
 	s.mu.Unlock()
-	_ = s.store.SetJSON(r.Context(), "p115_config", p115Copy)
+	if err := s.store.SetJSON(r.Context(), "p115_config", p115Copy); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 
 	unpackCfg := s.loadUnpackConfig(r.Context())
-	unpackChanged := false
-	if strings.TrimSpace(unpackCfg.ExtractOutputCID) == "" {
-		unpackCfg.ExtractOutputCID = extractCID
-		unpackCfg.ExtractOutputName = "解压输出"
-		unpackChanged = true
-	}
-	if strings.TrimSpace(unpackCfg.OriginalArchiveCID) == "" && origArchiveCID != "" {
-		unpackCfg.OriginalArchiveCID = origArchiveCID
-		unpackChanged = true
-	}
-	if unpackChanged {
-		_ = s.saveUnpackConfig(r.Context(), unpackCfg)
+	unpackCfg.ExtractOutputCID = extractCID
+	unpackCfg.ExtractOutputName = "解压输出"
+	unpackCfg.OriginalArchiveCID = origArchiveCID
+	unpackCfg.ClearOriginalArchive = false
+	if err := s.saveUnpackConfig(r.Context(), unpackCfg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
 	}
 
-	s.store.AppendLog(r.Context(), "p115", "info", fmt.Sprintf("已一键初始化 115 解压工作目录（离线=%s，解压输出=%s，原包留存=%s）", offlineCID, extractCID, origArchiveCID))
+	s.store.AppendLog(r.Context(), "p115", "info", fmt.Sprintf("已一键初始化 115 解压工作目录（根=%s，离线=%s，解压输出=%s，原包留存=%s）", rootCID, offlineCID, extractCID, origArchiveCID))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                   true,
 		"root_cid":             rootCID,
+		"root_name":            rootName,
 		"offline_cid":          offlineCID,
 		"extract_cid":          extractCID,
 		"original_archive_cid": origArchiveCID,
 	})
+}
+
+func writeInitCloudDirsError(w http.ResponseWriter, folder string, err error) {
+	if errors.Is(err, p115.ErrCooldownActive) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "115 风控冷却中，请稍后再试"})
+		return
+	}
+	writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「" + folder + "」目录失败：" + err.Error()})
 }

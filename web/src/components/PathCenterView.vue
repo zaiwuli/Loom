@@ -49,6 +49,15 @@ async function loadPaths() {
   }
 }
 
+function initCloudDirs() {
+  // Send the currently picked root (even before saving) so "一键初始化目录"
+  // applies the new root instead of the last saved one.
+  emit('init-dirs', {
+    root_cid: form.value.p115.cloud_root_cid || '0',
+    root_name: form.value.p115.cloud_root_name || ''
+  })
+}
+
 async function initLocalDirs() {
   if (initLocalBusy.value) return
   initLocalBusy.value = true
@@ -200,7 +209,7 @@ defineExpose({ save, saving, refresh })
     <section v-if="activeTab === 'cloud'" class="loom-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
       <div class="px-4 py-3 bg-subtle/30 flex items-center justify-between gap-2">
         <h3 class="text-sm font-bold text-ink">115 云端默认目录</h3>
-        <button :disabled="initDirsBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="emit('init-dirs')">
+        <button :disabled="initDirsBusy" class="shrink-0 h-8 px-3 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-50" @click="initCloudDirs">
           {{ initDirsBusy ? '创建中...' : '一键初始化目录' }}
         </button>
       </div>

@@ -377,13 +377,18 @@ async function saveUnpack(opts = {}) {
   }
 }
 
-async function initCloudDirs() {
+async function initCloudDirs(payload = {}) {
   if (initDirsBusy.value) return
   initDirsBusy.value = true
   try {
+    // The path center passes its in-edit root so a freshly picked directory
+    // takes effect without requiring a separate save first.
+    const fromPathCenter = payload && Object.prototype.hasOwnProperty.call(payload, 'root_cid')
+    const rootCID = String(fromPathCenter ? payload.root_cid : p115Form.value.cloud_root_cid || '').trim()
+    const rootName = String(fromPathCenter ? payload.root_name || '' : '').trim()
     const res = await api('/api/v1/p115/init-dirs', {
       method: 'POST',
-      body: { root_cid: p115Form.value.cloud_root_cid || '' },
+      body: { root_cid: rootCID, root_name: rootName },
       timeoutMs: 30000
     })
     if (res.offline_cid) rememberCIDName(res.offline_cid, '离线下载')
