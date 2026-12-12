@@ -58,11 +58,11 @@ func Load() Config {
 	_ = os.Remove(probeName)
 	mediaRoot := firstEnv("LOOM_MEDIA_ROOT", "ZHIJI_MEDIA_ROOT")
 	if mediaRoot == "" {
-		mediaRoot = "/media"
+		mediaRoot = "/loom"
 	}
 	workDir := firstEnv("LOOM_WORK_DIR", "ZHIJI_WORK_DIR")
 	if workDir == "" {
-		workDir = "/work"
+		workDir = "/loom/.loom-work"
 	}
 	ver := firstEnv("LOOM_VERSION", "ZHIJI_VERSION")
 	if ver == "" {
