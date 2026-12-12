@@ -18,6 +18,7 @@ type fakeLinkP115Ops struct {
 	gotPrio    p115.Priority
 	hasPrio    bool
 	ensureCID  string
+	ensureErr  error
 }
 
 func (f *fakeLinkP115Ops) Files(ctx context.Context, cid string, offset int) (p115.FilePage, error) {
@@ -33,6 +34,9 @@ func (f *fakeLinkP115Ops) Files(ctx context.Context, cid string, offset int) (p1
 	}, nil
 }
 func (f *fakeLinkP115Ops) EnsureFolder(ctx context.Context, parentCID, name string) (string, error) {
+	if f.ensureErr != nil {
+		return "", f.ensureErr
+	}
 	if f.ensureCID != "" {
 		return f.ensureCID, nil
 	}
