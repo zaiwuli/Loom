@@ -9,18 +9,17 @@ services:
     volumes:
       - ./data:/data
       # 【NAS 本地挂载规范：挂大不挂小，一次性挂好父级总目录】
-      # 如启用本地 7zz 解压或本地监控，取消下方挂载与对应环境变量注释：
-      # - /volume1/Media:/media
-      # - /volume1/Cache/loom-work:/work
+      # 镜像默认媒体总目录为 /loom、暂存盘为 /loom/.loom-work（与 loom-sorter 一致）。
+      # 如启用本地 7zz 解压或本地监控，把 NAS 媒体总目录挂到 /loom：
+      # - /volume1/Media:/loom
     environment:
       - TZ=Asia/Shanghai
       - PUID=1000
       - PGID=1000
       # 推荐通过环境变量或 Docker Secret 注入 64 位 hex 主密钥（不与 loom.db 同目录落盘）：
       # - LOOM_SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-      # 若挂载了 /media 与 /work，取消下方两行注释：
-      # - LOOM_MEDIA_ROOT=/media
-      # - LOOM_WORK_DIR=/work
+      # 镜像已内置 LOOM_MEDIA_ROOT=/loom、LOOM_WORK_DIR=/loom/.loom-work；
+      # 仅在需要改成其他容器路径时才显式覆盖。
       # 115 网关配额上限（loom-sorter 通过 /api/v1/link/p115/* 共享此网关）
       - LOOM_P115_HOURLY_LIMIT=400
       - LOOM_P115_DAILY_LIMIT=2800

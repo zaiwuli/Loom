@@ -34,12 +34,14 @@ COPY scripts/entrypoint.sh /usr/local/bin/loom-entrypoint.sh
 RUN chmod +x /usr/local/bin/loom-entrypoint.sh
 ENV LOOM_LISTEN=:5656 \
     LOOM_DATA_DIR=/data \
+    LOOM_MEDIA_ROOT=/loom \
+    LOOM_WORK_DIR=/loom/.loom-work \
     LOOM_VERSION=${LOOM_VERSION} \
     PUID=1000 \
     PGID=1000 \
     GOMEMLIMIT=256MiB \
     GOGC=50
-VOLUME ["/data"]
+VOLUME ["/data", "/loom"]
 EXPOSE 5656
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD PORT="${LOOM_LISTEN##*:}"; wget -qO- "http://127.0.0.1:${PORT:-5656}/api/v1/health" >/dev/null || exit 1
 ENTRYPOINT ["/usr/local/bin/loom-entrypoint.sh"]
