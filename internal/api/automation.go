@@ -283,9 +283,22 @@ var (
 	errIdempotencyUncertain  = errors.New("IDEMPOTENCY_RESULT_UNCERTAIN")
 )
 
+type idempStore interface {
+	ReserveIdempotency(ctx context.Context, keyHash, requestHash string, expiresAt int64, maxRecords int) (storage.IdempotencyRecord, bool, error)
+	CompleteIdempotency(ctx context.Context, keyHash, requestHash string, payload any, expiresAt int64) error
+	DeleteIdempotency(ctx context.Context, keyHash, requestHash string) error
+}
+
 // Do coalesces concurrent requests with the same key and payload, rejects key
 // reuse for a different payload, and persists completed responses across restarts.
 func (c *idempCache) Do(ctx context.Context, key, requestHash string, store *storage.Store, fn func() (map[string]any, error)) (map[string]any, error) {
+	if store == nil {
+		return c.doWithStore(ctx, key, requestHash, nil, fn)
+	}
+	return c.doWithStore(ctx, key, requestHash, store, fn)
+}
+
+func (c *idempCache) doWithStore(ctx context.Context, key, requestHash string, store idempStore, fn func() (map[string]any, error)) (map[string]any, error) {
 	if key == "" {
 		return fn()
 	}
@@ -393,6 +406,11 @@ func (c *idempCache) Do(ctx context.Context, key, requestHash string, store *sto
 		// Keep the durable reservation in progress if saving the response failed.
 		// A retry then cannot duplicate a side effect whose result is uncertain.
 		log.Printf("loom complete idempotency record failed: %v", err)
+		if logger, ok := store.(interface {
+			AppendLog(context.Context, string, string, string)
+		}); ok {
+			logger.AppendLog(ctx, "idempotency", "warn", fmt.Sprintf("幂等响应持久化失败，将保留处理中预留以防重复提交：%v", err))
+		}
 	}
 	c.mu.Lock()
 	c.items[key] = idempEntry{RequestHash: requestHash, Payload: payload, ExpiresAt: expiresAt}

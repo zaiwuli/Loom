@@ -23,6 +23,28 @@ const (
 	handoffDefaultRetainDay = 30
 )
 
+var (
+	handoffSyncFile = func(f *os.File) error { return f.Sync() }
+	handoffSyncDir  = func(dir string) error {
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		dirFile, err := os.Open(dir)
+		if err != nil {
+			return fmt.Errorf("open handoff directory for sync: %w", err)
+		}
+		syncErr := dirFile.Sync()
+		closeErr := dirFile.Close()
+		if syncErr != nil {
+			return fmt.Errorf("sync handoff directory: %w", syncErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close handoff directory: %w", closeErr)
+		}
+		return nil
+	}
+)
+
 type HandoffConfig struct {
 	Enabled       bool `json:"enabled"`
 	RetentionDays int  `json:"retention_days"`
@@ -201,7 +223,7 @@ func (s *Server) writeHandoffManifest(ctx context.Context, m HandoffManifest) (H
 		_ = os.Remove(tmpPath)
 		return HandoffManifest{}, err
 	}
-	if err := f.Sync(); err != nil {
+	if err := handoffSyncFile(f); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
 		return HandoffManifest{}, fmt.Errorf("sync handoff manifest: %w", err)
@@ -214,19 +236,8 @@ func (s *Server) writeHandoffManifest(ctx context.Context, m HandoffManifest) (H
 		_ = os.Remove(tmpPath)
 		return HandoffManifest{}, err
 	}
-	if runtime.GOOS != "windows" {
-		dirFile, err := os.Open(dir)
-		if err != nil {
-			return HandoffManifest{}, fmt.Errorf("open handoff directory for sync: %w", err)
-		}
-		syncErr := dirFile.Sync()
-		closeErr := dirFile.Close()
-		if syncErr != nil {
-			return HandoffManifest{}, fmt.Errorf("sync handoff directory: %w", syncErr)
-		}
-		if closeErr != nil {
-			return HandoffManifest{}, fmt.Errorf("close handoff directory: %w", closeErr)
-		}
+	if err := handoffSyncDir(dir); err != nil {
+		return HandoffManifest{}, err
 	}
 
 	s.pruneExpiredHandoffManifests(dir, hCfg.RetentionDays)
