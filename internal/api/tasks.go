@@ -2,7 +2,10 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,8 +53,8 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 	idempKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if cached, ok := s.idemp.Get(idempKey); ok {
-		writeJSON(w, http.StatusOK, cached)
+	if len(idempKey) > 256 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Idempotency-Key exceeds 256 bytes"})
 		return
 	}
 
@@ -124,12 +127,39 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 		rawText = strings.Join(parts, "\n")
 	}
 
-	respPayload, err := s.submitOfflineLinks(r.Context(), rawText, reqTargetCID)
+	requestHash := sha256.Sum256([]byte(reqTargetCID + "\x00" + rawText))
+	cacheKey := ""
+	if idempKey != "" {
+		keyHash := sha256.Sum256([]byte(idempKey))
+		cacheKey = hex.EncodeToString(keyHash[:])
+	}
+	respPayload, err := s.idemp.Do(r.Context(), cacheKey, hex.EncodeToString(requestHash[:]), s.store, func() (map[string]any, error) {
+		return s.submitOfflineLinks(r.Context(), rawText, reqTargetCID)
+	})
+	if errors.Is(err, errIdempotencyKeyReuse) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "Idempotency-Key was already used for a different request"})
+		return
+	}
+	if errors.Is(err, errIdempotencyBusy) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "too many idempotent requests in progress"})
+		return
+	}
+	if errors.Is(err, errIdempotencyCacheRead) {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not read idempotency state"})
+		return
+	}
+	if errors.Is(err, errIdempotencyStore) {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not reserve idempotency key"})
+		return
+	}
+	if errors.Is(err, errIdempotencyInProgress) || errors.Is(err, errIdempotencyUncertain) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "request outcome is still being resolved; retry with the same Idempotency-Key"})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	s.idemp.Set(idempKey, respPayload)
 	writeJSON(w, http.StatusOK, respPayload)
 }
 

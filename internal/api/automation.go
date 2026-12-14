@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/zaiwuli/Loom/internal/events"
 	"github.com/zaiwuli/Loom/internal/extract"
 	"github.com/zaiwuli/Loom/internal/p115"
+	"github.com/zaiwuli/Loom/internal/storage"
 	"github.com/zaiwuli/Loom/internal/worker"
 )
 
@@ -246,50 +250,179 @@ func (s *Server) handleOfflineAutoExtract(ctx context.Context, t worker.TaskItem
 }
 
 type idempEntry struct {
-	payload map[string]any
-	exp     time.Time
+	RequestHash string         `json:"request_hash"`
+	Payload     map[string]any `json:"payload"`
+	ExpiresAt   time.Time      `json:"expires_at"`
+}
+
+type idempFlight struct {
+	requestHash string
+	done        chan struct{}
+	payload     map[string]any
+	err         error
 }
 
 type idempCache struct {
-	mu    sync.Mutex
-	items map[string]idempEntry
+	mu      sync.Mutex
+	items   map[string]idempEntry
+	flights map[string]*idempFlight
 }
 
-func (c *idempCache) Get(key string) (map[string]any, bool) {
-	if key == "" {
-		return nil, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.items == nil {
-		return nil, false
-	}
-	ent, ok := c.items[key]
-	if !ok || time.Now().After(ent.exp) {
-		delete(c.items, key)
-		return nil, false
-	}
-	return ent.payload, true
-}
+const (
+	idempTTL        = 10 * time.Minute
+	idempMaxEntries = 512
+	idempMaxFlights = 128
+)
 
-func (c *idempCache) Set(key string, payload map[string]any) {
+var (
+	errIdempotencyKeyReuse   = errors.New("IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST")
+	errIdempotencyBusy       = errors.New("IDEMPOTENCY_CAPACITY_REACHED")
+	errIdempotencyCacheRead  = errors.New("IDEMPOTENCY_CACHE_READ_FAILED")
+	errIdempotencyInProgress = errors.New("IDEMPOTENCY_REQUEST_STILL_IN_PROGRESS")
+	errIdempotencyStore      = errors.New("IDEMPOTENCY_STORE_FAILED")
+	errIdempotencyUncertain  = errors.New("IDEMPOTENCY_RESULT_UNCERTAIN")
+)
+
+// Do coalesces concurrent requests with the same key and payload, rejects key
+// reuse for a different payload, and persists completed responses across restarts.
+func (c *idempCache) Do(ctx context.Context, key, requestHash string, store *storage.Store, fn func() (map[string]any, error)) (map[string]any, error) {
 	if key == "" {
-		return
+		return fn()
 	}
+
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.items == nil {
 		c.items = make(map[string]idempEntry)
 	}
-	now := time.Now()
-	if len(c.items) > 200 {
-		for k, v := range c.items {
-			if now.After(v.exp) {
-				delete(c.items, k)
-			}
+	if c.flights == nil {
+		c.flights = make(map[string]*idempFlight)
+	}
+	c.pruneLocked(time.Now())
+	if ent, ok := c.items[key]; ok {
+		c.mu.Unlock()
+		if ent.RequestHash != requestHash {
+			return nil, errIdempotencyKeyReuse
+		}
+		return ent.Payload, nil
+	}
+	if flight, ok := c.flights[key]; ok {
+		if flight.requestHash != requestHash {
+			c.mu.Unlock()
+			return nil, errIdempotencyKeyReuse
+		}
+		done := flight.done
+		c.mu.Unlock()
+		select {
+		case <-done:
+			return flight.payload, flight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
-	c.items[key] = idempEntry{payload: payload, exp: now.Add(10 * time.Minute)}
+	if len(c.flights) >= idempMaxFlights {
+		c.mu.Unlock()
+		return nil, errIdempotencyBusy
+	}
+	flight := &idempFlight{requestHash: requestHash, done: make(chan struct{})}
+	c.flights[key] = flight
+	c.mu.Unlock()
+
+	finish := func(payload map[string]any, err error) {
+		c.mu.Lock()
+		delete(c.flights, key)
+		flight.payload = payload
+		flight.err = err
+		close(flight.done)
+		c.mu.Unlock()
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			finish(nil, errIdempotencyUncertain)
+			panic(recovered)
+		}
+	}()
+
+	if store == nil {
+		finish(nil, errIdempotencyStore)
+		return nil, errIdempotencyStore
+	}
+	expiresAt := time.Now().Add(idempTTL)
+	record, reserved, err := store.ReserveIdempotency(ctx, key, requestHash, expiresAt.Unix(), idempMaxEntries)
+	if err != nil {
+		if errors.Is(err, storage.ErrIdempotencyCapacity) {
+			finish(nil, errIdempotencyBusy)
+			return nil, errIdempotencyBusy
+		}
+		wrapped := fmt.Errorf("%w: %v", errIdempotencyStore, err)
+		finish(nil, wrapped)
+		return nil, wrapped
+	}
+	if !reserved {
+		if record.RequestHash != requestHash {
+			finish(nil, errIdempotencyKeyReuse)
+			return nil, errIdempotencyKeyReuse
+		}
+		if record.Status != "completed" {
+			finish(nil, errIdempotencyInProgress)
+			return nil, errIdempotencyInProgress
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(record.Response), &payload); err != nil {
+			wrapped := fmt.Errorf("%w: %v", errIdempotencyCacheRead, err)
+			finish(nil, wrapped)
+			return nil, wrapped
+		}
+		c.mu.Lock()
+		c.items[key] = idempEntry{RequestHash: requestHash, Payload: payload, ExpiresAt: time.Unix(record.ExpiresAt, 0)}
+		c.pruneLocked(time.Now())
+		c.mu.Unlock()
+		finish(payload, nil)
+		return payload, nil
+	}
+
+	payload, runErr := fn()
+	if runErr != nil {
+		if err := store.DeleteIdempotency(ctx, key, requestHash); err != nil {
+			log.Printf("loom release idempotency reservation failed: %v", err)
+		}
+		finish(nil, runErr)
+		return nil, runErr
+	}
+	expiresAt = time.Now().Add(idempTTL)
+	if err := store.CompleteIdempotency(ctx, key, requestHash, payload, expiresAt.Unix()); err != nil {
+		// Keep the durable reservation in progress if saving the response failed.
+		// A retry then cannot duplicate a side effect whose result is uncertain.
+		log.Printf("loom complete idempotency record failed: %v", err)
+	}
+	c.mu.Lock()
+	c.items[key] = idempEntry{RequestHash: requestHash, Payload: payload, ExpiresAt: expiresAt}
+	c.pruneLocked(time.Now())
+	c.mu.Unlock()
+	finish(payload, nil)
+	return payload, nil
+}
+
+func (c *idempCache) pruneLocked(now time.Time) {
+	for key, ent := range c.items {
+		if !now.Before(ent.ExpiresAt) {
+			delete(c.items, key)
+		}
+	}
+	if len(c.items) <= idempMaxEntries {
+		return
+	}
+	type expiring struct {
+		key string
+		exp time.Time
+	}
+	oldest := make([]expiring, 0, len(c.items))
+	for key, ent := range c.items {
+		oldest = append(oldest, expiring{key: key, exp: ent.ExpiresAt})
+	}
+	sort.Slice(oldest, func(i, j int) bool { return oldest[i].exp.Before(oldest[j].exp) })
+	for _, ent := range oldest[:len(c.items)-idempMaxEntries] {
+		delete(c.items, ent.key)
+	}
 }
 
 // handlePostExtractOriginal moves or deletes the original archive after cloud extraction succeeds.

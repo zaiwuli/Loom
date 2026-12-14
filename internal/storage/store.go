@@ -106,14 +106,23 @@ func (s *Store) migrate() error {
 		);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_active_identity ON tasks(identity) WHERE identity != '' AND status NOT IN ('canceled', 'failed');`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_kind_status_stage ON tasks(kind, status, stage, id);`,
+		`CREATE TABLE IF NOT EXISTS idempotency_records (
+			key_hash TEXT PRIMARY KEY,
+			request_hash TEXT NOT NULL,
+			status TEXT NOT NULL,
+			response_json TEXT NOT NULL DEFAULT '',
+			expires_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_idempotency_expires_at ON idempotency_records(expires_at);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
-	if userVer < 2 {
-		if _, err := s.db.Exec(`PRAGMA user_version = 2`); err != nil {
+	if userVer < 3 {
+		if _, err := s.db.Exec(`PRAGMA user_version = 3`); err != nil {
 			return fmt.Errorf("migrate user_version: %w", err)
 		}
 	}

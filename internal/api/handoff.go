@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -200,7 +201,11 @@ func (s *Server) writeHandoffManifest(ctx context.Context, m HandoffManifest) (H
 		_ = os.Remove(tmpPath)
 		return HandoffManifest{}, err
 	}
-	_ = f.Sync()
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return HandoffManifest{}, fmt.Errorf("sync handoff manifest: %w", err)
+	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return HandoffManifest{}, err
@@ -208,6 +213,20 @@ func (s *Server) writeHandoffManifest(ctx context.Context, m HandoffManifest) (H
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return HandoffManifest{}, err
+	}
+	if runtime.GOOS != "windows" {
+		dirFile, err := os.Open(dir)
+		if err != nil {
+			return HandoffManifest{}, fmt.Errorf("open handoff directory for sync: %w", err)
+		}
+		syncErr := dirFile.Sync()
+		closeErr := dirFile.Close()
+		if syncErr != nil {
+			return HandoffManifest{}, fmt.Errorf("sync handoff directory: %w", syncErr)
+		}
+		if closeErr != nil {
+			return HandoffManifest{}, fmt.Errorf("close handoff directory: %w", closeErr)
+		}
 	}
 
 	s.pruneExpiredHandoffManifests(dir, hCfg.RetentionDays)
