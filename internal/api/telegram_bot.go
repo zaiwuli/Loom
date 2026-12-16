@@ -324,6 +324,10 @@ func (s *Server) telegramSubmitLinks(ctx context.Context, rawText string) string
 	created, _ := res["created"].(int)
 	submitted, _ := res["submitted"].(int)
 	skipped, _ := res["skipped"].(int)
+	dateDir, _ := res["date_dir"].(string)
+	if dateDir != "" && submitted > 0 {
+		return fmt.Sprintf("离线链接已受理（%s 日期目录）：新增 %d 条，已提交 115 %d 条，重复跳过 %d 条。", dateDir, created, submitted, skipped)
+	}
 	return fmt.Sprintf("离线链接已受理：新增 %d 条，已提交 115 %d 条，重复跳过 %d 条。", created, submitted, skipped)
 }
 
@@ -427,16 +431,16 @@ func (s *Server) telegramCancelTask(ctx context.Context, arg string) string {
 }
 
 func (s *Server) telegramExtractScanSummary(ctx context.Context) string {
+	ops := s.getLinkP115Ops()
 	s.mu.RLock()
-	client := s.client
 	scanCID := strings.TrimSpace(s.p115.OfflineCID)
 	if scanCID == "" {
 		scanCID = strings.TrimSpace(s.p115.CloudRootCID)
 	}
 	s.mu.RUnlock()
 
-	if client != nil && scanCID != "" && scanCID != "0" {
-		cands, _, err := s.scanCloudArchivesShallow(ctx, scanCID, p115.P1ActiveTask, 2, 16)
+	if ops != nil && scanCID != "" && scanCID != "0" {
+		cands, _, err := s.scanCloudArchivesShallow(ctx, scanCID, p115.P1ActiveTask, 3, 24)
 		if err != nil {
 			return "扫描 115 压缩包失败：" + err.Error()
 		}

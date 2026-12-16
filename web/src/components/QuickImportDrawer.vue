@@ -8,7 +8,8 @@ import PluginIcon from './PluginIcon.vue'
 const props = defineProps({
   open: Boolean,
   defaultCid: { type: String, default: '' },
-  defaultName: { type: String, default: '' }
+  defaultName: { type: String, default: '' },
+  offlineDateDir: { type: Boolean, default: true }
 })
 
 const emit = defineEmits(['close', 'submitted', 'open-picker', 'toast'])
@@ -120,7 +121,8 @@ async function submit() {
     // Only clear input after verified server success
     magnetText.value = ''
     fileName.value = ''
-    emit('toast', `已导入 ${res.created} 条（提交 115: ${res.submitted}，去重跳过: ${res.skipped}）`)
+    const dateSuffix = res.date_dir ? ` → ${res.date_dir}` : ''
+    emit('toast', `已导入 ${res.created} 条${dateSuffix}（提交 115: ${res.submitted}，去重跳过: ${res.skipped}）`)
     emit('submitted', res)
     emit('close')
   } catch (e) {
@@ -173,6 +175,13 @@ async function submit() {
             <span class="text-xs text-ink-muted shrink-0">保存至</span>
             <span class="text-sm font-medium text-ink truncate">
               {{ displayCIDName(targetCid, targetName, '根目录（默认）') }}
+            </span>
+            <span
+              v-if="offlineDateDir"
+              class="shrink-0 px-1.5 py-0.5 rounded bg-accent/10 text-accent font-mono text-[11px] font-medium"
+              title="将自动在所选目录下创建或复用 YYYY-MM-DD 日期子文件夹"
+            >
+              /YYYY-MM-DD
             </span>
           </div>
           <button

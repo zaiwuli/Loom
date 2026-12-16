@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -65,13 +66,30 @@ type cloudArchiveCandidate struct {
 	Reason      string
 }
 
+// sortCloudSubdirsNewestDateFirst orders YYYY-MM-DD date folders newest-first so bounded
+// BFS scans always visit the most recent offline/extract date folders before older ones.
+func sortCloudSubdirsNewestDateFirst(dirs []p115.CloudFile) {
+	if len(dirs) <= 1 {
+		return
+	}
+	sort.SliceStable(dirs, func(i, j int) bool {
+		di := isDateFolderName(dirs[i].Name)
+		dj := isDateFolderName(dirs[j].Name)
+		if di && dj {
+			return strings.TrimSpace(dirs[i].Name) > strings.TrimSpace(dirs[j].Name)
+		}
+		if di != dj {
+			return di
+		}
+		return false
+	})
+}
+
 // scanCloudArchivesShallow discovers primary archives in targetCID up to maxDepth/maxDirs
 // using pure extraction heuristics.
 func (s *Server) scanCloudArchivesShallow(ctx context.Context, targetCID string, prio p115.Priority, maxDepth, maxDirs int) ([]cloudArchiveCandidate, []p115.CloudFile, error) {
-	s.mu.RLock()
-	client := s.client
-	s.mu.RUnlock()
-	if client == nil {
+	ops := s.getLinkP115Ops()
+	if ops == nil {
 		return nil, nil, fmt.Errorf("未连接 115")
 	}
 	if strings.TrimSpace(targetCID) == "" {
@@ -110,7 +128,7 @@ func (s *Server) scanCloudArchivesShallow(ctx context.Context, targetCID string,
 			if err := s.gateway.Acquire(ctx, prio); err != nil {
 				return out, topDirs, err
 			}
-			page, err := client.Files(ctx, cur.cid, offset)
+			page, err := ops.Files(ctx, cur.cid, offset)
 			if err != nil {
 				if dirsVisited == 1 || p115.IsFatalRiskError(err) {
 					return out, topDirs, err
@@ -125,6 +143,7 @@ func (s *Server) scanCloudArchivesShallow(ctx context.Context, targetCID string,
 		}
 
 		siblings := make([]string, 0, len(files))
+		subdirs := make([]p115.CloudFile, 0, 8)
 		for _, f := range files {
 			if !f.IsDir {
 				siblings = append(siblings, f.Name)
@@ -136,9 +155,15 @@ func (s *Server) scanCloudArchivesShallow(ctx context.Context, targetCID string,
 					continue
 				}
 				if cur.depth < maxDepth && f.FID != "" && !visited[f.FID] {
-					visited[f.FID] = true
-					queue = append(queue, node{cid: f.FID, depth: cur.depth + 1})
+					subdirs = append(subdirs, f)
 				}
+			}
+		}
+		sortCloudSubdirsNewestDateFirst(subdirs)
+		for _, f := range subdirs {
+			if !visited[f.FID] {
+				visited[f.FID] = true
+				queue = append(queue, node{cid: f.FID, depth: cur.depth + 1})
 			}
 		}
 

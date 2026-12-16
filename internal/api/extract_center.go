@@ -172,22 +172,28 @@ func (s *Server) handleExtractScanCloud(w http.ResponseWriter, r *http.Request, 
 		}
 
 		siblings := make([]string, 0, len(dirFiles))
+		subdirs := make([]p115.CloudFile, 0, 8)
 		for _, f := range dirFiles {
 			if !f.IsDir {
 				siblings = append(siblings, f.Name)
+			} else if cur.depth < maxDepth && f.FID != "" && !visited[f.FID] {
+				subdirs = append(subdirs, f)
+			}
+		}
+		sortCloudSubdirsNewestDateFirst(subdirs)
+		for _, f := range subdirs {
+			if !visited[f.FID] {
+				visited[f.FID] = true
+				nextRel := f.Name
+				if cur.rel != "" {
+					nextRel = cur.rel + "/" + f.Name
+				}
+				queue = append(queue, walkNode{cid: f.FID, rel: nextRel, depth: cur.depth + 1})
 			}
 		}
 
 		for _, f := range dirFiles {
 			if f.IsDir {
-				if cur.depth < maxDepth && f.FID != "" && !visited[f.FID] {
-					visited[f.FID] = true
-					nextRel := f.Name
-					if cur.rel != "" {
-						nextRel = cur.rel + "/" + f.Name
-					}
-					queue = append(queue, walkNode{cid: f.FID, rel: nextRel, depth: cur.depth + 1})
-				}
 				continue
 			}
 			if !extract.IsArchiveExt(f.Name) || !extract.IsPrimaryArchiveName(f.Name) {

@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/zaiwuli/Loom/internal/events"
 	"github.com/zaiwuli/Loom/internal/links"
@@ -18,7 +21,217 @@ import (
 	"github.com/zaiwuli/Loom/internal/storage"
 )
 
-const offlineBatchSize = 10
+const (
+	offlineBatchSize         = 10
+	offlineDateFoldersKVKey  = "offline_date_folders"
+	maxOfflineDateFolderMap  = 256
+)
+
+var reDateFolderName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+
+// offlineSubmitOps abstracts the subset of *p115.Client used during offline submission and retry.
+type offlineSubmitOps interface {
+	EnsureFolder(ctx context.Context, parentCID, name string) (string, error)
+	SubmitOffline(ctx context.Context, links []string, targetCID string) error
+	DirectoryBreadcrumbs(ctx context.Context, cid string) ([]p115.PathSegment, error)
+	InvalidateDirCache(cids ...string)
+}
+
+func isDateFolderName(name string) bool {
+	name = strings.TrimSpace(name)
+	if !reDateFolderName.MatchString(name) {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", name)
+	return err == nil
+}
+
+func (s *Server) getOfflineSubmitOps() offlineSubmitOps {
+	if s.offlineSubmitOverride != nil {
+		return s.offlineSubmitOverride
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.client == nil {
+		return nil
+	}
+	return s.client
+}
+
+func (s *Server) offlineDateDirEnabled() bool {
+	s.mu.RLock()
+	v := s.p115.OfflineDateDir
+	s.mu.RUnlock()
+	return v == nil || *v
+}
+
+func (s *Server) nowOfflineTime() time.Time {
+	if s.offlineDateNow != nil {
+		return s.offlineDateNow()
+	}
+	return time.Now()
+}
+
+func (s *Server) ensureOfflineDateFoldersLoadedLocked(ctx context.Context) {
+	if s.offlineDateLoaded {
+		return
+	}
+	m := make(map[string]string)
+	_, _ = s.store.GetJSON(ctx, offlineDateFoldersKVKey, &m)
+	if m == nil {
+		m = make(map[string]string)
+	}
+	s.offlineDateFolders = m
+	s.offlineDateLoaded = true
+}
+
+func (s *Server) lookupOfflineDateFolder(ctx context.Context, cid string) (string, bool) {
+	cid = strings.TrimSpace(cid)
+	if cid == "" || cid == "0" {
+		return "", false
+	}
+	s.offlineDateMu.Lock()
+	defer s.offlineDateMu.Unlock()
+	s.ensureOfflineDateFoldersLoadedLocked(ctx)
+	d, ok := s.offlineDateFolders[cid]
+	return d, ok && d != ""
+}
+
+func (s *Server) rememberOfflineDateFolder(ctx context.Context, cid, dateLabel string) {
+	cid = strings.TrimSpace(cid)
+	dateLabel = strings.TrimSpace(dateLabel)
+	if cid == "" || cid == "0" || dateLabel == "" {
+		return
+	}
+	s.offlineDateMu.Lock()
+	s.ensureOfflineDateFoldersLoadedLocked(ctx)
+	if prev, ok := s.offlineDateFolders[cid]; ok && prev == dateLabel {
+		s.offlineDateMu.Unlock()
+		return
+	}
+	s.offlineDateFolders[cid] = dateLabel
+	if len(s.offlineDateFolders) > maxOfflineDateFolderMap {
+		type entry struct {
+			cid  string
+			date string
+		}
+		all := make([]entry, 0, len(s.offlineDateFolders))
+		for k, v := range s.offlineDateFolders {
+			all = append(all, entry{cid: k, date: v})
+		}
+		sort.Slice(all, func(i, j int) bool {
+			if all[i].date != all[j].date {
+				return all[i].date < all[j].date
+			}
+			return all[i].cid < all[j].cid
+		})
+		for _, e := range all[:len(all)-maxOfflineDateFolderMap] {
+			delete(s.offlineDateFolders, e.cid)
+		}
+	}
+	snapshot := make(map[string]string, len(s.offlineDateFolders))
+	for k, v := range s.offlineDateFolders {
+		snapshot[k] = v
+	}
+	s.offlineDateMu.Unlock()
+	_ = s.store.SetJSON(ctx, offlineDateFoldersKVKey, snapshot)
+}
+
+// resolveOfflineDeliveryCID resolves the actual 115 CID to deliver offline downloads into.
+// When offline_date_dir is enabled (default), it ensures a YYYY-MM-DD subfolder under baseCID,
+// while guarding against double-nesting (e.g. YYYY-MM-DD/YYYY-MM-DD) on retry/resume or when
+// the caller already selected a date folder.
+func (s *Server) resolveOfflineDeliveryCID(ctx context.Context, ops offlineSubmitOps, baseCID string) (deliveryCID string, dateLabel string, err error) {
+	baseCID = strings.TrimSpace(baseCID)
+	if baseCID == "" {
+		baseCID = "0"
+	}
+	if !s.offlineDateDirEnabled() || ops == nil {
+		return baseCID, "", nil
+	}
+
+	// Layer 1: already a known date folder created/resolved by Loom (0 API calls).
+	if knownDate, ok := s.lookupOfflineDateFolder(ctx, baseCID); ok {
+		return baseCID, knownDate, nil
+	}
+
+	// Layer 2: if baseCID is a custom folder (not root / default OfflineCID / CloudRootCID),
+	// check its folder name via cached or remote breadcrumbs so we never nest inside an existing YYYY-MM-DD dir.
+	s.mu.RLock()
+	defaultOfflineCID := strings.TrimSpace(s.p115.OfflineCID)
+	defaultRootCID := strings.TrimSpace(s.p115.CloudRootCID)
+	s.mu.RUnlock()
+
+	if baseCID != "0" && baseCID != defaultOfflineCID && baseCID != defaultRootCID {
+		var crumbs []p115.PathSegment
+		cacheHit := false
+		now := time.Now()
+		s.cidMetaMu.Lock()
+		if s.cidMetaCache != nil {
+			if ent, ok := s.cidMetaCache[baseCID]; ok && now.Before(ent.expiresAt) {
+				cacheHit = true
+				if !ent.negative {
+					crumbs = append([]p115.PathSegment(nil), ent.breadcrumbs...)
+				}
+			}
+		}
+		s.cidMetaMu.Unlock()
+
+		if !cacheHit {
+			if gerr := s.gateway.Acquire(ctx, p115.P1ActiveTask); gerr != nil {
+				return "", "", gerr
+			}
+			fetched, berr := ops.DirectoryBreadcrumbs(ctx, baseCID)
+			if berr != nil {
+				if p115.IsFatalRiskError(berr) {
+					return "", "", berr
+				}
+			} else if len(fetched) > 0 {
+				crumbs = fetched
+				pathParts := make([]string, 0, len(fetched))
+				for _, seg := range fetched {
+					if seg.CID != "0" {
+						pathParts = append(pathParts, seg.Name)
+					}
+				}
+				s.cidMetaMu.Lock()
+				if s.cidMetaCache == nil {
+					s.cidMetaCache = make(map[string]cachedCIDMeta)
+				}
+				s.cidMetaCache[baseCID] = cachedCIDMeta{
+					path:        pathParts,
+					breadcrumbs: append([]p115.PathSegment(nil), fetched...),
+					expiresAt:   time.Now().Add(30 * time.Minute),
+				}
+				s.cidMetaMu.Unlock()
+			}
+		}
+		if len(crumbs) > 0 {
+			lastName := strings.TrimSpace(crumbs[len(crumbs)-1].Name)
+			if isDateFolderName(lastName) {
+				s.rememberOfflineDateFolder(ctx, baseCID, lastName)
+				return baseCID, lastName, nil
+			}
+		}
+	}
+
+	// Layer 3: ensure today's YYYY-MM-DD subfolder under baseCID.
+	today := s.nowOfflineTime().Format("2006-01-02")
+	if gerr := s.gateway.Acquire(ctx, p115.P1ActiveTask); gerr != nil {
+		return "", "", gerr
+	}
+	dateCID, derr := ops.EnsureFolder(ctx, baseCID, today)
+	if derr != nil {
+		return "", "", derr
+	}
+	dateCID = strings.TrimSpace(dateCID)
+	if dateCID == "" {
+		return "", "", fmt.Errorf("创建离线日期目录 %s 返回空 CID", today)
+	}
+	ops.InvalidateDirCache(baseCID, dateCID)
+	s.rememberOfflineDateFolder(ctx, dateCID, today)
+	return dateCID, today, nil
+}
 
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListTasks(r.Context(), 100)
@@ -169,20 +382,20 @@ func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID s
 		return nil, fmt.Errorf("未识别到有效的磁力链、电驴或下载链接")
 	}
 
+	ops := s.getOfflineSubmitOps()
 	s.mu.RLock()
-	client := s.client
 	defaultCID := strings.TrimSpace(s.p115.OfflineCID)
 	if defaultCID == "" {
 		defaultCID = s.p115.CloudRootCID
 	}
 	s.mu.RUnlock()
 
-	targetCID := strings.TrimSpace(reqTargetCID)
-	if targetCID == "" {
-		targetCID = strings.TrimSpace(defaultCID)
+	baseCID := strings.TrimSpace(reqTargetCID)
+	if baseCID == "" {
+		baseCID = strings.TrimSpace(defaultCID)
 	}
-	if targetCID == "" {
-		targetCID = "0"
+	if baseCID == "" {
+		baseCID = "0"
 	}
 
 	created := make([]storage.Task, 0, len(extracted))
@@ -218,7 +431,7 @@ func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID s
 
 		status := "queued"
 		detail := "已加入离线队列"
-		if client == nil {
+		if ops == nil {
 			status = "paused"
 			detail = "尚未配置 115 Cookie，配置后可点击续跑提交离线"
 		}
@@ -231,7 +444,7 @@ func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID s
 			Status:    status,
 			Stage:     "offline_submit",
 			Detail:    detail,
-			TargetCID: targetCID,
+			TargetCID: baseCID,
 		})
 		if createErr != nil {
 			// Concurrent duplicate hit on partial unique index counts as skipped.
@@ -241,50 +454,83 @@ func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID s
 			continue
 		}
 		created = append(created, t)
-		if client != nil {
+		if ops != nil {
 			toSubmit = append(toSubmit, t)
 		}
 	}
 
 	// 115 SubmitOffline enforces a strict 10-link batch limit; chunk cleanly.
 	submitted := 0
-	if client != nil && len(toSubmit) > 0 {
-		for start := 0; start < len(toSubmit); start += offlineBatchSize {
-			end := start + offlineBatchSize
-			if end > len(toSubmit) {
-				end = len(toSubmit)
+	deliveryCID := baseCID
+	dateLabel := ""
+	if ops != nil && len(toSubmit) > 0 {
+		resolvedCID, resolvedDate, derr := s.resolveOfflineDeliveryCID(ctx, ops, baseCID)
+		if derr != nil {
+			status := "failed"
+			detail := "创建离线日期目录失败：" + derr.Error()
+			if errors.Is(derr, p115.ErrCooldownActive) {
+				status = "paused"
+				detail = "网关冷却中，请稍后点击续跑：" + derr.Error()
+			} else if p115.IsFatalRiskError(derr) {
+				status = "paused"
+				detail = "115 触发防风控保护，已暂停离线提交"
 			}
-			batch := toSubmit[start:end]
-			rawLinks := make([]string, 0, len(batch))
-			for _, t := range batch {
-				rawLinks = append(rawLinks, t.SourceURI)
+			for _, t := range toSubmit {
+				_ = s.store.UpdateTaskStatus(ctx, t.ID, status, "offline_submit", detail)
 			}
-			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-				for _, t := range toSubmit[start:] {
-					_ = s.store.UpdateTaskStatus(ctx, t.ID, "paused", "offline_submit", "网关冷却中，请稍后点击续跑："+err.Error())
+		} else {
+			deliveryCID = resolvedCID
+			dateLabel = resolvedDate
+			if deliveryCID != baseCID {
+				for i := range toSubmit {
+					_ = s.store.UpdateTaskTargetCID(ctx, toSubmit[i].ID, deliveryCID)
+					toSubmit[i].TargetCID = deliveryCID
 				}
-				break
 			}
-			if err := client.SubmitOffline(ctx, rawLinks, targetCID); err != nil {
+			runningDetail := "已提交至 115 云端离线，等待拉取状态"
+			if dateLabel != "" {
+				runningDetail = fmt.Sprintf("已提交至 115 云端离线（%s 日期目录），等待拉取状态", dateLabel)
+			}
+			for start := 0; start < len(toSubmit); start += offlineBatchSize {
+				end := start + offlineBatchSize
+				if end > len(toSubmit) {
+					end = len(toSubmit)
+				}
+				batch := toSubmit[start:end]
+				rawLinks := make([]string, 0, len(batch))
 				for _, t := range batch {
-					_ = s.store.UpdateTaskStatus(ctx, t.ID, "failed", "offline_submit", "115 离线提交失败："+err.Error())
+					rawLinks = append(rawLinks, t.SourceURI)
 				}
-				if p115.IsFatalRiskError(err) {
-					for _, t := range toSubmit[end:] {
-						_ = s.store.UpdateTaskStatus(ctx, t.ID, "paused", "offline_submit", "115 触发防风控保护，已暂停剩余提交")
+				if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
+					for _, t := range toSubmit[start:] {
+						_ = s.store.UpdateTaskStatus(ctx, t.ID, "paused", "offline_submit", "网关冷却中，请稍后点击续跑："+err.Error())
 					}
 					break
 				}
-				continue
-			}
-			submitted += len(batch)
-			for _, t := range batch {
-				_ = s.store.UpdateTaskStatus(ctx, t.ID, "running", "offline_poll", "已提交至 115 云端离线，等待拉取状态")
+				if err := ops.SubmitOffline(ctx, rawLinks, deliveryCID); err != nil {
+					for _, t := range batch {
+						_ = s.store.UpdateTaskStatus(ctx, t.ID, "failed", "offline_submit", "115 离线提交失败："+err.Error())
+					}
+					if p115.IsFatalRiskError(err) {
+						for _, t := range toSubmit[end:] {
+							_ = s.store.UpdateTaskStatus(ctx, t.ID, "paused", "offline_submit", "115 触发防风控保护，已暂停剩余提交")
+						}
+						break
+					}
+					continue
+				}
+				submitted += len(batch)
+				for _, t := range batch {
+					_ = s.store.UpdateTaskStatus(ctx, t.ID, "running", "offline_poll", runningDetail)
+				}
 			}
 		}
 	}
 
 	msg := fmt.Sprintf("导入 %d 条链接（提交 115：%d，重复跳过：%d）", len(created), submitted, skipped)
+	if dateLabel != "" && submitted > 0 {
+		msg = fmt.Sprintf("导入 %d 条链接至 %s 日期目录（提交 115：%d，重复跳过：%d）", len(created), dateLabel, submitted, skipped)
+	}
 	s.store.AppendLog(ctx, "tasks", "info", msg)
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: msg})
 	if len(created) > 0 {
@@ -304,6 +550,8 @@ func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID s
 		"submitted":    submitted,
 		"skipped":      skipped,
 		"parse_errors": len(parseErrs),
+		"target_cid":   deliveryCID,
+		"date_dir":     dateLabel,
 	}, nil
 }
 
@@ -427,10 +675,8 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.RLock()
-	client := s.client
-	s.mu.RUnlock()
-	if client == nil {
+	ops := s.getOfflineSubmitOps()
+	if ops == nil {
 		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "请先配置 115 Cookie 后再续跑"})
 		return
 	}
@@ -446,19 +692,38 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	deliveryCID, dateLabel, derr := s.resolveOfflineDeliveryCID(r.Context(), ops, t.TargetCID)
+	if derr != nil {
+		if errors.Is(derr, p115.ErrCooldownActive) || p115.IsFatalRiskError(derr) {
+			_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "paused", "offline_submit", "网关冷却或防风控保护中，请稍后重试："+derr.Error())
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": derr.Error()})
+			return
+		}
+		_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "failed", "offline_submit", "创建离线日期目录失败："+derr.Error())
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": derr.Error()})
+		return
+	}
+	if deliveryCID != strings.TrimSpace(t.TargetCID) {
+		_ = s.store.UpdateTaskTargetCID(r.Context(), id, deliveryCID)
+	}
+
 	if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
 		_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "paused", "offline_submit", "网关冷却中，请稍后重试："+err.Error())
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := client.SubmitOffline(r.Context(), []string{t.SourceURI}, t.TargetCID); err != nil {
+	if err := ops.SubmitOffline(r.Context(), []string{t.SourceURI}, deliveryCID); err != nil {
 		_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "failed", "offline_submit", "续跑提交失败："+err.Error())
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "running", "offline_poll", "已重新提交至 115 云端离线")
+	runningDetail := "已重新提交至 115 云端离线"
+	if dateLabel != "" {
+		runningDetail = fmt.Sprintf("已重新提交至 115 云端离线（%s 日期目录）", dateLabel)
+	}
+	_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "running", "offline_poll", runningDetail)
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: fmt.Sprintf("任务 #%d 已续跑提交", id)})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target_cid": deliveryCID, "date_dir": dateLabel})
 }
 
 func (s *Server) handleParseTorrent(w http.ResponseWriter, r *http.Request) {
@@ -500,10 +765,8 @@ func (s *Server) handleRetryFailedTasks(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) retryFailedTasks(ctx context.Context) (retried int, failed int, statusCode int, err error) {
-	s.mu.RLock()
-	client := s.client
-	s.mu.RUnlock()
-	if client == nil && s.cloudExtractSubmitter == nil {
+	ops := s.getOfflineSubmitOps()
+	if ops == nil && s.cloudExtractSubmitter == nil {
 		return 0, 0, http.StatusPreconditionFailed, fmt.Errorf("请先配置 115 Cookie")
 	}
 	items, err := s.store.ListRetryableTasks(ctx)
@@ -513,6 +776,11 @@ func (s *Server) retryFailedTasks(ctx context.Context) (retried int, failed int,
 	if len(items) == 0 {
 		return 0, 0, http.StatusOK, nil
 	}
+	type resolvedOfflineDir struct {
+		cid       string
+		dateLabel string
+	}
+	resolvedCache := make(map[string]resolvedOfflineDir)
 	requeuedCloud := false
 	for _, t := range items {
 		if t.Kind == "extract" {
@@ -523,19 +791,42 @@ func (s *Server) retryFailedTasks(ctx context.Context) (retried int, failed int,
 			}
 			continue
 		}
-		if client == nil {
+		if ops == nil {
 			continue
 		}
 		claimed, cerr := s.store.TransitionTaskStatus(ctx, t.ID, []string{"failed", "paused"}, "queued", "offline_submit", "正在批量重试提交 115 离线...")
 		if cerr != nil || !claimed {
 			continue
 		}
+		baseCID := strings.TrimSpace(t.TargetCID)
+		if baseCID == "" {
+			baseCID = "0"
+		}
+		resolved, cached := resolvedCache[baseCID]
+		if !cached {
+			dcid, dlabel, derr := s.resolveOfflineDeliveryCID(ctx, ops, baseCID)
+			if derr != nil {
+				if errors.Is(derr, p115.ErrCooldownActive) || p115.IsFatalRiskError(derr) {
+					_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "paused", "offline_submit", "网关冷却或防风控保护中："+derr.Error())
+					failed++
+					break
+				}
+				_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "failed", "offline_submit", "创建离线日期目录失败："+derr.Error())
+				failed++
+				continue
+			}
+			resolved = resolvedOfflineDir{cid: dcid, dateLabel: dlabel}
+			resolvedCache[baseCID] = resolved
+		}
+		if resolved.cid != baseCID {
+			_ = s.store.UpdateTaskTargetCID(ctx, t.ID, resolved.cid)
+		}
 		if gerr := s.gateway.Acquire(ctx, p115.P1ActiveTask); gerr != nil {
 			_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "paused", "offline_submit", "网关冷却中："+gerr.Error())
 			failed++
 			break
 		}
-		if serr := client.SubmitOffline(ctx, []string{t.SourceURI}, t.TargetCID); serr != nil {
+		if serr := ops.SubmitOffline(ctx, []string{t.SourceURI}, resolved.cid); serr != nil {
 			_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "failed", "offline_submit", "重试提交失败："+serr.Error())
 			failed++
 			if p115.IsFatalRiskError(serr) {
@@ -543,7 +834,11 @@ func (s *Server) retryFailedTasks(ctx context.Context) (retried int, failed int,
 			}
 			continue
 		}
-		_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "running", "offline_poll", "已重新提交至 115 云端离线")
+		runningDetail := "已重新提交至 115 云端离线"
+		if resolved.dateLabel != "" {
+			runningDetail = fmt.Sprintf("已重新提交至 115 云端离线（%s 日期目录）", resolved.dateLabel)
+		}
+		_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "running", "offline_poll", runningDetail)
 		retried++
 	}
 	if requeuedCloud {

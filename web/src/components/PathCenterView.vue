@@ -17,7 +17,7 @@ const initLocalBusy = ref(false)
 const activeTab = ref('cloud') // cloud | local | sources
 
 const form = ref({
-  p115: { connected: false, cloud_root_cid: '', cloud_root_name: '', offline_cid: '', offline_name: '' },
+  p115: { connected: false, cloud_root_cid: '', cloud_root_name: '', offline_cid: '', offline_name: '', offline_date_dir: true },
   unpack: { extract_output_cid: '', extract_output_name: '', original_archive_cid: '' },
   local: { media_root: '/media', work_dir: '/work', extract_output: '', min_free_space_gb: 5 },
   sources: []
@@ -37,7 +37,15 @@ async function loadPaths() {
   try {
     const res = await api('/api/v1/settings/paths')
     form.value = {
-      p115: { connected: false, cloud_root_cid: '', cloud_root_name: '', offline_cid: '', offline_name: '', ...(res.p115 || {}) },
+      p115: {
+        connected: false,
+        cloud_root_cid: '',
+        cloud_root_name: '',
+        offline_cid: '',
+        offline_name: '',
+        ...(res.p115 || {}),
+        offline_date_dir: res.p115?.offline_date_dir !== false
+      },
       unpack: { extract_output_cid: '', extract_output_name: '', original_archive_cid: '', ...(res.unpack || {}) },
       local: { media_root: '/media', work_dir: '/work', extract_output: '', min_free_space_gb: 5, ...(res.local || {}) },
       sources: Array.isArray(res.sources) ? res.sources : []
@@ -238,6 +246,14 @@ defineExpose({ save, saving, refresh })
           </button>
           <button class="h-10 px-3.5 rounded-xl border border-subtle bg-surface hover:border-strong text-sm font-semibold shrink-0" @click="pick115(f => { form.p115.offline_cid = f.cid; form.p115.offline_name = f.name })">选目录</button>
         </div>
+      </div>
+
+      <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+        <div class="min-w-0 flex-1">
+          <div class="text-sm font-semibold text-ink">离线按当天日期建子目录</div>
+          <div class="text-xs text-ink-muted mt-0.5">离线路径：离线下载/YYYY-MM-DD/（开启后每次离线自动归入当天日期夹）</div>
+        </div>
+        <ToggleSwitch v-model="form.p115.offline_date_dir" class="shrink-0" aria-label="离线按当天日期建子目录" />
       </div>
 
       <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">

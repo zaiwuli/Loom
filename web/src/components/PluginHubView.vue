@@ -13,6 +13,7 @@ const props = defineProps({
   health: { type: Object, required: true },
   p115Form: { type: Object, required: true },
   unpackForm: { type: Object, required: true },
+  savedPasswords: { type: Array, default: () => [] },
   passwordLines: { type: String, default: '' },
   initDirsBusy: { type: Boolean, default: false },
   cacheStatus: { type: Object, default: () => ({ sevenzip_available: false, cache_mb: '0.0', cache_files: 0 }) },
@@ -86,7 +87,7 @@ function getPluginStatus(pl) {
   }
   if (id === 'passwords') {
     const n = props.unpackForm.password_count || 0
-    return n > 0 ? { state: 'active', label: `${n} 条（已加密）` } : { state: 'off', label: '暂无密码' }
+    return n > 0 ? { state: 'active', label: `${n} 条密码` } : { state: 'off', label: '暂无密码' }
   }
   if (props.pluginStatuses[id]) return props.pluginStatuses[id]
   return { state: 'idle', label: '已就绪' }
@@ -96,6 +97,53 @@ const pwdLineModel = computed({
   get: () => props.passwordLines,
   set: (v) => emit('update:passwordLines', v)
 })
+
+const currentPasswords = computed(() => (Array.isArray(props.unpackForm.passwords) ? props.unpackForm.passwords : []))
+
+const passwordsDirty = computed(() => {
+  if (pwdLineModel.value.trim().length > 0) return true
+  const cur = currentPasswords.value
+  const saved = Array.isArray(props.savedPasswords) ? props.savedPasswords : []
+  if (cur.length !== saved.length) return true
+  for (let i = 0; i < cur.length; i++) {
+    if (cur[i] !== saved[i]) return true
+  }
+  return false
+})
+
+function appendDraftPasswords() {
+  const lines = pwdLineModel.value
+    .split(/\r?\n/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+  if (!lines.length) return
+  if (!Array.isArray(props.unpackForm.passwords)) {
+    props.unpackForm.passwords = []
+  }
+  const existing = new Set(props.unpackForm.passwords)
+  let added = 0
+  let skipped = 0
+  for (const pwd of lines) {
+    if (existing.has(pwd)) {
+      skipped++
+      continue
+    }
+    existing.add(pwd)
+    props.unpackForm.passwords.push(pwd)
+    added++
+  }
+  pwdLineModel.value = ''
+  if (added === 0 && skipped > 0) {
+    emit('toast', '输入的密码已存在，已自动去重')
+  } else if (skipped > 0) {
+    emit('toast', `已追加 ${added} 条新密码（跳过 ${skipped} 条重复），请点击右上角「保存」`)
+  }
+}
+
+function removePasswordAt(idx) {
+  if (!Array.isArray(props.unpackForm.passwords)) return
+  props.unpackForm.passwords.splice(idx, 1)
+}
 
 const activeSaving = computed(() => {
   const id = effectivePlugin.value?.id
@@ -127,7 +175,8 @@ async function handleSaveActive() {
   const id = effectivePlugin.value?.id
   if (!id) return
   if (id === 'cloud115') emit('save-p115')
-  else if (id === 'unpack' || id === 'passwords') emit('save-unpack')
+  else if (id === 'unpack') emit('save-unpack', { mode: 'unpack' })
+  else if (id === 'passwords') emit('save-unpack', { mode: 'passwords' })
   else if (id === 'storage') pathCenterRef.value?.save?.()
   else if (['bark_trigger', 'sorter_link', 'telegram', 'webhook'].includes(id)) extraFormRef.value?.save?.()
 }
@@ -335,14 +384,23 @@ defineExpose({ refreshPathCenter })
       </div>
     </div>
 
-    <!-- 4. Password Book (Write-Only) -->
-    <div v-else-if="effectivePlugin.id === 'passwords'" class="loom-card rounded-2xl p-5 space-y-3">
+    <!-- 4. Password Book (Plaintext Pills + Append Input) -->
+    <div v-else-if="effectivePlugin.id === 'passwords'" class="loom-card rounded-2xl p-5 space-y-4">
       <div class="flex items-center justify-between gap-2 flex-wrap">
-        <div class="text-xs text-ink-secondary">
-          密码本采用 AES-256-GCM 加密存储且只写不读。当前已保存 <span class="font-mono font-semibold text-ink">{{ unpackForm.password_count || 0 }}</span> 条密码。
+        <div class="flex items-center gap-2 flex-wrap text-xs text-ink-secondary">
+          <span>
+            密码本使用 AES-256-GCM 加密落盘，支持明文查看与随时补充。当前共
+            <span class="font-mono font-semibold text-ink">{{ currentPasswords.length }}</span> 条密码。
+          </span>
+          <span
+            v-if="passwordsDirty"
+            class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 ring-1 ring-inset ring-amber-500/30"
+          >
+            有未保存变更
+          </span>
         </div>
         <button
-          v-if="unpackForm.has_passwords"
+          v-if="currentPasswords.length > 0 || unpackForm.has_passwords"
           type="button"
           class="h-8 px-3 rounded-lg border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400 text-xs font-semibold hover:bg-red-600 hover:text-white transition"
           @click="emit('save-unpack', { clearPasswords: true })"
@@ -350,13 +408,66 @@ defineExpose({ refreshPathCenter })
           清空密码本
         </button>
       </div>
-      <textarea
-        id="pwd-book-textarea"
-        v-model="pwdLineModel"
-        rows="12"
-        placeholder="留空保存将保留现有密码本；输入新列表（每行一条）并点击「保存」将替换全部密码"
-        class="w-full min-h-[38vh] p-4 rounded-xl font-mono text-sm leading-6 bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent resize-y"
-      />
+
+      <!-- Plaintext Password Pills -->
+      <div class="space-y-2">
+        <div class="text-xs font-semibold text-ink-muted">已添加密码</div>
+        <div
+          v-if="currentPasswords.length > 0"
+          class="flex flex-wrap gap-2 p-3.5 rounded-xl bg-subtle/40 border border-subtle"
+        >
+          <span
+            v-for="(pwd, idx) in currentPasswords"
+            :key="`${pwd}-${idx}`"
+            class="inline-flex items-center gap-1.5 max-w-full pl-3 pr-1.5 py-1 rounded-full bg-surface border border-subtle text-sm font-mono text-ink shadow-xs"
+          >
+            <span class="select-text break-all">{{ pwd }}</span>
+            <button
+              type="button"
+              :aria-label="`删除密码 ${pwd}`"
+              title="删除该密码"
+              class="w-5 h-5 rounded-full flex items-center justify-center text-ink-muted hover:text-red-600 hover:bg-red-500/10 transition shrink-0"
+              @click="removePasswordAt(idx)"
+            >
+              ×
+            </button>
+          </span>
+        </div>
+        <div
+          v-else
+          class="py-6 px-4 text-center text-xs text-ink-muted rounded-xl border border-dashed border-subtle bg-subtle/20"
+        >
+          暂无已保存密码，可在下方输入单条密码或粘贴多行密码批量追加
+        </div>
+      </div>
+
+      <!-- Append Input Box -->
+      <div class="space-y-2">
+        <label for="pwd-book-textarea" class="block text-xs font-semibold text-ink-muted">
+          补充新密码（自动去重，不会覆盖已有密码）
+        </label>
+        <textarea
+          id="pwd-book-textarea"
+          v-model="pwdLineModel"
+          rows="4"
+          placeholder="输入新密码后按 Enter 或点击「添加」追加到上方列表；也支持一次粘贴多行密码批量追加"
+          class="w-full p-3.5 rounded-xl font-mono text-sm leading-6 bg-subtle/60 border border-subtle focus:bg-surface focus:outline-none focus:border-accent resize-y"
+          @keydown.enter.exact.prevent="appendDraftPasswords"
+        />
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <p class="text-xs text-ink-muted">
+            按 <kbd class="px-1.5 py-0.5 rounded bg-subtle border border-subtle font-mono text-[11px]">Enter</kbd> 快速追加，<kbd class="px-1.5 py-0.5 rounded bg-subtle border border-subtle font-mono text-[11px]">Shift+Enter</kbd> 换行；直接点击右上角「保存」也会自动合并输入框内未添加的密码。
+          </p>
+          <button
+            type="button"
+            :disabled="!pwdLineModel.trim()"
+            class="h-8 px-3.5 rounded-lg bg-accent/10 text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent hover:text-accent-fg text-xs font-semibold transition disabled:opacity-40"
+            @click="appendDraftPasswords"
+          >
+            + 添加到列表
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- 5. Extra Built-in Modules: bark_trigger / sorter_link / telegram / webhook / api -->

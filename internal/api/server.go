@@ -29,14 +29,15 @@ import (
 )
 
 type P115Config struct {
-	Cookie        string `json:"cookie,omitempty"`
-	CookieSealed  string `json:"cookie_sealed,omitempty"`
-	HasCookie     bool   `json:"has_cookie"`
-	CloudRootCID  string `json:"cloud_root_cid"`
-	CloudRootName string `json:"cloud_root_name,omitempty"`
-	OfflineCID    string `json:"offline_cid,omitempty"`
-	OfflineName   string `json:"offline_name,omitempty"`
-	ScanDepth     int    `json:"scan_depth"`
+	Cookie         string `json:"cookie,omitempty"`
+	CookieSealed   string `json:"cookie_sealed,omitempty"`
+	HasCookie      bool   `json:"has_cookie"`
+	CloudRootCID   string `json:"cloud_root_cid"`
+	CloudRootName  string `json:"cloud_root_name,omitempty"`
+	OfflineCID     string `json:"offline_cid,omitempty"`
+	OfflineName    string `json:"offline_name,omitempty"`
+	OfflineDateDir *bool  `json:"offline_date_dir,omitempty"`
+	ScanDepth      int    `json:"scan_depth"`
 }
 
 type folderItem struct {
@@ -67,6 +68,11 @@ type Server struct {
 	cloudExtractBackoffUntil time.Time
 	cloudExtractSubmitter    func(ctx context.Context, p cloudExtractParams) (cloudExtractSubmitResult, error)
 	linkP115Override         linkP115Ops // test seam for link/p115 handlers; nil in production
+	offlineSubmitOverride    offlineSubmitOps // test seam for offline submission/resume; nil in production
+	offlineDateNow           func() time.Time // test seam for current time; defaults to time.Now
+	offlineDateMu            sync.Mutex
+	offlineDateLoaded        bool
+	offlineDateFolders       map[string]string
 	notifyOverride           func(category string, msg notifyMessage) // test seam for notification dispatch; nil in production
 	localExtract115Enqueuer  func(ctx context.Context, p localExtract115Params) (storage.Task, int, error)
 	localExtractEngine       *extract.Engine
@@ -630,6 +636,7 @@ func (s *Server) handleGetP115(w http.ResponseWriter, r *http.Request) {
 		"cloud_root_name":      pc.CloudRootName,
 		"offline_cid":          pc.OfflineCID,
 		"offline_name":         pc.OfflineName,
+		"offline_date_dir":     pc.OfflineDateDir == nil || *pc.OfflineDateDir,
 		"scan_depth":           pc.ScanDepth,
 		"cookie_decrypt_error": decryptErr,
 	})
@@ -637,12 +644,13 @@ func (s *Server) handleGetP115(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Cookie        string  `json:"cookie"`
-		CloudRootCID  *string `json:"cloud_root_cid"`
-		CloudRootName *string `json:"cloud_root_name"`
-		OfflineCID    *string `json:"offline_cid"`
-		OfflineName   *string `json:"offline_name"`
-		ScanDepth     int     `json:"scan_depth"`
+		Cookie         string  `json:"cookie"`
+		CloudRootCID   *string `json:"cloud_root_cid"`
+		CloudRootName  *string `json:"cloud_root_name"`
+		OfflineCID     *string `json:"offline_cid"`
+		OfflineName    *string `json:"offline_name"`
+		OfflineDateDir *bool   `json:"offline_date_dir"`
+		ScanDepth      int     `json:"scan_depth"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -677,6 +685,9 @@ func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 		if req.OfflineName != nil && strings.TrimSpace(*req.OfflineName) != "" {
 			cur.OfflineName = strings.TrimSpace(*req.OfflineName)
 		}
+	}
+	if req.OfflineDateDir != nil {
+		cur.OfflineDateDir = boolPtr(*req.OfflineDateDir)
 	}
 	if req.ScanDepth > 0 {
 		cur.ScanDepth = req.ScanDepth

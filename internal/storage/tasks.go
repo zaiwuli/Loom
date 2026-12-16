@@ -84,6 +84,14 @@ func (s *Store) UpdateTaskStatus(ctx context.Context, id int64, status, stage, d
 	return err
 }
 
+func (s *Store) UpdateTaskTargetCID(ctx context.Context, id int64, targetCID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE tasks SET target_cid = ?, updated_at = ? WHERE id = ?`,
+		strings.TrimSpace(targetCID), time.Now().Unix(), id,
+	)
+	return err
+}
+
 // TransitionTaskStatus atomically updates a task only if its current status is in allowedFrom.
 // Returns true if the row was updated, false if the task was missing or in another status.
 func (s *Store) TransitionTaskStatus(ctx context.Context, id int64, allowedFrom []string, status, stage, detail string) (bool, error) {

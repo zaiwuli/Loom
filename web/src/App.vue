@@ -50,6 +50,7 @@ const p115Form = ref({
   cloud_root_name: '',
   offline_cid: '',
   offline_name: '',
+  offline_date_dir: true,
   scan_depth: 3
 })
 const localMediaRoot = ref('/media')
@@ -61,9 +62,11 @@ const unpackForm = ref({
   extract_output_cid: '',
   extract_output_name: '',
   original_archive_cid: '',
+  passwords: [],
   has_passwords: false,
   password_count: 0
 })
+const savedPasswords = ref([])
 const passwordLines = ref('')
 const cacheStatus = ref({ sevenzip_available: false, cache_mb: '0.0', cache_files: 0 })
 const cacheClearing = ref(false)
@@ -214,6 +217,7 @@ async function loadAll(includeLogs = true) {
       cloud_root_name: p115.cloud_root_name || '',
       offline_cid: p115.offline_cid || '',
       offline_name: p115.offline_name || '',
+      offline_date_dir: p115.offline_date_dir !== false,
       scan_depth: p115.scan_depth || 3
     }
     if (p115.cloud_root_cid && p115.cloud_root_name) rememberCIDName(p115.cloud_root_cid, p115.cloud_root_name)
@@ -221,6 +225,7 @@ async function loadAll(includeLogs = true) {
   }
   if (results[3].status === 'fulfilled') {
     const u = results[3].value
+    const loadedPwds = Array.isArray(u.passwords) ? [...u.passwords] : []
     unpackForm.value = {
       auto_extract_offline: u.auto_extract_offline !== false,
       output_date_dir: u.output_date_dir !== false,
@@ -229,9 +234,11 @@ async function loadAll(includeLogs = true) {
       extract_output_cid: u.extract_output_cid || '',
       extract_output_name: u.extract_output_name || '',
       original_archive_cid: u.original_archive_cid || '',
+      passwords: loadedPwds,
       has_passwords: !!u.has_passwords,
-      password_count: u.password_count || 0
+      password_count: u.password_count || loadedPwds.length
     }
+    savedPasswords.value = [...loadedPwds]
   }
   if (results[4].status === 'fulfilled') tasks.value = results[4].value.items || []
   if (includeLogs && results[5]?.status === 'fulfilled') logs.value = results[5].value.items || []
@@ -353,25 +360,54 @@ async function saveP115() {
   }
 }
 
+function mergePasswordList(existing, rawText) {
+  const out = []
+  const seen = new Set()
+  for (const item of Array.isArray(existing) ? existing : []) {
+    const p = String(item || '').trim()
+    if (p && !seen.has(p)) {
+      seen.add(p)
+      out.push(p)
+    }
+  }
+  for (const line of String(rawText || '').split(/\r?\n/)) {
+    const p = line.trim()
+    if (p && !seen.has(p)) {
+      seen.add(p)
+      out.push(p)
+    }
+  }
+  return out
+}
+
 async function saveUnpack(opts = {}) {
   try {
     const body = { ...unpackForm.value }
     if (opts.clearPasswords) {
       body.clear_passwords = true
-    } else if (passwordLines.value.trim()) {
-      body.passwords = passwordLines.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
+      body.passwords = []
+    } else if (opts.mode === 'passwords') {
+      const merged = mergePasswordList(unpackForm.value.passwords, passwordLines.value)
+      body.passwords = merged
+      body.clear_passwords = merged.length === 0
     } else {
       delete body.passwords
+      delete body.clear_passwords
     }
     const res = await api('/api/v1/settings/unpack', { method: 'PUT', body })
     if (res.unpack) {
+      const nextPasswords = Array.isArray(res.unpack.passwords) ? [...res.unpack.passwords] : []
       unpackForm.value = {
         ...unpackForm.value,
-        ...res.unpack
+        ...res.unpack,
+        passwords: nextPasswords
       }
+      savedPasswords.value = [...nextPasswords]
     }
-    passwordLines.value = ''
-    showToast(opts.clearPasswords ? '密码本已清空' : '解压策略与密码本配置已加密保存')
+    if (opts.clearPasswords || opts.mode === 'passwords') {
+      passwordLines.value = ''
+    }
+    showToast(opts.clearPasswords ? '密码本已清空' : (opts.mode === 'passwords' ? '密码本已加密保存' : '解压策略已保存'))
   } catch (e) {
     showToast(e.message)
   }
@@ -771,6 +807,7 @@ onUnmounted(() => {
           :health="health"
           :p115-form="p115Form"
           :unpack-form="unpackForm"
+          :saved-passwords="savedPasswords"
           :init-dirs-busy="initDirsBusy"
           :cache-status="cacheStatus"
           :cache-clearing="cacheClearing"
@@ -824,6 +861,7 @@ onUnmounted(() => {
       :open="importDrawerOpen"
       :default-cid="p115Form.offline_cid"
       :default-name="p115Form.offline_name"
+      :offline-date-dir="p115Form.offline_date_dir !== false"
       @close="closeImportDrawer"
       @submitted="refreshTasks"
       @open-picker="openPicker"

@@ -553,7 +553,15 @@ func (s *Server) handleLinkTasks(w http.ResponseWriter, r *http.Request) {
 			case cid == cloudCID && cloudName != "":
 				resolvedLabel = cloudName
 			default:
-				resolvedLabel = "115 云端目录"
+				if dateDir, ok := s.lookupOfflineDateFolder(ctx, cid); ok {
+					if offName != "" {
+						resolvedLabel = offName + "/" + dateDir
+					} else {
+						resolvedLabel = dateDir
+					}
+				} else {
+					resolvedLabel = "115 云端目录"
+				}
 			}
 		}
 		items = append(items, linkTaskItem{

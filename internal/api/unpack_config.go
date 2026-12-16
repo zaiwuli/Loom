@@ -18,11 +18,11 @@ type UnpackConfig struct {
 	ExtractOutputName  string   `json:"extract_output_name,omitempty"`
 	OriginalArchiveCID   string   `json:"original_archive_cid,omitempty"`
 	ClearOriginalArchive bool     `json:"clear_original_archive,omitempty"`
-	Passwords          []string `json:"passwords,omitempty"`
-	PasswordsSealed    string   `json:"passwords_sealed,omitempty"`
-	HasPasswords       bool     `json:"has_passwords"`
-	PasswordCount      int      `json:"password_count"`
-	ClearPasswords     bool     `json:"clear_passwords,omitempty"`
+	Passwords            []string `json:"passwords"`
+	PasswordsSealed      string   `json:"passwords_sealed,omitempty"`
+	HasPasswords         bool     `json:"has_passwords"`
+	PasswordCount        int      `json:"password_count"`
+	ClearPasswords       bool     `json:"clear_passwords,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -120,7 +120,18 @@ func (s *Server) saveUnpackConfig(ctx context.Context, req UnpackConfig) error {
 		req.OriginalAction = "archive"
 	}
 
-	persisted := UnpackConfig{
+	persisted := struct {
+		AutoExtractOffline *bool  `json:"auto_extract_offline"`
+		OutputDateDir      *bool  `json:"output_date_dir"`
+		SquashRoot         *bool  `json:"squash_root"`
+		OriginalAction     string `json:"original_action"`
+		ExtractOutputCID   string `json:"extract_output_cid"`
+		ExtractOutputName  string `json:"extract_output_name,omitempty"`
+		OriginalArchiveCID string `json:"original_archive_cid,omitempty"`
+		PasswordsSealed    string `json:"passwords_sealed,omitempty"`
+		HasPasswords       bool   `json:"has_passwords"`
+		PasswordCount      int    `json:"password_count"`
+	}{
 		AutoExtractOffline: req.AutoExtractOffline,
 		OutputDateDir:      req.OutputDateDir,
 		SquashRoot:         req.SquashRoot,
@@ -135,15 +146,19 @@ func (s *Server) saveUnpackConfig(ctx context.Context, req UnpackConfig) error {
 	return s.store.SetJSON(ctx, "unpack_config", persisted)
 }
 
-func redactUnpackForAPI(cfg UnpackConfig) UnpackConfig {
-	cfg.Passwords = nil
+func formatUnpackForAPI(cfg UnpackConfig) UnpackConfig {
+	if cfg.Passwords == nil {
+		cfg.Passwords = []string{}
+	}
 	cfg.PasswordsSealed = ""
 	cfg.ClearPasswords = false
+	cfg.PasswordCount = len(cfg.Passwords)
+	cfg.HasPasswords = cfg.PasswordCount > 0
 	return cfg
 }
 
 func (s *Server) handleGetUnpack(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, redactUnpackForAPI(s.loadUnpackConfig(r.Context())))
+	writeJSON(w, http.StatusOK, formatUnpackForAPI(s.loadUnpackConfig(r.Context())))
 }
 
 func (s *Server) handlePutUnpack(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +171,7 @@ func (s *Server) handlePutUnpack(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	saved := redactUnpackForAPI(s.loadUnpackConfig(r.Context()))
+	saved := formatUnpackForAPI(s.loadUnpackConfig(r.Context()))
 	s.store.AppendLog(r.Context(), "extract", "info", "已保存解压策略与密码本配置")
 	s.bus.Publish(events.Event{Type: "unpack_updated", Topic: "extract", Message: "已保存解压策略与密码本配置"})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "unpack": saved})

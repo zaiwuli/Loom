@@ -195,6 +195,12 @@ func (s *Server) handleOfflineAutoExtract(ctx context.Context, t worker.TaskItem
 	if targetCID == "" || targetCID == "0" {
 		return
 	}
+	s.mu.RLock()
+	client := s.client
+	s.mu.RUnlock()
+	if client != nil {
+		client.InvalidateDirCache(targetCID)
+	}
 	cands, _, err := s.scanCloudArchivesShallow(ctx, targetCID, p115.P1ActiveTask, 2, 12)
 	if err != nil || len(cands) == 0 {
 		return

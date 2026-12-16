@@ -618,11 +618,12 @@ func (s *Server) handleLocalFolders(w http.ResponseWriter, r *http.Request) {
 
 type PathsCenterPayload struct {
 	P115 struct {
-		Connected     bool   `json:"connected"`
-		CloudRootCID  string `json:"cloud_root_cid"`
-		CloudRootName string `json:"cloud_root_name,omitempty"`
-		OfflineCID    string `json:"offline_cid"`
-		OfflineName   string `json:"offline_name,omitempty"`
+		Connected      bool   `json:"connected"`
+		CloudRootCID   string `json:"cloud_root_cid"`
+		CloudRootName  string `json:"cloud_root_name,omitempty"`
+		OfflineCID     string `json:"offline_cid"`
+		OfflineName    string `json:"offline_name,omitempty"`
+		OfflineDateDir *bool  `json:"offline_date_dir"`
 	} `json:"p115"`
 	Unpack struct {
 		ExtractOutputCID   string `json:"extract_output_cid"`
@@ -643,6 +644,7 @@ func (s *Server) buildPathsCenterPayload(ctx context.Context) PathsCenterPayload
 	out.P115.CloudRootName = pc.CloudRootName
 	out.P115.OfflineCID = pc.OfflineCID
 	out.P115.OfflineName = pc.OfflineName
+	out.P115.OfflineDateDir = boolPtr(pc.OfflineDateDir == nil || *pc.OfflineDateDir)
 
 	unpackCfg := s.loadUnpackConfig(ctx)
 	out.Unpack.ExtractOutputCID = unpackCfg.ExtractOutputCID
@@ -731,6 +733,9 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 	curP115.CloudRootName = strings.TrimSpace(req.P115.CloudRootName)
 	curP115.OfflineCID = strings.TrimSpace(req.P115.OfflineCID)
 	curP115.OfflineName = strings.TrimSpace(req.P115.OfflineName)
+	if req.P115.OfflineDateDir != nil {
+		curP115.OfflineDateDir = boolPtr(*req.P115.OfflineDateDir)
+	}
 	if err := s.store.SetJSON(r.Context(), "p115_config", curP115); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
