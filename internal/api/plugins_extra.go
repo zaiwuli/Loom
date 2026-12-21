@@ -74,7 +74,7 @@ func (s *Server) handleGetSources(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePutSources(w http.ResponseWriter, r *http.Request) {
 	var req SourcesConfig
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	clean := make([]SourceItem, 0, len(req.Items))
@@ -91,7 +91,7 @@ func (s *Server) handlePutSources(w http.ResponseWriter, r *http.Request) {
 		} else {
 			cleanedTarget, vErr := s.validateLocalSourcePath(target)
 			if vErr != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": vErr.Error()})
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeError(vErr)})
 				return
 			}
 			target = cleanedTarget
@@ -104,7 +104,7 @@ func (s *Server) handlePutSources(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Items = clean
 	if err := s.store.SetJSON(r.Context(), "sources_config", req); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	s.store.AppendLog(r.Context(), "plugins", "info", fmt.Sprintf("已更新监控来源配置（共 %d 个来源）", len(clean)))
@@ -146,12 +146,12 @@ func (s *Server) handleGetTelegram(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 	var req TelegramConfig
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	apiBase, baseErr := validateHTTPURLWithOptions(req.APIBase, false)
 	if baseErr != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Telegram 反代地址无效：" + baseErr.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeErrorText("Telegram 反代地址无效：" + baseErr.Error())})
 		return
 	}
 	proxyURL := strings.TrimSpace(req.ProxyURL)
@@ -186,13 +186,13 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 	if tokenToSave != "" {
 		sealed, err := s.store.SealString(tokenToSave)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		save.BotTokenSealed = sealed
 	}
 	if err := s.store.SetJSON(r.Context(), "telegram_config", save); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	if save.Enabled && save.BotMenu && tokenToSave != "" {
@@ -212,13 +212,21 @@ func (s *Server) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"chat_id": cfg.ChatID,
-		"text":    "Loom 测试通知：Telegram 机器人连接正常，后续将按配置推送离线与解压任务状态。",
+		"text": formatTelegramHTML(notifyMessage{
+			Icon:  "🔔",
+			Title: "Loom 测试通知",
+			Fields: []notifyField{
+				{Label: "连接状态", Value: "Telegram 机器人连接正常"},
+				{Label: "说明", Value: "后续将按配置推送离线与解压任务状态"},
+			},
+		}),
+		"parse_mode": "HTML",
 	})
 	endpoint := telegramSendEndpoint(cfg.APIBase, token)
 	hc := buildProxyHTTPClient(cfg.ProxyURL, 12*time.Second)
 	resp, err := hc.Post(endpoint, "application/json", bytes.NewReader(payload))
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "连接 Telegram 失败：" + scrubTelegramToken(err.Error(), token)})
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": humanizeErrorText("连接 Telegram 失败：" + scrubTelegramToken(err.Error(), token))})
 		return
 	}
 	defer resp.Body.Close()
@@ -255,13 +263,13 @@ func (s *Server) handleGetWebhook(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePutWebhook(w http.ResponseWriter, r *http.Request) {
 	var req WebhookConfig
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	oldWhCfg, oldSecret := s.loadWebhookConfig(r.Context())
 	cleanURL, urlErr := validateHTTPURL(req.URL)
 	if urlErr != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": urlErr.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeError(urlErr)})
 		return
 	}
 	sec := oldSecret
@@ -287,13 +295,13 @@ func (s *Server) handlePutWebhook(w http.ResponseWriter, r *http.Request) {
 	if sec != "" {
 		sealed, err := s.store.SealString(sec)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		save.SecretSealed = sealed
 	}
 	if err := s.store.SetJSON(r.Context(), "webhook_config", save); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	save.SecretSealed = ""
@@ -308,7 +316,7 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := validateHTTPURL(cfg.URL); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	body := buildWebhookPayload(cfg.Preset, notifyMessage{
@@ -319,7 +327,7 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 	})
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, cfg.URL, bytes.NewReader(body))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "构造 Webhook 请求失败：" + scrubWebhookSecret(err.Error(), secret)})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeErrorText("构造 Webhook 请求失败：" + scrubWebhookSecret(err.Error(), secret))})
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -329,7 +337,7 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 	hc := newNoRedirectClient(12 * time.Second)
 	resp, err := hc.Do(req)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "请求 Webhook 失败：" + scrubWebhookSecret(err.Error(), secret)})
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": humanizeErrorText("请求 Webhook 失败：" + scrubWebhookSecret(err.Error(), secret))})
 		return
 	}
 	defer resp.Body.Close()
@@ -363,7 +371,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	}
 	rawBytes := make([]byte, 24)
 	if _, err := rand.Read(rawBytes); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	plain := "loom_" + hex.EncodeToString(rawBytes)
@@ -379,7 +387,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.store.GetJSON(r.Context(), "api_tokens", &list)
 	list = append([]APITokenRecord{rec}, list...)
 	if err := s.store.SetJSON(r.Context(), "api_tokens", list); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	s.invalidateAPITokensCache()
@@ -399,7 +407,7 @@ func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.store.SetJSON(r.Context(), "api_tokens", next); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	s.invalidateAPITokensCache()
@@ -409,7 +417,7 @@ func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.ClearLogs(r.Context()); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed } from 'vue'
 import PluginIcon from './PluginIcon.vue'
-import { formatTimeShort } from '../utils/format'
+import { formatTimeShort, friendlyDetail } from '../utils/format'
 
 const props = defineProps({
   logs: { type: Array, required: true },
@@ -22,7 +22,11 @@ const LOG_TOPIC_LABELS = {
   tasks: '任务调度',
   p115: '115 网盘',
   settings: '系统设置',
-  plugins: '插件配置'
+  plugins: '插件配置',
+  system: '系统',
+  notify: '通知',
+  handoff: '交接',
+  idempotency: '幂等'
 }
 
 function logTopicLabel(topic) {
@@ -139,7 +143,7 @@ const filteredLogs = computed(() => {
             </span>
           </div>
           <span class="font-mono text-ink-muted truncate">{{ l.topic || 'system' }}</span>
-          <span class="text-ink break-words leading-relaxed min-w-0">{{ l.message }}</span>
+          <span class="text-ink break-words leading-relaxed min-w-0">{{ l.message ? friendlyDetail(l.message) : '' }}</span>
           <div class="md:text-right">
             <span
               class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap"

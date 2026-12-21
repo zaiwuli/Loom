@@ -87,6 +87,23 @@ func TestLinkNotifySendGateAndDispatch(t *testing.T) {
 	if labels["任务ID"] != "42" || labels["计划ID"] != "plan-1" || labels["运行ID"] != "run-9" || labels["统计"] != "完成 3" {
 		t.Fatalf("ID fields not appended correctly: %+v", gotMsg.Fields)
 	}
+
+	renderedHTML := formatTelegramHTML(gotMsg)
+	for _, want := range []string{
+		"✅ <b>整理完成</b>\n\n",
+		"📊 统计：完成 3",
+		"🏷️ 任务ID：<code>42</code>",
+		"🏷️ 计划ID：<code>plan-1</code>",
+		"🏷️ 运行ID：<code>run-9</code>",
+	} {
+		if !strings.Contains(renderedHTML, want) {
+			t.Fatalf("forwarded Telegram HTML missing %q:\n%s", want, renderedHTML)
+		}
+	}
+	renderedPlain := plainNotifyText(gotMsg)
+	if strings.Contains(renderedPlain, "<b>") || strings.Contains(renderedPlain, "<code>") || strings.Contains(renderedPlain, "🏷️") {
+		t.Fatalf("forwarded plain webhook text must remain clean plain text:\n%s", renderedPlain)
+	}
 }
 
 func TestLinkNotifySendDisabledGate(t *testing.T) {

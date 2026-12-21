@@ -767,7 +767,7 @@ async function triggerFromPeek(route) {
                   class="px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap"
                   :class="ROUTE_META[it.route]?.cls || 'bg-subtle text-ink-secondary'"
                 >
-                  {{ ROUTE_META[it.route]?.label || it.route }}
+                  {{ ROUTE_META[it.route]?.label || `未知路线（原值 ${it.route}）` }}
                 </span>
               </div>
               <div class="text-xs text-ink-muted flex items-center gap-3 flex-wrap">

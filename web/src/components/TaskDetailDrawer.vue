@@ -3,7 +3,7 @@ import { watch, onUnmounted } from 'vue'
 import { pushOverlay, popOverlay } from '../utils/overlayStack'
 import { displayCIDName } from '../api/cidNames'
 import PluginIcon from './PluginIcon.vue'
-import { STATUS_LABELS, STAGE_LABELS, taskKindLabel, formatTimeShort, sorterTaskHref as buildSorterHref } from '../utils/format'
+import { statusLabel, stageLabel, friendlyDetail, taskKindLabel, formatTimeShort, sorterTaskHref as buildSorterHref } from '../utils/format'
 
 const props = defineProps({
   task: { type: Object, default: null },
@@ -80,11 +80,11 @@ onUnmounted(() => {
         <div class="grid grid-cols-2 gap-3 rounded-lg bg-subtle/45 border border-subtle p-3.5 text-xs">
           <div>
             <span class="text-ink-muted block mb-0.5">当前状态</span>
-            <span class="font-semibold text-ink">{{ STATUS_LABELS[task.status] || task.status }}</span>
+            <span class="font-semibold text-ink">{{ statusLabel(task.status) }}</span>
           </div>
           <div>
             <span class="text-ink-muted block mb-0.5">执行阶段</span>
-            <span class="font-semibold text-ink">{{ STAGE_LABELS[task.stage] || task.stage || '--' }}</span>
+            <span class="font-semibold text-ink">{{ stageLabel(task.stage) }}</span>
           </div>
           <div class="col-span-2">
             <span class="text-ink-muted block mb-0.5">目标目录</span>
@@ -105,7 +105,7 @@ onUnmounted(() => {
         <div>
           <div class="text-xs font-medium text-ink-muted mb-1.5">详细进度信息</div>
           <div class="p-3.5 rounded-lg bg-subtle/45 border border-subtle text-xs text-ink-secondary whitespace-pre-wrap break-all leading-relaxed font-mono">
-            {{ task.detail || '暂无详细日志' }}
+            {{ task.detail ? friendlyDetail(task.detail) : '暂无详细日志' }}
           </div>
         </div>
 

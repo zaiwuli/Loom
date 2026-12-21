@@ -205,7 +205,7 @@ func (s *Server) handlePutSorterLink(w http.ResponseWriter, r *http.Request) {
 			u, err = validateHTTPURLWithOptions(u, s.allowLoopbackLinks)
 		}
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		normSorterURL = &u
@@ -216,7 +216,7 @@ func (s *Server) handlePutSorterLink(w http.ResponseWriter, r *http.Request) {
 			u, err = validateHTTPURLWithOptions(u, s.allowLoopbackLinks)
 		}
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		normSelfURL = &u
@@ -252,7 +252,7 @@ func (s *Server) handlePutSorterLink(w http.ResponseWriter, r *http.Request) {
 			cur.SecretSealed = *sealedSecret
 		}
 	}); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	s.bus.Publish(events.Event{Type: "config_updated", Topic: "sorter_link", Message: "已更新整理工具联动设置"})
@@ -308,12 +308,12 @@ func (s *Server) handlePairWithSorter(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if _, err := validateHTTPURLWithOptions(sorterURL, s.allowLoopbackLinks); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": humanizeError(err)})
 		return
 	}
 	httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, sorterURL+"/api/v1/link/handshake", bytes.NewReader(payload))
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": humanizeError(err)})
 		return
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -323,7 +323,7 @@ func (s *Server) handlePairWithSorter(w http.ResponseWriter, r *http.Request) {
 	cli := newNoRedirectClient(8 * time.Second)
 	resp, err := cli.Do(httpReq)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "无法连接到整理工具：" + err.Error()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": humanizeErrorText("无法连接到整理工具：" + err.Error())})
 		return
 	}
 	defer resp.Body.Close()
@@ -372,7 +372,7 @@ func (s *Server) handlePairWithSorter(w http.ResponseWriter, r *http.Request) {
 		}
 		c.LastPairedAt = pairedAt
 	}); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "保存配对配置失败：" + err.Error()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": humanizeErrorText("保存配对配置失败：" + err.Error())})
 		return
 	}
 
@@ -410,7 +410,7 @@ func (s *Server) handleLinkHandshake(w http.ResponseWriter, r *http.Request) {
 	}
 	sorterURL, err = validateHTTPURLWithOptions(sorterURL, s.allowLoopbackLinks)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": humanizeError(err)})
 		return
 	}
 	pairedAt := time.Now().UTC().Format(time.RFC3339)
@@ -485,7 +485,7 @@ func (s *Server) handleLinkTasks(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tasks, err := s.store.ListTasks(ctx, 100)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": humanizeError(err)})
 		return
 	}
 	cloudCID, cloudName, extCID, extName, offCID, offName := s.currentLoomDirMeta(ctx)
@@ -637,7 +637,7 @@ func (s *Server) handleLinkTaskSorted(w http.ResponseWriter, r *http.Request) {
 	saveErr := s.store.SetJSON(ctx, "sorter_sorted_tasks", m)
 	s.sorterLinkMu.Unlock()
 	if saveErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": saveErr.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": humanizeError(saveErr)})
 		return
 	}
 	s.store.AppendLog(ctx, "system", "info", fmt.Sprintf("整理工具已回传完成状态：任务 #%d 已整理", req.TaskID))

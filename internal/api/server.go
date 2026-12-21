@@ -67,7 +67,7 @@ type Server struct {
 	cloudExtractBackoffMu    sync.Mutex
 	cloudExtractBackoffUntil time.Time
 	cloudExtractSubmitter    func(ctx context.Context, p cloudExtractParams) (cloudExtractSubmitResult, error)
-	linkP115Override         linkP115Ops // test seam for link/p115 handlers; nil in production
+	linkP115Override         linkP115Ops      // test seam for link/p115 handlers; nil in production
 	offlineSubmitOverride    offlineSubmitOps // test seam for offline submission/resume; nil in production
 	offlineDateNow           func() time.Time // test seam for current time; defaults to time.Now
 	offlineDateMu            sync.Mutex
@@ -81,18 +81,18 @@ type Server struct {
 	localExtractSem          chan struct{}
 	sorterLinkMu             sync.Mutex
 	taskCancels              sync.Map
-	monitorStoreMu   sync.Mutex
-	httpClient       *http.Client
-	cidMetaMu        sync.Mutex
-	cidMetaCache     map[string]cachedCIDMeta
-	apiTokensMu      sync.RWMutex
-	apiTokensCached  bool
-	apiTokens        []APITokenRecord
-	barkWin            barkWindowState
-	idemp              idempCache
-	uiSessionToken     string
-	allowLoopbackLinks bool
-	mux                *http.ServeMux
+	monitorStoreMu           sync.Mutex
+	httpClient               *http.Client
+	cidMetaMu                sync.Mutex
+	cidMetaCache             map[string]cachedCIDMeta
+	apiTokensMu              sync.RWMutex
+	apiTokensCached          bool
+	apiTokens                []APITokenRecord
+	barkWin                  barkWindowState
+	idemp                    idempCache
+	uiSessionToken           string
+	allowLoopbackLinks       bool
+	mux                      *http.ServeMux
 }
 
 func generateRandomSessionToken() string {
@@ -106,21 +106,21 @@ func generateRandomSessionToken() string {
 func NewServer(cfg config.Config, st *storage.Store, bus *events.Bus, distFS fs.FS) *Server {
 	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
 	s := &Server{
-		cfg:             cfg,
-		store:           st,
-		bus:             bus,
-		gateway:         p115.NewGateway(350 * time.Millisecond),
-		gov:             p115.NewGovernorWithLimits(cfg.P115HourlyLimit, cfg.P115DailyLimit),
-		bgCtx:           context.Background(),
-		distFS:          distFS,
-		startedAt:        time.Now(),
+		cfg:                 cfg,
+		store:               st,
+		bus:                 bus,
+		gateway:             p115.NewGateway(350 * time.Millisecond),
+		gov:                 p115.NewGovernorWithLimits(cfg.P115HourlyLimit, cfg.P115DailyLimit),
+		bgCtx:               context.Background(),
+		distFS:              distFS,
+		startedAt:           time.Now(),
 		cloudExtractWake:    make(chan struct{}, 1),
 		localExtractEngine:  extract.NewEngine(),
 		localDownloadClient: &http.Client{Timeout: 15 * time.Minute},
 		localExtractSem:     make(chan struct{}, 20),
-		httpClient:      &http.Client{Timeout: 30 * time.Second},
-		uiSessionToken:  generateRandomSessionToken(),
-		mux:             http.NewServeMux(),
+		httpClient:          &http.Client{Timeout: 30 * time.Second},
+		uiSessionToken:      generateRandomSessionToken(),
+		mux:                 http.NewServeMux(),
 	}
 	s.runExtractOnlyMigration(context.Background())
 	s.initCircuitPersistence(context.Background())
@@ -405,7 +405,7 @@ func (s *Server) routes() {
 	fileServer := http.FileServer(http.FS(s.distFS))
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "api route not found"})
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "接口地址不存在"})
 			return
 		}
 		p := strings.TrimPrefix(r.URL.Path, "/")
@@ -583,7 +583,7 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	logs, err := s.store.ListLogs(r.Context(), 100)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": logs})
@@ -653,7 +653,7 @@ func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 		ScanDepth      int     `json:"scan_depth"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	s.mu.RLock()
@@ -664,7 +664,7 @@ func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 	if c := strings.TrimSpace(req.Cookie); c != "" {
 		sealed, err := s.store.SealString(c)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		cur.CookieSealed = sealed
@@ -693,7 +693,7 @@ func (s *Server) handlePutP115(w http.ResponseWriter, r *http.Request) {
 		cur.ScanDepth = req.ScanDepth
 	}
 	if err := s.store.SetJSON(r.Context(), "p115_config", cur); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	if cookieUpdated {
@@ -745,7 +745,7 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 		s.cidMetaMu.Unlock()
 
 		if err := s.gateway.Acquire(r.Context(), p115.P2Background); err != nil {
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		crumbs, err := c.DirectoryBreadcrumbs(r.Context(), cid)
@@ -756,7 +756,7 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 			}
 			s.cidMetaCache[cid] = cachedCIDMeta{negative: true, expiresAt: time.Now().Add(5 * time.Minute)}
 			s.cidMetaMu.Unlock()
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		if len(crumbs) > 0 {
@@ -792,12 +792,12 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 	offset := 0
 	for pageNum := 0; pageNum < 5; pageNum++ {
 		if err := s.gateway.Acquire(r.Context(), p115.P0Interactive); err != nil {
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		page, err := c.Files(r.Context(), cid, offset)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		if pageNum == 0 && len(page.Breadcrumbs) > 0 {
@@ -884,7 +884,7 @@ func (s *Server) handleInitCloudDirs(w http.ResponseWriter, r *http.Request) {
 	p115Copy := s.p115
 	s.mu.Unlock()
 	if err := s.store.SetJSON(r.Context(), "p115_config", p115Copy); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 
@@ -894,7 +894,7 @@ func (s *Server) handleInitCloudDirs(w http.ResponseWriter, r *http.Request) {
 	unpackCfg.OriginalArchiveCID = origArchiveCID
 	unpackCfg.ClearOriginalArchive = false
 	if err := s.saveUnpackConfig(r.Context(), unpackCfg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 
@@ -914,5 +914,5 @@ func writeInitCloudDirsError(w http.ResponseWriter, folder string, err error) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "115 风控冷却中，请稍后再试"})
 		return
 	}
-	writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建「" + folder + "」目录失败：" + err.Error()})
+	writeJSON(w, http.StatusBadGateway, map[string]any{"error": humanizeErrorText("创建「" + folder + "」目录失败：" + err.Error())})
 }

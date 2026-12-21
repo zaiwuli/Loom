@@ -148,7 +148,7 @@ func (s *Server) onPollerTaskEvent(ctx context.Context, t worker.TaskItem, statu
 		}
 		doneMsg := notifyMessage{Icon: "✅", Title: "任务完成", Fields: []notifyField{
 			{Label: "任务名称", Value: t.Title, Code: true},
-			{Label: "详情", Value: detail},
+			{Label: "详情", Value: humanizeErrorText(detail)},
 		}}
 		if t.Kind == "extract" {
 			doneMsg.Icon = "📦"
@@ -180,7 +180,7 @@ func (s *Server) onPollerTaskEvent(ctx context.Context, t worker.TaskItem, statu
 		}
 		s.notifyEventFields(ctx, "failed", notifyMessage{Icon: "❌", Title: "任务失败", Fields: []notifyField{
 			{Label: "任务名称", Value: t.Title, Code: true},
-			{Label: "失败原因", Value: detail},
+			{Label: "失败原因", Value: humanizeErrorText(detail)},
 		}})
 	}
 }

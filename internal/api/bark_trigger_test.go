@@ -104,8 +104,11 @@ func TestHandleTelegramBotCommand(t *testing.T) {
 	if reply := srv.handleTelegramBotCommand(context.Background(), "plain hello"); reply != "" {
 		t.Fatalf("expected non-command ignored, got %q", reply)
 	}
-	if menu := srv.handleTelegramBotReply(context.Background(), "/menu"); menu.ReplyMarkup == nil || !strings.Contains(menu.Text, "快捷控制面板") {
-		t.Fatalf("expected /menu with inline keyboard, got %+v", menu)
+	if menu := srv.handleTelegramBotReply(context.Background(), "/menu"); menu.ReplyMarkup == nil || !menu.HTML || !strings.Contains(menu.Text, "🎛 <b>云锦解压快捷控制面板</b>") {
+		t.Fatalf("expected /menu with HTML panel and inline keyboard, got %+v", menu)
+	}
+	if start := srv.handleTelegramBotReply(context.Background(), "/start"); start.ReplyMarkup == nil || !start.HTML || !strings.Contains(start.Text, "<code>magnet</code>") {
+		t.Fatalf("expected /start with HTML panel and inline keyboard, got %+v", start)
 	}
 	if reply := srv.handleTelegramBotCommand(context.Background(), "/status@mybot"); !strings.Contains(reply, "云锦运行状态") || !strings.Contains(reply, "风控") {
 		t.Fatalf("unexpected /status reply: %q", reply)
@@ -126,9 +129,71 @@ func TestHandleTelegramBotCommand(t *testing.T) {
 	if len(cmds) != 11 {
 		t.Fatalf("expected 11 extract/offline bot commands, got %d", len(cmds))
 	}
+	wantPrefixes := map[string]string{
+		"menu":       "🎛 ",
+		"status":     "📊 ",
+		"tasks":      "📋 ",
+		"add":        "📥 ",
+		"retry":      "🔄 ",
+		"cancel":     "🚫 ",
+		"scan":       "📦 ",
+		"bark":       "🔔 ",
+		"logs":       "📜 ",
+		"clearcache": "🧹 ",
+		"help":       "❓ ",
+	}
 	for _, c := range cmds {
 		if c["command"] == "fold" || c["command"] == "organize" {
 			t.Fatalf("unexpected removed command in menu: %+v", c)
 		}
+		wantPrefix, ok := wantPrefixes[c["command"]]
+		if !ok {
+			t.Fatalf("unexpected command in menu: %+v", c)
+		}
+		if !strings.HasPrefix(c["description"], wantPrefix) {
+			t.Fatalf("command %q description %q missing prefix %q", c["command"], c["description"], wantPrefix)
+		}
+	}
+
+	// Verify quick menu inline keyboard layout and icon alignment with bot commands.
+	markup := telegramQuickMenuMarkup()
+	rows, ok := markup["inline_keyboard"].([][]map[string]string)
+	if !ok || len(rows) != 4 {
+		t.Fatalf("expected 4 inline_keyboard rows, got %#v", markup["inline_keyboard"])
+	}
+	for i, row := range rows {
+		if len(row) != 2 {
+			t.Fatalf("row %d expected 2 buttons, got %d", i, len(row))
+		}
+		for _, btn := range row {
+			cmd := strings.TrimPrefix(btn["callback_data"], "cmd:/")
+			if wantPrefix, ok := wantPrefixes[cmd]; !ok || !strings.HasPrefix(btn["text"], wantPrefix) {
+				t.Fatalf("button %+v does not match command prefix %q", btn, wantPrefix)
+			}
+		}
+	}
+
+	// Verify sendTelegramReply preserves preformatted HTML for /menu while still escaping plain replies.
+	var sent []map[string]any
+	mockTG := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sent = append(sent, body)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer mockTG.Close()
+
+	tgCfg := TelegramConfig{APIBase: mockTG.URL}
+	srv.sendTelegramReply(context.Background(), tgCfg, "tok", "1001", srv.handleTelegramBotReply(context.Background(), "/menu"))
+	srv.sendTelegramReply(context.Background(), tgCfg, "tok", "1001", tgBotReply{Text: "用法：/add <链接> & 测试"})
+	if len(sent) != 2 {
+		t.Fatalf("expected 2 sent replies, got %d", len(sent))
+	}
+	if sent[0]["parse_mode"] != "HTML" || !strings.Contains(sent[0]["text"].(string), "<b>云锦解压快捷控制面板</b>") || sent[0]["reply_markup"] == nil {
+		t.Fatalf("unexpected /menu sent payload: %+v", sent[0])
+	}
+	if sent[1]["parse_mode"] != "HTML" || sent[1]["text"] != "用法：/add &lt;链接&gt; &amp; 测试" {
+		t.Fatalf("plain reply must remain HTML-escaped, got: %+v", sent[1])
 	}
 }

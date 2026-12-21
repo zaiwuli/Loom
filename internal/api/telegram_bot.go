@@ -24,22 +24,23 @@ import (
 
 type tgBotReply struct {
 	Text        string
+	HTML        bool // true when Text is already safe Telegram HTML; otherwise escaped by sendTelegramReply
 	ReplyMarkup map[string]any
 }
 
 func telegramBotCommands() []map[string]string {
 	return []map[string]string{
-		{"command": "menu", "description": "打开快捷操作按钮面板"},
-		{"command": "status", "description": "查看 115 连接、风控、任务与系统状态"},
-		{"command": "tasks", "description": "查看最近 10 条离线与解压任务进度"},
-		{"command": "add", "description": "提交磁力/电驴/下载链接离线"},
-		{"command": "retry", "description": "一键重试所有失败/暂停离线任务"},
-		{"command": "cancel", "description": "取消指定任务（/cancel 任务ID）"},
-		{"command": "scan", "description": "扫描默认目录统计待解压压缩包"},
-		{"command": "bark", "description": "查看 Bark 联动触发状态与最近摘要"},
-		{"command": "logs", "description": "查看最近运行日志（可带主题如 /logs bark）"},
-		{"command": "clearcache", "description": "清理本地 7z 解压临时缓存"},
-		{"command": "help", "description": "查看全部指令与直发链接说明"},
+		{"command": "menu", "description": "🎛 打开快捷操作按钮面板"},
+		{"command": "status", "description": "📊 查看 115 连接、风控、任务与系统状态"},
+		{"command": "tasks", "description": "📋 查看最近 10 条离线与解压任务进度"},
+		{"command": "add", "description": "📥 提交磁力/电驴/下载链接离线"},
+		{"command": "retry", "description": "🔄 一键重试所有失败/暂停离线任务"},
+		{"command": "cancel", "description": "🚫 取消指定任务（/cancel 任务ID）"},
+		{"command": "scan", "description": "📦 扫描默认目录统计待解压压缩包"},
+		{"command": "bark", "description": "🔔 查看 Bark 联动触发状态与最近摘要"},
+		{"command": "logs", "description": "📜 查看最近运行日志（可带主题如 /logs bark）"},
+		{"command": "clearcache", "description": "🧹 清理本地 7z 解压临时缓存"},
+		{"command": "help", "description": "❓ 查看全部指令与直发链接说明"},
 	}
 }
 
@@ -136,12 +137,15 @@ func (s *Server) sendTelegramReply(ctx context.Context, cfg TelegramConfig, toke
 		return
 	}
 	text := reply.Text
-	if len([]rune(text)) > 3000 {
-		text = string([]rune(text)[:3000]) + "\n…（内容过长已截断）"
+	if !reply.HTML {
+		if len([]rune(text)) > 3000 {
+			text = string([]rune(text)[:3000]) + "\n…（内容过长已截断）"
+		}
+		text = tgEscape(text)
 	}
 	body := map[string]any{
 		"chat_id":    chatID,
-		"text":       tgEscape(text),
+		"text":       text,
 		"parse_mode": "HTML",
 	}
 	if reply.ReplyMarkup != nil {
@@ -261,7 +265,9 @@ func (s *Server) handleTelegramBotReply(ctx context.Context, rawText string) tgB
 	switch strings.ToLower(cmd) {
 	case "/start", "/menu":
 		return tgBotReply{
-			Text:        "云锦解压快捷控制面板\n点击下方按钮执行常用操作，或直接发送 magnet / ed2k 链接提交 115 离线下载：",
+			Text: "🎛 <b>云锦解压快捷控制面板</b>\n\n" +
+				"点击下方按钮执行常用操作，或直接发送 <code>magnet</code> / <code>ed2k</code> 链接提交 115 离线下载。",
+			HTML:        true,
 			ReplyMarkup: telegramQuickMenuMarkup(),
 		}
 	case "/status":
@@ -276,7 +282,7 @@ func (s *Server) handleTelegramBotReply(ctx context.Context, rawText string) tgB
 	case "/retry":
 		retried, failed, _, err := s.retryFailedTasks(ctx)
 		if err != nil {
-			return tgBotReply{Text: "批量重试失败：" + err.Error()}
+			return tgBotReply{Text: humanizeErrorText("批量重试失败：" + err.Error())}
 		}
 		if retried == 0 && failed == 0 {
 			return tgBotReply{Text: "当前没有可重试的失败或暂停离线任务。"}
@@ -319,7 +325,7 @@ func (s *Server) telegramSubmitLinks(ctx context.Context, rawText string) string
 	}
 	res, err := s.submitOfflineLinks(ctx, rawText, "")
 	if err != nil {
-		return "离线提交失败：" + err.Error()
+		return humanizeErrorText("离线提交失败：" + err.Error())
 	}
 	created, _ := res["created"].(int)
 	submitted, _ := res["submitted"].(int)
@@ -376,6 +382,62 @@ func (s *Server) telegramStatusText(ctx context.Context) string {
 	)
 }
 
+func telegramTaskStatusLabel(st string) string {
+	switch st {
+	case "queued":
+		return "排队中"
+	case "running":
+		return "进行中"
+	case "paused":
+		return "暂缓"
+	case "done":
+		return "已完成"
+	case "failed":
+		return "失败"
+	case "canceled", "cancelled":
+		return "已取消"
+	default:
+		if st == "" {
+			return "未知"
+		}
+		return "未知（" + st + "）"
+	}
+}
+
+func telegramLogTopicLabel(topic string) string {
+	switch strings.ToLower(strings.TrimSpace(topic)) {
+	case "system":
+		return "系统"
+	case "tasks":
+		return "任务"
+	case "extract":
+		return "解压"
+	case "notify":
+		return "通知"
+	case "bark":
+		return "Bark"
+	case "p115":
+		return "115"
+	case "handoff":
+		return "交接"
+	case "plugins", "settings", "idempotency":
+		return "设置"
+	default:
+		return topic
+	}
+}
+
+func telegramLogLevelLabel(level string) string {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "error":
+		return "错误"
+	case "warn", "warning":
+		return "告警"
+	default:
+		return "正常"
+	}
+}
+
 func (s *Server) telegramTasksText(ctx context.Context) string {
 	items, err := s.store.ListTasks(ctx, 10)
 	if err != nil || len(items) == 0 {
@@ -400,7 +462,7 @@ func (s *Server) telegramTasksText(ctx context.Context) string {
 	var b strings.Builder
 	b.WriteString("最近任务（最多 10 条）：")
 	for _, it := range items {
-		b.WriteString(fmt.Sprintf("\n%s #%d [%s] %s", iconFor(it.Status), it.ID, it.Status, it.Title))
+		b.WriteString(fmt.Sprintf("\n%s #%d [%s] %s", iconFor(it.Status), it.ID, telegramTaskStatusLabel(it.Status), it.Title))
 	}
 	return b.String()
 }
@@ -412,7 +474,7 @@ func (s *Server) telegramCancelTask(ctx context.Context, arg string) string {
 	}
 	ok, err := s.store.TransitionTaskStatus(ctx, id, []string{"queued", "running", "paused", "failed"}, "canceled", "canceled", "Telegram 机器人取消")
 	if err != nil {
-		return "取消任务失败：" + err.Error()
+		return humanizeErrorText("取消任务失败：" + err.Error())
 	}
 	if !ok {
 		return fmt.Sprintf("任务 #%d 不存在或当前状态不允许取消。", id)
@@ -442,7 +504,7 @@ func (s *Server) telegramExtractScanSummary(ctx context.Context) string {
 	if ops != nil && scanCID != "" && scanCID != "0" {
 		cands, _, err := s.scanCloudArchivesShallow(ctx, scanCID, p115.P1ActiveTask, 3, 24)
 		if err != nil {
-			return "扫描 115 压缩包失败：" + err.Error()
+			return humanizeErrorText("扫描 115 压缩包失败：" + err.Error())
 		}
 		cloudCnt, localCnt, missCnt := 0, 0, 0
 		for _, c := range cands {
@@ -541,7 +603,7 @@ func (s *Server) telegramLogsText(ctx context.Context, filterArg string) string 
 				continue
 			}
 		}
-		matched = append(matched, fmt.Sprintf("• [%s/%s] %s", it.Topic, it.Level, it.Message))
+		matched = append(matched, fmt.Sprintf("• [%s/%s] %s", telegramLogTopicLabel(it.Topic), telegramLogLevelLabel(it.Level), humanizeErrorText(it.Message)))
 		if len(matched) >= 10 {
 			break
 		}

@@ -112,7 +112,7 @@ func (s *Server) handleGetBarkTrigger(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePutBarkTrigger(w http.ResponseWriter, r *http.Request) {
 	var req BarkTriggerConfig
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	if strings.TrimSpace(req.DeviceKey) == "" {
@@ -128,7 +128,7 @@ func (s *Server) handlePutBarkTrigger(w http.ResponseWriter, r *http.Request) {
 	}
 	fwd, err := validateHTTPURL(req.ForwardURL)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "透传 Bark 地址无效：" + err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeErrorText("透传 Bark 地址无效：" + err.Error())})
 		return
 	}
 	req.ForwardURL = fwd
@@ -143,7 +143,7 @@ func (s *Server) handlePutBarkTrigger(w http.ResponseWriter, r *http.Request) {
 		req.BarkPrefix = ""
 	}
 	if err := s.store.SetJSON(r.Context(), "bark_trigger_config", req); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	s.store.AppendLog(r.Context(), "bark", "info", fmt.Sprintf("已更新 Bark 联动触发配置（窗口 %d 秒，剥离前缀=%s，过滤前缀=%s，自动解压=%v）", req.WindowSec, req.StripPrefix, req.BarkPrefix, req.AutoExtract))

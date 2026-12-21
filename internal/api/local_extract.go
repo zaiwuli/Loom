@@ -202,15 +202,15 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		cacheRoot := s.effectiveWorkCacheDir(bgCtx)
 		baseOut := s.effectiveLocalExtractBaseDir(bgCtx)
 		if err := s.checkFreeSpaceWithReserve(bgCtx, cacheRoot, 0, "暂存盘"); err != nil {
-			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", humanizeError(err))
 			s.store.AppendLog(bgCtx, "extract", "error", err.Error())
-			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: err.Error()})
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: humanizeError(err)})
 			return
 		}
 		if err := s.checkFreeSpaceWithReserve(bgCtx, baseOut, 0, "本地解压输出盘"); err != nil {
-			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", humanizeError(err))
 			s.store.AppendLog(bgCtx, "extract", "error", err.Error())
-			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: err.Error()})
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: humanizeError(err)})
 			return
 		}
 
@@ -220,14 +220,14 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		defer os.RemoveAll(tmpDir)
 
 		if err := s.gateway.Acquire(bgCtx, p115.P1ActiveTask); err != nil {
-			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", "限流中止："+err.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", humanizeErrorText("限流中止："+err.Error()))
 			return
 		}
 		dl, err := client.DownloadURL(bgCtx, pickcode)
 		if err != nil || dl.URL == "" {
 			errStr := "获取 115 直链失败"
 			if err != nil {
-				errStr += "：" + err.Error()
+				errStr = humanizeErrorText(errStr + "：" + err.Error())
 			}
 			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", errStr)
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: errStr})
@@ -236,7 +236,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 
 		dlReq, err := http.NewRequestWithContext(bgCtx, http.MethodGet, dl.URL, nil)
 		if err != nil {
-			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", humanizeError(err))
 			return
 		}
 		for k, v := range dl.Headers {
@@ -253,7 +253,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		if resp.ContentLength > 0 {
 			if spErr := s.checkFreeSpaceWithReserve(bgCtx, cacheRoot, uint64(resp.ContentLength), "暂存盘"); spErr != nil {
 				resp.Body.Close()
-				_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", spErr.Error())
+				_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", humanizeError(spErr))
 				s.store.AppendLog(bgCtx, "extract", "error", spErr.Error())
 				return
 			}
@@ -262,7 +262,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		outFile, err := os.Create(localArchive)
 		if err != nil {
 			resp.Body.Close()
-			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", humanizeError(err))
 			return
 		}
 		bufPtr := downloadBufPool.Get().(*[]byte)
@@ -271,7 +271,7 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 		outFile.Close()
 		resp.Body.Close()
 		if copyErr != nil {
-			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", "写入临时缓存失败："+copyErr.Error())
+			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", humanizeErrorText("写入临时缓存失败："+copyErr.Error()))
 			return
 		}
 		if written > extract.DefaultMaxBytes {
@@ -318,13 +318,13 @@ func (s *Server) enqueueLocalExtractFrom115(ctx context.Context, p localExtract1
 				s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "本地 7z 解压超时或已取消：" + fileName})
 				return
 			}
-			msg := "本地 7z 解压失败：" + exErr.Error()
+			msg := humanizeErrorText("本地 7z 解压失败：" + exErr.Error())
 			_, _ = s.store.TransitionTaskStatus(context.Background(), taskID, []string{"running"}, "failed", "local_extract", msg)
 			s.store.AppendLog(bgCtx, "extract", "error", msg)
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
 			s.notifyEventFields(bgCtx, "failed", notifyMessage{Icon: "❌", Title: "本地解压失败", Fields: []notifyField{
 				{Label: "文件", Value: fileName, Code: true},
-				{Label: "失败原因", Value: exErr.Error(), Code: true},
+				{Label: "失败原因", Value: humanizeError(exErr)},
 			}})
 			return
 		}
@@ -377,7 +377,7 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		Password  string `json:"password"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	t, code, err := s.enqueueLocalExtractFrom115(r.Context(), localExtract115Params{
@@ -389,7 +389,7 @@ func (s *Server) handleLocalExtract(w http.ResponseWriter, r *http.Request) {
 		Trigger:          "manual",
 	})
 	if err != nil {
-		writeJSON(w, code, map[string]any{"error": err.Error()})
+		writeJSON(w, code, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "task_id": t.ID})

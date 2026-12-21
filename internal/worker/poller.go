@@ -244,7 +244,7 @@ func (p *Poller) PollOnce(ctx context.Context) int {
 			}
 			p.mu.Unlock()
 			if err != nil {
-				p.warnThrottled(ctx, "拉取 115 离线进度失败（请检查 Cookie 或网络）："+err.Error())
+				p.warnThrottled(ctx, "拉取 115 离线进度失败（请检查 Cookie 或网络）："+p115.HumanizeError(err))
 				if p115.IsFatalRiskError(err) {
 					return updated
 				}
@@ -350,7 +350,7 @@ func (p *Poller) PollOnce(ctx context.Context) int {
 		p.extractNextPollAt[t.ID] = now.Add(NextOfflinePollDelay(age))
 		p.mu.Unlock()
 		if err != nil {
-			p.warnThrottled(ctx, "查询 115 云端解压进度失败："+err.Error())
+			p.warnThrottled(ctx, "查询 115 云端解压进度失败："+p115.HumanizeError(err))
 			if p115.IsFatalRiskError(err) {
 				break
 			}

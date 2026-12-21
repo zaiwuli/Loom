@@ -269,7 +269,7 @@ func (s *Server) enqueueCloudExtract(ctx context.Context, p cloudExtractParams) 
 	}
 	if err != nil {
 		s.cloudExtractMu.Unlock()
-		return cloudExtractEnqueueResult{}, &cloudExtractError{HTTPStatus: http.StatusInternalServerError, Message: "查询云解压队列失败：" + err.Error(), Cause: err}
+		return cloudExtractEnqueueResult{}, &cloudExtractError{HTTPStatus: http.StatusInternalServerError, Message: humanizeErrorText("查询云解压队列失败：" + err.Error()), Cause: err}
 	}
 	if existing != nil {
 		s.cloudExtractMu.Unlock()
@@ -293,7 +293,7 @@ func (s *Server) enqueueCloudExtract(ctx context.Context, p cloudExtractParams) 
 	})
 	if err != nil {
 		s.cloudExtractMu.Unlock()
-		return cloudExtractEnqueueResult{}, &cloudExtractError{HTTPStatus: http.StatusInternalServerError, Message: "创建云解压排队任务失败：" + err.Error(), Cause: err}
+		return cloudExtractEnqueueResult{}, &cloudExtractError{HTTPStatus: http.StatusInternalServerError, Message: humanizeErrorText("创建云解压排队任务失败：" + err.Error()), Cause: err}
 	}
 	s.cloudExtractParams.Store(created.ID, p)
 	s.cloudExtractMu.Unlock()
@@ -467,7 +467,7 @@ func (s *Server) processCloudExtractQueueOnce(ctx context.Context) {
 				s.cloudExtractRetries.Store(task.ID, retries)
 				retryDetail := fmt.Sprintf("115 云端正有其他解压任务进行中，排队等待自动重试（第 %d/%d 次）", retries, maxCloudExtractRetries)
 				if !strings.Contains(subErr.Error(), "51012") && !strings.Contains(subErr.Error(), "已有文件正在解压中") {
-					retryDetail = fmt.Sprintf("115 接口暂时受限，排队等待自动重试（第 %d/%d 次）：%s", retries, maxCloudExtractRetries, subErr.Error())
+					retryDetail = fmt.Sprintf("115 接口暂时受限，排队等待自动重试（第 %d/%d 次）：%s", retries, maxCloudExtractRetries, humanizeError(subErr))
 				}
 				_, _ = s.store.TransitionTaskStatus(ctx, task.ID, []string{"running"}, "queued", "cloud_extract_queue", retryDetail)
 				s.setCloudExtractBackoff(20 * time.Second)
@@ -484,7 +484,7 @@ func (s *Server) processCloudExtractQueueOnce(ctx context.Context) {
 		s.cloudExtractRetries.Delete(task.ID)
 
 		s.cloudExtractParams.Delete(task.ID)
-		failDetail := subErr.Error()
+		failDetail := humanizeError(subErr)
 		shouldFallback := true
 		var ce *cloudExtractError
 		if errors.As(subErr, &ce) && ce.ExtractStatus == "password" {
@@ -555,11 +555,11 @@ func (s *Server) submitCloudExtractTo115(ctx context.Context, p cloudExtractPara
 	var err error
 	for _, pwd := range attempts {
 		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-			return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error(), Retryable: true, Cause: err}
+			return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: humanizeError(err), Retryable: true, Cause: err}
 		}
 		st, err = client.PrepareExtract(ctx, p.Pickcode, pwd)
 		if err != nil {
-			return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "提交云解压预处理失败：" + err.Error(), Retryable: isRetryableCloudExtractError(err), Cause: err}
+			return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: humanizeErrorText("提交云解压预处理失败：" + err.Error()), Retryable: isRetryableCloudExtractError(err), Cause: err}
 		}
 		if st == "password" {
 			continue
@@ -574,11 +574,11 @@ func (s *Server) submitCloudExtractTo115(ctx context.Context, p cloudExtractPara
 			case <-time.After(wait):
 			}
 			if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-				return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error(), Retryable: true, Cause: err}
+				return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: humanizeError(err), Retryable: true, Cause: err}
 			}
 			st, err = client.InspectExtract(ctx, p.Pickcode)
 			if err != nil {
-				return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "查询云解压预处理状态失败：" + err.Error(), Retryable: isRetryableCloudExtractError(err), Cause: err}
+				return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: humanizeErrorText("查询云解压预处理状态失败：" + err.Error()), Retryable: isRetryableCloudExtractError(err), Cause: err}
 			}
 		}
 		if st == "success" || st == "failed" {
@@ -610,7 +610,7 @@ func (s *Server) submitCloudExtractTo115(ctx context.Context, p cloudExtractPara
 	if unpackCfg.OutputDateDir == nil || *unpackCfg.OutputDateDir {
 		today := time.Now().Format("2006-01-02")
 		if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-			return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error(), Retryable: true, Cause: err}
+			return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: humanizeError(err), Retryable: true, Cause: err}
 		}
 		if dateCID, derr := client.EnsureFolder(ctx, targetCID, today); derr == nil && dateCID != "" {
 			targetCID = dateCID
@@ -624,13 +624,13 @@ func (s *Server) submitCloudExtractTo115(ctx context.Context, p cloudExtractPara
 		archiveFolderName = safeArchiveFolderName(p.Pickcode)
 	}
 	if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error(), Retryable: true, Cause: err}
+		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: humanizeError(err), Retryable: true, Cause: err}
 	}
 	archiveFolderCID, ferr := client.EnsureFolder(ctx, targetCID, archiveFolderName)
 	if ferr != nil || archiveFolderCID == "" {
 		msg := "创建同名解压目录失败"
 		if ferr != nil {
-			msg += "：" + ferr.Error()
+			msg = humanizeErrorText(msg + "：" + ferr.Error())
 		}
 		return cloudExtractSubmitResult{}, &cloudExtractError{
 			HTTPStatus: http.StatusBadGateway,
@@ -642,11 +642,11 @@ func (s *Server) submitCloudExtractTo115(ctx context.Context, p cloudExtractPara
 	targetCID = archiveFolderCID
 
 	if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
-		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: err.Error(), Retryable: true, Cause: err}
+		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusTooManyRequests, Message: humanizeError(err), Retryable: true, Cause: err}
 	}
 	extractID, err := client.StartExtract(ctx, p.Pickcode, targetCID)
 	if err != nil {
-		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: "启动云端解压失败：" + err.Error(), Retryable: isRetryableCloudExtractError(err), Cause: err}
+		return cloudExtractSubmitResult{}, &cloudExtractError{HTTPStatus: http.StatusBadGateway, Message: humanizeErrorText("启动云端解压失败：" + err.Error()), Retryable: isRetryableCloudExtractError(err), Cause: err}
 	}
 
 	detailMsg := p.TaskDetailDefault
@@ -676,7 +676,7 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 		FileName  string `json:"file_name"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	req.Pickcode = strings.TrimSpace(req.Pickcode)
@@ -698,14 +698,14 @@ func (s *Server) handleCloudExtract(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if ce, ok := err.(*cloudExtractError); ok {
-			payload := map[string]any{"error": ce.Message}
+			payload := map[string]any{"error": humanizeError(ce)}
 			if ce.ExtractStatus != "" {
 				payload["status"] = ce.ExtractStatus
 			}
 			writeJSON(w, ce.HTTPStatus, payload)
 			return
 		}
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

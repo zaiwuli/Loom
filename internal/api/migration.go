@@ -150,7 +150,7 @@ func (s *Server) handleGetLegacyExport(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("download") == "1" {
 		raw, err := os.ReadFile(filepath.Join(migDir, latest))
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")

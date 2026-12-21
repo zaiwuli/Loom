@@ -96,6 +96,12 @@ func TestSubmitOfflineCreatesDateFolderAndFeedsHandoffAndSorter(t *testing.T) {
 	srv.offlineDateNow = func() time.Time {
 		return time.Date(2026, 12, 16, 10, 30, 0, 0, time.Local)
 	}
+	var gotNotifyCat string
+	var gotNotifyMsg notifyMessage
+	srv.notifyOverride = func(category string, msg notifyMessage) {
+		gotNotifyCat = category
+		gotNotifyMsg = msg
+	}
 
 	magnet := "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=DemoPack"
 	body, _ := json.Marshal(map[string]any{"text": magnet})
@@ -105,6 +111,21 @@ func TestSubmitOfflineCreatesDateFolderAndFeedsHandoffAndSorter(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if gotNotifyCat != "added" || gotNotifyMsg.Title != "已添加离线任务" {
+		t.Fatalf("expected added notification, got cat=%q msg=%+v", gotNotifyCat, gotNotifyMsg)
+	}
+	foundDateField := false
+	for _, f := range gotNotifyMsg.Fields {
+		if f.Label == "日期目录" && f.Value == "2026-12-16" && f.Code {
+			foundDateField = true
+		}
+	}
+	if !foundDateField {
+		t.Fatalf("expected 日期目录 code field in offline added notification, got %+v", gotNotifyMsg.Fields)
+	}
+	if htmlOut := formatTelegramHTML(gotNotifyMsg); !strings.Contains(htmlOut, "📁 日期目录：<code>2026-12-16</code>") {
+		t.Fatalf("unexpected formatted offline added notification:\n%s", htmlOut)
 	}
 
 	var resp map[string]any
@@ -237,6 +258,10 @@ func TestSubmitOfflineDateDirDisabledSubmitsDirectlyToBaseCID(t *testing.T) {
 
 	fake := &fakeOfflineSubmitOps{}
 	srv.offlineSubmitOverride = fake
+	var gotNotifyMsg notifyMessage
+	srv.notifyOverride = func(_ string, msg notifyMessage) {
+		gotNotifyMsg = msg
+	}
 
 	body := `{"text":"magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc&dn=NoDate"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/magnet", strings.NewReader(body))
@@ -245,6 +270,11 @@ func TestSubmitOfflineDateDirDisabledSubmitsDirectlyToBaseCID(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, f := range gotNotifyMsg.Fields {
+		if f.Label == "日期目录" {
+			t.Fatalf("must not include 日期目录 when offline_date_dir=false, got %+v", gotNotifyMsg.Fields)
+		}
 	}
 	if len(fake.ensureCalls) != 0 {
 		t.Fatalf("expected no EnsureFolder call when offline_date_dir=false, got %v", fake.ensureCalls)

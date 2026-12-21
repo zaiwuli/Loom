@@ -532,7 +532,7 @@ func (s *Server) handleLocalFolders(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusNotFound
 		}
 		writeJSON(w, status, map[string]any{
-			"error": err.Error(),
+			"error": humanizeError(err),
 			"roots": roots,
 		})
 		return
@@ -541,7 +541,7 @@ func (s *Server) handleLocalFolders(w http.ResponseWriter, r *http.Request) {
 	entries, err := os.ReadDir(realTarget)
 	if err != nil {
 		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "读取目录失败：" + err.Error(),
+			"error": humanizeErrorText("读取目录失败：" + err.Error()),
 			"roots": roots,
 		})
 		return
@@ -669,21 +669,21 @@ func (s *Server) handleGetPathsCenter(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 	var req PathsCenterPayload
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 
 	// Pre-validate all local paths & local_dir sources against hard sandbox roots BEFORE any writes.
 	if _, err := s.validateWithinHardRoot("NAS 媒体总目录", req.Local.MediaRoot, s.hardMediaRoot(), false); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	if _, err := s.validateWorkDir(req.Local.WorkDir); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	if _, err := s.validateWithinHardRoot("本地解压输出目录", req.Local.ExtractOutput, s.hardMediaRoot(), true); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeError(err)})
 		return
 	}
 
@@ -701,7 +701,7 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 		} else {
 			cleanedTarget, vErr := s.validateLocalSourcePath(target)
 			if vErr != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": vErr.Error()})
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeError(vErr)})
 				return
 			}
 			target = cleanedTarget
@@ -715,7 +715,7 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 
 	// 1. Save local mount paths.
 	if _, err := s.saveLocalPathsConfig(r.Context(), req.Local); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 
@@ -737,7 +737,7 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 		curP115.OfflineDateDir = boolPtr(*req.P115.OfflineDateDir)
 	}
 	if err := s.store.SetJSON(r.Context(), "p115_config", curP115); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	s.reloadP115(r.Context())
@@ -749,13 +749,13 @@ func (s *Server) handlePutPathsCenter(w http.ResponseWriter, r *http.Request) {
 	unpackCfg.OriginalArchiveCID = strings.TrimSpace(req.Unpack.OriginalArchiveCID)
 	unpackCfg.ClearOriginalArchive = unpackCfg.OriginalArchiveCID == ""
 	if err := s.saveUnpackConfig(r.Context(), unpackCfg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 
 	// 4. Update monitored sources (both cloud_115 & local_dir).
 	if err := s.store.SetJSON(r.Context(), "sources_config", SourcesConfig{Items: cleanSources}); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 
@@ -786,7 +786,7 @@ func (s *Server) handleInitLocalDirs(w http.ResponseWriter, r *http.Request) {
 
 	for _, dir := range []string{inboxDir, extractOutDir, origArchiveDir, workDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("创建目录 %s 失败：%v", dir, err)})
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeErrorText(fmt.Sprintf("创建目录 %s 失败：%v", dir, err))})
 			return
 		}
 	}
@@ -799,7 +799,7 @@ func (s *Server) handleInitLocalDirs(w http.ResponseWriter, r *http.Request) {
 		cfg.WorkDir = workDir
 	}
 	if _, err := s.saveLocalPathsConfig(ctx, cfg); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeError(err)})
 		return
 	}
 

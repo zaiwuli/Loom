@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	offlineBatchSize         = 10
-	offlineDateFoldersKVKey  = "offline_date_folders"
-	maxOfflineDateFolderMap  = 256
+	offlineBatchSize        = 10
+	offlineDateFoldersKVKey = "offline_date_folders"
+	maxOfflineDateFolderMap = 256
 )
 
 var reDateFolderName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
@@ -236,7 +236,7 @@ func (s *Server) resolveOfflineDeliveryCID(ctx context.Context, ops offlineSubmi
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListTasks(r.Context(), 100)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	sortedMap := s.loadSorterSortedMap(r.Context())
@@ -267,7 +267,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 	idempKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if len(idempKey) > 256 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Idempotency-Key exceeds 256 bytes"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "提交标识过长（上限 256 字节）"})
 		return
 	}
 
@@ -322,7 +322,7 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 			TargetCID string   `json:"target_cid"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024)).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 			return
 		}
 		if strings.TrimSpace(req.TargetCID) != "" {
@@ -350,27 +350,27 @@ func (s *Server) handleSubmitMagnets(w http.ResponseWriter, r *http.Request) {
 		return s.submitOfflineLinks(r.Context(), rawText, reqTargetCID)
 	})
 	if errors.Is(err, errIdempotencyKeyReuse) {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "Idempotency-Key was already used for a different request"})
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "同一提交标识已用于不同内容，请重新提交"})
 		return
 	}
 	if errors.Is(err, errIdempotencyBusy) {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "too many idempotent requests in progress"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "提交处理中请求过多，请稍后重试"})
 		return
 	}
 	if errors.Is(err, errIdempotencyCacheRead) {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not read idempotency state"})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "读取提交状态失败，请稍后重试"})
 		return
 	}
 	if errors.Is(err, errIdempotencyStore) {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not reserve idempotency key"})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存提交状态失败，请稍后重试"})
 		return
 	}
 	if errors.Is(err, errIdempotencyInProgress) || errors.Is(err, errIdempotencyUncertain) {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "request outcome is still being resolved; retry with the same Idempotency-Key"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "请求处理中，请稍后用相同提交标识重试"})
 		return
 	}
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, respPayload)
@@ -467,10 +467,10 @@ func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID s
 		resolvedCID, resolvedDate, derr := s.resolveOfflineDeliveryCID(ctx, ops, baseCID)
 		if derr != nil {
 			status := "failed"
-			detail := "创建离线日期目录失败：" + derr.Error()
+			detail := humanizeErrorText("创建离线日期目录失败：" + derr.Error())
 			if errors.Is(derr, p115.ErrCooldownActive) {
 				status = "paused"
-				detail = "网关冷却中，请稍后点击续跑：" + derr.Error()
+				detail = humanizeErrorText("网关冷却中，请稍后点击续跑：" + derr.Error())
 			} else if p115.IsFatalRiskError(derr) {
 				status = "paused"
 				detail = "115 触发防风控保护，已暂停离线提交"
@@ -503,13 +503,13 @@ func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID s
 				}
 				if err := s.gateway.Acquire(ctx, p115.P1ActiveTask); err != nil {
 					for _, t := range toSubmit[start:] {
-						_ = s.store.UpdateTaskStatus(ctx, t.ID, "paused", "offline_submit", "网关冷却中，请稍后点击续跑："+err.Error())
+						_ = s.store.UpdateTaskStatus(ctx, t.ID, "paused", "offline_submit", humanizeErrorText("网关冷却中，请稍后点击续跑："+err.Error()))
 					}
 					break
 				}
 				if err := ops.SubmitOffline(ctx, rawLinks, deliveryCID); err != nil {
 					for _, t := range batch {
-						_ = s.store.UpdateTaskStatus(ctx, t.ID, "failed", "offline_submit", "115 离线提交失败："+err.Error())
+						_ = s.store.UpdateTaskStatus(ctx, t.ID, "failed", "offline_submit", humanizeErrorText("115 离线提交失败："+err.Error()))
 					}
 					if p115.IsFatalRiskError(err) {
 						for _, t := range toSubmit[end:] {
@@ -534,13 +534,17 @@ func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID s
 	s.store.AppendLog(ctx, "tasks", "info", msg)
 	s.bus.Publish(events.Event{Type: "task_updated", Topic: "tasks", Message: msg})
 	if len(created) > 0 {
+		fields := []notifyField{
+			{Label: "新增数量", Value: fmt.Sprintf("%d 条（提交 115：%d，重复跳过：%d）", len(created), submitted, skipped)},
+			{Label: "首个任务", Value: created[0].Title, Code: true},
+		}
+		if dateLabel != "" {
+			fields = append(fields, notifyField{Label: "日期目录", Value: dateLabel, Code: true})
+		}
 		s.notifyEventFields(ctx, "added", notifyMessage{
-			Icon:  "📥",
-			Title: "已添加离线任务",
-			Fields: []notifyField{
-				{Label: "新增数量", Value: fmt.Sprintf("%d 条（提交 115：%d，重复跳过：%d）", len(created), submitted, skipped)},
-				{Label: "首个任务", Value: created[0].Title, Code: true},
-			},
+			Icon:   "📥",
+			Title:  "已添加离线任务",
+			Fields: fields,
 		})
 	}
 
@@ -558,21 +562,21 @@ func (s *Server) submitOfflineLinks(ctx context.Context, rawText, reqTargetCID s
 func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid task id"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "任务编号无效"})
 		return
 	}
 	t, err := s.store.GetTask(r.Context(), id)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	if t == nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "task not found"})
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
 		return
 	}
 	ok, err := s.store.TransitionTaskStatus(r.Context(), id, []string{"queued", "running", "paused", "failed"}, "canceled", "canceled", "用户手动取消")
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	if !ok {
@@ -596,16 +600,16 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid task id"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "任务编号无效"})
 		return
 	}
 	t, err := s.store.GetTask(r.Context(), id)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	if t == nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "task not found"})
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
 		return
 	}
 	if t.Kind == "extract" {
@@ -621,7 +625,7 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 			}
 			ok, err := s.store.RequeueCloudExtractTask(r.Context(), id, "用户手动重试，已重新加入 115 云端解压队列")
 			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 				return
 			}
 			if !ok {
@@ -661,7 +665,7 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 				Reason:    "用户手动重试本地 7zz 解压",
 			})
 			if lerr != nil {
-				writeJSON(w, code, map[string]any{"error": lerr.Error()})
+				writeJSON(w, code, map[string]any{"error": humanizeError(lerr)})
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task_id": newTask.ID})
@@ -684,7 +688,7 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 	// Atomically claim paused/failed -> queued to prevent duplicate concurrent submissions.
 	claimed, err := s.store.TransitionTaskStatus(r.Context(), id, []string{"paused", "failed"}, "queued", "offline_submit", "正在重新提交 115 离线...")
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	if !claimed {
@@ -695,12 +699,12 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 	deliveryCID, dateLabel, derr := s.resolveOfflineDeliveryCID(r.Context(), ops, t.TargetCID)
 	if derr != nil {
 		if errors.Is(derr, p115.ErrCooldownActive) || p115.IsFatalRiskError(derr) {
-			_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "paused", "offline_submit", "网关冷却或防风控保护中，请稍后重试："+derr.Error())
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": derr.Error()})
+			_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "paused", "offline_submit", humanizeErrorText("网关冷却或防风控保护中，请稍后重试："+derr.Error()))
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": humanizeError(derr)})
 			return
 		}
-		_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "failed", "offline_submit", "创建离线日期目录失败："+derr.Error())
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": derr.Error()})
+		_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "failed", "offline_submit", humanizeErrorText("创建离线日期目录失败："+derr.Error()))
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": humanizeError(derr)})
 		return
 	}
 	if deliveryCID != strings.TrimSpace(t.TargetCID) {
@@ -708,13 +712,13 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-		_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "paused", "offline_submit", "网关冷却中，请稍后重试："+err.Error())
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
+		_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "paused", "offline_submit", humanizeErrorText("网关冷却中，请稍后重试："+err.Error()))
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	if err := ops.SubmitOffline(r.Context(), []string{t.SourceURI}, deliveryCID); err != nil {
-		_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "failed", "offline_submit", "续跑提交失败："+err.Error())
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		_, _ = s.store.TransitionTaskStatus(r.Context(), id, []string{"queued"}, "failed", "offline_submit", humanizeErrorText("续跑提交失败："+err.Error()))
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	runningDetail := "已重新提交至 115 云端离线"
@@ -744,7 +748,7 @@ func (s *Server) handleParseTorrent(w http.ResponseWriter, r *http.Request) {
 	}
 	magnet, name, infoHash, err := links.TorrentToMagnet(raw)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解析种子失败：" + err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeErrorText("解析种子失败：" + err.Error())})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -758,7 +762,7 @@ func (s *Server) handleParseTorrent(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRetryFailedTasks(w http.ResponseWriter, r *http.Request) {
 	retried, failed, statusCode, err := s.retryFailedTasks(r.Context())
 	if err != nil {
-		writeJSON(w, statusCode, map[string]any{"error": err.Error()})
+		writeJSON(w, statusCode, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "retried": retried, "failed": failed})
@@ -807,11 +811,11 @@ func (s *Server) retryFailedTasks(ctx context.Context) (retried int, failed int,
 			dcid, dlabel, derr := s.resolveOfflineDeliveryCID(ctx, ops, baseCID)
 			if derr != nil {
 				if errors.Is(derr, p115.ErrCooldownActive) || p115.IsFatalRiskError(derr) {
-					_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "paused", "offline_submit", "网关冷却或防风控保护中："+derr.Error())
+					_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "paused", "offline_submit", humanizeErrorText("网关冷却或防风控保护中："+derr.Error()))
 					failed++
 					break
 				}
-				_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "failed", "offline_submit", "创建离线日期目录失败："+derr.Error())
+				_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "failed", "offline_submit", humanizeErrorText("创建离线日期目录失败："+derr.Error()))
 				failed++
 				continue
 			}
@@ -822,12 +826,12 @@ func (s *Server) retryFailedTasks(ctx context.Context) (retried int, failed int,
 			_ = s.store.UpdateTaskTargetCID(ctx, t.ID, resolved.cid)
 		}
 		if gerr := s.gateway.Acquire(ctx, p115.P1ActiveTask); gerr != nil {
-			_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "paused", "offline_submit", "网关冷却中："+gerr.Error())
+			_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "paused", "offline_submit", humanizeErrorText("网关冷却中："+gerr.Error()))
 			failed++
 			break
 		}
 		if serr := ops.SubmitOffline(ctx, []string{t.SourceURI}, resolved.cid); serr != nil {
-			_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "failed", "offline_submit", "重试提交失败："+serr.Error())
+			_, _ = s.store.TransitionTaskStatus(ctx, t.ID, []string{"queued"}, "failed", "offline_submit", humanizeErrorText("重试提交失败："+serr.Error()))
 			failed++
 			if p115.IsFatalRiskError(serr) {
 				break
@@ -880,7 +884,7 @@ func (s *Server) handleClearTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	deleted, err := s.store.ClearTasks(r.Context(), scope)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	msg := fmt.Sprintf("已清理 %d 条任务记录（范围：%s）", deleted, scope)

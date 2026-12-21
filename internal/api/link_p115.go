@@ -89,7 +89,7 @@ func writeLinkP115Status(w http.ResponseWriter, status int, code string, uncerta
 		"error": map[string]any{
 			"code":      code,
 			"uncertain": uncertain,
-			"message":   code,
+			"message":   humanizeErrorText(code),
 		},
 	})
 }
@@ -132,7 +132,7 @@ func writeLinkP115Error(w http.ResponseWriter, err error, uncertainOnWrite bool)
 			"step":        step,
 			"remote_code": remote,
 			"uncertain":   unc,
-			"message":     err.Error(),
+			"message":     humanizeError(err),
 		},
 	})
 }
@@ -187,10 +187,10 @@ func (s *Server) handleLinkP115Files(w http.ResponseWriter, r *http.Request) {
 		bcs = []p115.PathSegment{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"files":        files,
-		"next_offset":  page.NextOffset,
-		"breadcrumbs":  bcs,
+		"ok":          true,
+		"files":       files,
+		"next_offset": page.NextOffset,
+		"breadcrumbs": bcs,
 	})
 }
 

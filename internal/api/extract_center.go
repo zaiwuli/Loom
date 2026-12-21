@@ -25,15 +25,15 @@ import (
 )
 
 const (
-	maxExtractScanItems       = 400
-	maxCloudExtractScanDirs   = 40
-	maxZipPeekEntries         = 500
-	localMonitorPollInterval  = 5 * time.Minute
-	localMonitorMinAge        = 45 * time.Second
-	localMonitorMaxTracked    = 5000
-	localMonitorMaxPersisted  = 2000
-	localMonitorMaxPerTick    = 2
-	localMonitorStoreKey      = "local_monitor_processed"
+	maxExtractScanItems      = 400
+	maxCloudExtractScanDirs  = 40
+	maxZipPeekEntries        = 500
+	localMonitorPollInterval = 5 * time.Minute
+	localMonitorMinAge       = 45 * time.Second
+	localMonitorMaxTracked   = 5000
+	localMonitorMaxPersisted = 2000
+	localMonitorMaxPerTick   = 2
+	localMonitorStoreKey     = "local_monitor_processed"
 )
 
 type ExtractScanItem struct {
@@ -92,7 +92,7 @@ func (s *Server) handleExtractScan(w http.ResponseWriter, r *http.Request) {
 		MaxDepth int    `json:"max_depth"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	mode := strings.TrimSpace(req.Mode)
@@ -156,12 +156,12 @@ func (s *Server) handleExtractScanCloud(w http.ResponseWriter, r *http.Request, 
 		offset := 0
 		for pageNum := 0; pageNum < 10; pageNum++ {
 			if err := s.gateway.Acquire(r.Context(), p115.P1ActiveTask); err != nil {
-				writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
+				writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": humanizeError(err)})
 				return
 			}
 			page, err := client.Files(r.Context(), cur.cid, offset)
 			if err != nil {
-				writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+				writeJSON(w, http.StatusBadGateway, map[string]any{"error": humanizeError(err)})
 				return
 			}
 			dirFiles = append(dirFiles, page.Files...)
@@ -267,7 +267,7 @@ func (s *Server) handleExtractScanLocal(w http.ResponseWriter, r *http.Request, 
 		if errors.Is(err, errPathNotMounted) {
 			status = http.StatusNotFound
 		}
-		writeJSON(w, status, map[string]any{"error": err.Error()})
+		writeJSON(w, status, map[string]any{"error": humanizeError(err)})
 		return
 	}
 
@@ -373,7 +373,7 @@ func (s *Server) handleExtractPeek(w http.ResponseWriter, r *http.Request) {
 		FileName  string `json:"file_name"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	mode := strings.TrimSpace(req.Mode)
@@ -399,13 +399,13 @@ func (s *Server) handleExtractPeek(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, errPathNotMounted) {
 				status = http.StatusNotFound
 			}
-			writeJSON(w, status, map[string]any{"error": err.Error()})
+			writeJSON(w, status, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		fileName = filepath.Base(realFile)
 		zr, err := zip.OpenReader(realFile)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "读取本地 ZIP 目录失败：" + err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": humanizeErrorText("读取本地 ZIP 目录失败：" + err.Error())})
 			return
 		}
 		defer zr.Close()
@@ -454,7 +454,7 @@ func (s *Server) handleExtractPeek(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.gateway.Acquire(r.Context(), p115.P0Interactive); err != nil {
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": humanizeError(err)})
 			return
 		}
 		dl, err := client.DownloadURL(r.Context(), pickcode)
@@ -463,7 +463,7 @@ func (s *Server) handleExtractPeek(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				msg += "：" + err.Error()
 			}
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": msg})
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": humanizeErrorText(msg)})
 			return
 		}
 		hdr := make(http.Header, len(dl.Headers))
@@ -474,7 +474,7 @@ func (s *Server) handleExtractPeek(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		rawEntries, peekErr := extract.PeekRemoteZip(peekCtx, s.httpClient, dl.URL, hdr)
 		if peekErr != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "HTTP Range 远程读取 ZIP 目录失败：" + peekErr.Error()})
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": humanizeErrorText("HTTP Range 远程读取 ZIP 目录失败：" + peekErr.Error())})
 			return
 		}
 		totalEntries = len(rawEntries)
@@ -571,12 +571,12 @@ func (s *Server) handleExtractLocalPath(w http.ResponseWriter, r *http.Request) 
 		OutputDir string `json:"output_dir"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	taskID, statusCode, err := s.submitLocalPathExtract(r.Context(), req.LocalPath, req.Password, req.OutputDir, "manual", "", nil)
 	if err != nil {
-		writeJSON(w, statusCode, map[string]any{"error": err.Error()})
+		writeJSON(w, statusCode, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "task_id": taskID})
@@ -690,7 +690,7 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		// Re-verify path & symlink boundary after acquiring lock (closes TOCTOU window).
 		srcFile, verifyErr := s.resolveSafeLocalFile(bgCtx, origRawPath)
 		if verifyErr != nil {
-			msg := "路径安全复验失败：" + verifyErr.Error()
+			msg := humanizeErrorText("路径安全复验失败：" + verifyErr.Error())
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
 			s.store.AppendLog(bgCtx, "extract", "error", msg)
 			return
@@ -709,7 +709,7 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 		if rawOutOverride != "" {
 			outReal, _, _, outErr := resolveSafeLocalDir(rawOutOverride, s.allowedLocalRoots(bgCtx))
 			if outErr != nil {
-				msg := "输出目录安全复验失败：" + outErr.Error()
+				msg := humanizeErrorText("输出目录安全复验失败：" + outErr.Error())
 				_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
 				s.store.AppendLog(bgCtx, "extract", "error", msg)
 				return
@@ -720,9 +720,9 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 			baseOut = s.effectiveLocalExtractBaseDir(bgCtx)
 		}
 		if err := s.checkFreeSpaceWithReserve(bgCtx, baseOut, archiveBytes, "本地解压输出盘"); err != nil {
-			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", err.Error())
+			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", humanizeError(err))
 			s.store.AppendLog(bgCtx, "extract", "error", err.Error())
-			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: err.Error()})
+			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: humanizeError(err)})
 			return
 		}
 
@@ -757,13 +757,13 @@ func (s *Server) submitLocalPathExtract(ctx context.Context, rawPath, explicitPw
 				s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: "NAS 本地 7zz 解压超时或已取消：" + filepath.Base(srcFile)})
 				return
 			}
-			msg := "NAS 本地 7zz 解压失败：" + exErr.Error()
+			msg := humanizeErrorText("NAS 本地 7zz 解压失败：" + exErr.Error())
 			_, _ = s.store.TransitionTaskStatus(bgCtx, taskID, []string{"running"}, "failed", "local_extract", msg)
 			s.store.AppendLog(bgCtx, "extract", "error", msg)
 			s.bus.Publish(events.Event{Type: "task_updated", Topic: "extract", Message: msg})
 			s.notifyEventFields(bgCtx, "failed", notifyMessage{Icon: "❌", Title: "本地解压失败", Fields: []notifyField{
 				{Label: "文件", Value: filepath.Base(srcFile), Code: true},
-				{Label: "失败原因", Value: exErr.Error(), Code: true},
+				{Label: "失败原因", Value: humanizeError(exErr)},
 			}})
 			return
 		}

@@ -148,3 +148,55 @@ func TestWebhookURLValidation(t *testing.T) {
 		t.Fatalf("expected Telegram api_base with query to be rejected with 400, got %d: %s", tgRec.Code, tgRec.Body.String())
 	}
 }
+
+func TestHandleTestTelegramSendsFormattedHTMLCard(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "loom.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	srv := &Server{store: st}
+
+	var gotPayload map[string]any
+	var gotPath string
+	mockTG := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&gotPayload)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer mockTG.Close()
+
+	sealed, err := st.SealString("123456:TEST_TOKEN")
+	if err != nil {
+		t.Fatalf("seal token: %v", err)
+	}
+	if err := st.SetJSON(context.Background(), "telegram_config", TelegramConfig{
+		Enabled:        true,
+		BotTokenSealed: sealed,
+		HasToken:       true,
+		ChatID:         "998877",
+		APIBase:        mockTG.URL,
+	}); err != nil {
+		t.Fatalf("seed telegram_config: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.handleTestTelegram(rec, httptest.NewRequest(http.MethodPost, "/api/v1/settings/telegram/test", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("handleTestTelegram status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotPath != "/bot123456:TEST_TOKEN/sendMessage" {
+		t.Fatalf("unexpected Telegram endpoint path: %q", gotPath)
+	}
+	if gotPayload["chat_id"] != "998877" {
+		t.Fatalf("unexpected chat_id: %+v", gotPayload)
+	}
+	if gotPayload["parse_mode"] != "HTML" {
+		t.Fatalf("expected parse_mode=HTML, got %+v", gotPayload)
+	}
+	wantText := "🔔 <b>Loom 测试通知</b>\n\n✅ 连接状态：Telegram 机器人连接正常\n📝 说明：后续将按配置推送离线与解压任务状态"
+	if gotPayload["text"] != wantText {
+		t.Fatalf("unexpected test notification text:\ngot:  %q\nwant: %q", gotPayload["text"], wantText)
+	}
+}

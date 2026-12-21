@@ -427,7 +427,7 @@ func (s *Server) handleListHandoffManifests(w http.ResponseWriter, r *http.Reque
 	limit, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
 	items, next, err := s.readHandoffManifests(r.Context(), after, limit)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -440,21 +440,21 @@ func (s *Server) handleListHandoffManifests(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleGetHandoffManifest(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" || strings.ContainsAny(id, `/\.`) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid manifest_id"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "清单编号无效"})
 		return
 	}
 	raw, err := os.ReadFile(filepath.Join(s.handoffDir(r.Context()), id+".json"))
 	if err != nil {
 		if os.IsNotExist(err) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "manifest not found"})
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "交接清单不存在"})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	var m HandoffManifest
 	if err := json.Unmarshal(raw, &m); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "corrupt manifest"})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "交接清单损坏，请重新生成"})
 		return
 	}
 	writeJSON(w, http.StatusOK, m)
@@ -512,7 +512,7 @@ func (s *Server) handleGetHandoffConfig(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handlePutHandoffConfig(w http.ResponseWriter, r *http.Request) {
 	var req HandoffConfig
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	if req.RetentionDays < 7 {
@@ -522,7 +522,7 @@ func (s *Server) handlePutHandoffConfig(w http.ResponseWriter, r *http.Request) 
 		req.RetentionDays = 90
 	}
 	if err := s.store.SetJSON(r.Context(), "handoff_config", req); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	s.store.AppendLog(r.Context(), "handoff", "info", fmt.Sprintf("已保存交接配置（启用=%v，保留 %d 天）", req.Enabled, req.RetentionDays))

@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import PluginIcon from './PluginIcon.vue'
-import { STATUS_LABELS, STAGE_LABELS, taskKindLabel, formatTimeShort, sorterTaskHref as buildSorterHref } from '../utils/format'
+import { statusLabel, stageLabel, friendlyDetail, taskKindLabel, formatTimeShort, sorterTaskHref as buildSorterHref } from '../utils/format'
 
 const props = defineProps({
   tasks: { type: Array, required: true },
@@ -85,7 +85,7 @@ function setTaskStatFilter(val) {
 }
 
 function taskStageLabel(t) {
-  return STAGE_LABELS[t?.stage] || t?.stage || '--'
+  return stageLabel(t?.stage)
 }
 
 function taskIconName(t) {
@@ -326,13 +326,13 @@ onUnmounted(() => {
             </div>
             <div class="min-w-0 flex-1">
               <div class="text-sm font-medium text-ink truncate" :title="t.title">{{ t.title }}</div>
-              <div class="text-xs text-ink-muted line-clamp-1 mt-0.5">{{ t.detail || '暂无详细日志' }}</div>
+              <div class="text-xs text-ink-muted line-clamp-1 mt-0.5">{{ t.detail ? friendlyDetail(t.detail) : '暂无详细日志' }}</div>
             </div>
           </div>
 
           <div class="hidden md:block text-xs min-w-0">
             <div class="font-medium text-ink-secondary truncate">{{ taskKindLabel(t) }}</div>
-            <div v-if="taskStageLabel(t) !== (STATUS_LABELS[t.status] || t.status)" class="text-ink-muted truncate mt-0.5">{{ taskStageLabel(t) }}</div>
+            <div v-if="taskStageLabel(t) !== statusLabel(t.status)" class="text-ink-muted truncate mt-0.5">{{ taskStageLabel(t) }}</div>
           </div>
 
           <div class="flex items-center justify-between md:contents" @click.stop>
@@ -357,7 +357,7 @@ onUnmounted(() => {
                     'bg-ink-muted/60': t.status === 'canceled'
                   }"
                 />
-                {{ STATUS_LABELS[t.status] || t.status }}
+                {{ statusLabel(t.status) }}
               </span>
               <span
                 v-if="t.sorter_sorted"

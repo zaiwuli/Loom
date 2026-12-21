@@ -10,12 +10,12 @@ import (
 )
 
 type UnpackConfig struct {
-	AutoExtractOffline *bool    `json:"auto_extract_offline"`
-	OutputDateDir      *bool    `json:"output_date_dir"`
-	SquashRoot         *bool    `json:"squash_root"`
-	OriginalAction     string   `json:"original_action"` // archive | keep | delete
-	ExtractOutputCID   string   `json:"extract_output_cid"`
-	ExtractOutputName  string   `json:"extract_output_name,omitempty"`
+	AutoExtractOffline   *bool    `json:"auto_extract_offline"`
+	OutputDateDir        *bool    `json:"output_date_dir"`
+	SquashRoot           *bool    `json:"squash_root"`
+	OriginalAction       string   `json:"original_action"` // archive | keep | delete
+	ExtractOutputCID     string   `json:"extract_output_cid"`
+	ExtractOutputName    string   `json:"extract_output_name,omitempty"`
 	OriginalArchiveCID   string   `json:"original_archive_cid,omitempty"`
 	ClearOriginalArchive bool     `json:"clear_original_archive,omitempty"`
 	Passwords            []string `json:"passwords"`
@@ -164,11 +164,11 @@ func (s *Server) handleGetUnpack(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePutUnpack(w http.ResponseWriter, r *http.Request) {
 	var req UnpackConfig
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求数据格式不正确"})
 		return
 	}
 	if err := s.saveUnpackConfig(r.Context(), req); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": humanizeError(err)})
 		return
 	}
 	saved := formatUnpackForAPI(s.loadUnpackConfig(r.Context()))
