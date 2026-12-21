@@ -121,7 +121,7 @@ const filteredLogs = computed(() => {
         <div class="w-10 h-10 mx-auto rounded-lg bg-subtle border border-subtle flex items-center justify-center text-ink-muted">
           <PluginIcon icon="logs" class="w-5 h-5" />
         </div>
-        <div class="text-sm font-semibold text-ink">暂无匹配日志</div>
+        <div class="text-sm font-semibold text-ink">{{ logs.length ? '当前筛选条件下暂无匹配日志' : '暂无日志记录' }}</div>
         <div class="text-xs text-ink-muted">
           实时事件流: {{ sseStatus === 'connected' ? '已连接' : '重连中' }}
         </div>

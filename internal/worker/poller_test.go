@@ -10,11 +10,13 @@ import (
 )
 
 type memTaskStore struct {
-	tasks []TaskItem
-	logs  []string
+	tasks     []TaskItem
+	logs      []string
+	listCalls int
 }
 
 func (m *memTaskStore) ListActiveOfflineTasks(ctx context.Context) ([]TaskItem, error) {
+	m.listCalls++
 	out := make([]TaskItem, 0)
 	for _, t := range m.tasks {
 		if t.Status == "running" && t.Stage == "offline_poll" && t.Identity != "" {
@@ -56,6 +58,22 @@ func (f *fakeOfflineClient) OfflineSnapshot(ctx context.Context) ([]p115.Offline
 
 func (f *fakeOfflineClient) ExtractStatus(ctx context.Context, remoteID string) (string, error) {
 	return "success", nil
+}
+
+func TestPollerRunPollsImmediatelyOnStart(t *testing.T) {
+	st := &memTaskStore{}
+	fc := &fakeOfflineClient{}
+	p := NewPoller(st, events.NewBus(), nil, func() OfflineClient { return fc }, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p.Start(ctx)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && st.listCalls == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st.listCalls == 0 {
+		t.Fatal("expected an immediate poll pass on Start, but ListActiveOfflineTasks was never called")
+	}
 }
 
 func TestPollerSkipsWhenNoActiveTasks(t *testing.T) {

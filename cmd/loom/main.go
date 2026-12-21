@@ -34,6 +34,9 @@ func main() {
 		Addr:              cfg.ListenAddr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		// IdleTimeout only bounds idle keep-alive connections; SSE streams
+		// stay busy via 25s server pings, so no WriteTimeout is set.
+		IdleTimeout: 60 * time.Second,
 	}
 
 	go func() {

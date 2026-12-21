@@ -196,7 +196,7 @@ func (s *Server) handlePutTelegram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if save.Enabled && save.BotMenu && tokenToSave != "" {
-		go s.syncTelegramBotMenu(save, tokenToSave)
+		s.safeGo("telegram_bot_menu", func() { s.syncTelegramBotMenu(save, tokenToSave) })
 	}
 	save.BotToken = ""
 	save.BotTokenSealed = ""

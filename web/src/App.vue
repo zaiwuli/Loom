@@ -97,6 +97,7 @@ let localLogSeq = 1
 let taskReqSeq = 0
 let taskRefreshTimer = null
 let toastTimer = null
+let healthTimer = null
 
 const activePluginObj = computed(() => plugins.value.find((p) => p.id === activePluginId.value) || null)
 
@@ -564,12 +565,11 @@ onMounted(() => {
   } catch {}
   loadAll(true).then(() => syncFromHash())
   connectSSE()
-  const healthTimer = setInterval(() => {
+  healthTimer = setInterval(() => {
     if (document.visibilityState === 'visible') {
       api('/api/v1/health').then((h) => { health.value = { ...health.value, ...h } }).catch(() => {})
     }
   }, 60000)
-  onUnmounted(() => clearInterval(healthTimer))
   window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('popstate', syncFromHash)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -579,6 +579,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
   window.removeEventListener('popstate', syncFromHash)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  if (healthTimer) clearInterval(healthTimer)
   if (taskRefreshTimer) clearTimeout(taskRefreshTimer)
   if (sseRetryTimer) clearTimeout(sseRetryTimer)
   if (toastTimer) clearTimeout(toastTimer)

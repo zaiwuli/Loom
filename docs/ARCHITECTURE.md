@@ -39,3 +39,9 @@ Loom 是面向 NAS 的轻量级 115 云端离线下载与三层混合解压系�
 - `GET /api/v1/handoff/manifests?after=<id>&limit=50`
 - `GET /api/v1/handoff/manifests/{manifest_id}`
 - `GET /api/v1/handoff/status`（暴露 115 熔断状态、活跃离线目录 CID 锁集合、预算余额与解压队列数）
+
+## 5. 通知、日期目录与故障中文显示
+
+- **离线日期目录**：离线提交时可在目标目录下按当天日期自动创建 `YYYY-MM-DD` 子目录；解压输出同样支持按日期建子目录。通知中会带上 `日期目录` 字段。
+- **Telegram 通知与菜单**：推送通知经 `formatTelegramHTML` 渲染为结构化 HTML 卡片（标题与正文空行分隔、字段标签带语义 emoji、动态内容转义并截断至 4096 字符以内）；`telegramBotCommands` 同步 11 条带 emoji 的 `/` 菜单，`/start`、`/menu` 提供快捷按钮面板，普通指令回复保持纯文本。Webhook 接收端使用 `plainNotifyText` 输出干净纯文本。
+- **故障中文显示**：后端 `p115.HumanizeError` / `api.humanizeError` 将 115 错误码、上下文取消/超时、文件系统错误等转换为中文说明，原始代码保留为括号补充；前端 `friendlyDetail` / `apiErrorMessage` 对残留英文错误做兜底翻译。内部枚举与 JSON 契约不变，仅显示层翻译。

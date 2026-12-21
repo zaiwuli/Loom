@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 const MaxRemoteZipPeekBytes int64 = 16 << 20 // 16 MiB cap on central-directory range reads
@@ -44,7 +45,9 @@ type RangeReaderAt struct {
 // that the origin actually supports HTTP 206 Partial Content.
 func NewRangeReaderAt(ctx context.Context, client *http.Client, rawURL string, header http.Header) (*RangeReaderAt, error) {
 	if client == nil {
-		client = http.DefaultClient
+		// Fallback must still be bounded: callers normally pass a client
+		// with a timeout, but a bare DefaultClient would hang forever.
+		client = &http.Client{Timeout: 30 * time.Second}
 	}
 	size, err := probeRemoteSize(ctx, client, rawURL, header)
 	if err != nil {

@@ -154,8 +154,11 @@ func (p *Poller) emitTaskEvent(ctx context.Context, t TaskItem, status, detail s
 }
 
 // Run executes the polling loop until ctx is canceled and waits for the callback worker.
+// The first pass runs immediately so startup does not wait a full interval
+// before in-flight tasks are checked.
 func (p *Poller) Run(ctx context.Context) {
 	defer p.cbWG.Wait()
+	p.runTick(ctx)
 	ticker := time.NewTicker(p.interval)
 	defer ticker.Stop()
 	for {
@@ -163,16 +166,21 @@ func (p *Poller) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						log.Printf("loom poller tick recovered from panic: %v", r)
-					}
-				}()
-				p.PollOnce(ctx)
-			}()
+			p.runTick(ctx)
 		}
 	}
+}
+
+func (p *Poller) runTick(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("loom poller tick recovered from panic: %v", r)
+		}
+	}()
+	p.PollOnce(ctx)
 }
 
 // Start runs the background polling loop until ctx is canceled, recovering per-tick panics.
